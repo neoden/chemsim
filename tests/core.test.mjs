@@ -105,6 +105,18 @@ const go = async () => { const { world_state: w, run_state: run } = await engine
   ok(entries.includes('40:scenario:set') && entries.includes('60:AI:set_state'), `the journal has the program and the live action: ${entries.slice(-3).join(', ')}`);
   ok(a.run.journal.every((e) => !e.do || ['add', 'remove', 'translate', 'rotate', 'set_state', 'set'].includes(e.do.op)), 'the journal keeps only resolved actions');
 
+  // frames with orbitals for drawing, taken between the steps, leave the run as it was
+  {
+    const { world_state: w, run_state: run } = await engine.start(prog);
+    let frames = 0;
+    for await (const b of engine.iterate(w, run)) {
+      for (const [act, by] of live(b)) await engine.intervene(w, act, by, { run, report: false });
+      if (b.at.step % 7 === 0) { const f = await engine.frame(w, { orbitals: true }); if (f.result?.coeff) frames++; }
+      if (b.done) break;
+    }
+    ok(frames > 20 && sameBits(w.x, a.w.x) && sameBits(w.v, a.w.v), `${frames} frames with orbitals between the steps: the run is the same to the bit`);
+  }
+
   // the journal replays the run to the bit, without asking the engine anything
   const j = JSON.parse(JSON.stringify(engine.journal(a.run, a.w)));
   const { world_state: w2, run_state: run2 } = await engine.start(j);

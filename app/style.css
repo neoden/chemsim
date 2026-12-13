@@ -81,12 +81,8 @@ aside { overflow-y: auto; }
 
 #mol2 { max-width: 170px; }
 #mol { max-width: 210px; }
-#grab-line { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; display: none; }
-#grab-line.on { display: block; }
 #wall-ring { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 #wall-ring circle { fill: none; stroke: rgba(255, 255, 255, .28); stroke-width: 1; stroke-dasharray: 3 5; }
-#grab-line line { stroke: #ffe27a; stroke-width: 1.5; stroke-dasharray: 4 3; }
-#grab-line circle { fill: none; stroke: #ffe27a; stroke-width: 1.5; }
 #md-chart { display: block; width: 100%; height: 96px; border-radius: 6px; background: #0f1219; border: 1px solid var(--line); }
 #md-chart[hidden] { display: none; }
 .legend span[hidden] { display: none; }

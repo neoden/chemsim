@@ -72,6 +72,7 @@ export function emptyWorld(model) {
     f: null, // forces at x, hartree/bohr (velocity Verlet carries them from step to step)
     epot: null, // hartree at x: calculator energy plus the wall
     bonds: null, // the bond graph, with the hysteresis it remembers; null: judge afresh
+    mass: null, // masses of the atoms, atomic units; null: not worked out yet
     used: new Set(), // every atom id this world has had
   };
 }

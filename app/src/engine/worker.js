@@ -1,4 +1,5 @@
-// Runs the quantum engine (GFN2-xTB) and the molecular dynamics off the main thread.
+// Runs the quantum engine (GFN2-xTB), the world of the dynamics and geometry optimization
+// off the main thread.
 //
 // Engine interface. Request: { numbers, positions (bohr, flat 3n),
 // charge, etemp (K), forces, unpaired (number of unpaired electrons) }. Result: { ok, converged, error?, energy (Eh), forces (Eh/bohr)
@@ -8,33 +9,44 @@
 // multiplied by 1 for l = 0, by x, y, z (in this AO order) for l = 1, and by the five
 // quadratic polynomials listed in orbitals.js for l = 2.
 //
+// The dynamics is a world of the engine core (app/src/core/engine.js): this worker is the loop
+// around its iterate(), which keeps the pace (speed, pause, single steps) and applies what the
+// page asks for at the boundary between two steps. Coordinates are those of the world, which
+// never moves under the page: the page keeps its own point to look at.
+//
 // Messages in:
 //   { type: 'compute', id, ...request }   one calculation; if several pile up, only the newest runs
-//   { type: 'md', cmd: 'init', numbers, positions, charge, etemp, unpaired, params, speed, wallRadius, seed, thermalize }
-//   { type: 'md', cmd: 'run' | 'pause' | 'step' | 'stop' }
-//   { type: 'md', cmd: 'set', params?, etemp?, speed?, unpaired?, grab? }   grab: { atom, target | toAtom + rest, piece? } or null, see md.js
-//   { type: 'md', cmd: 'move', positions, wallRadius }           nuclei placed by hand
+//   { type: 'md', cmd: 'init', session, numbers, positions, charge, unpaired, fragments, names, params, etemp, speed, wall, seed }
+//        fragments: for every atom the number of the molecule it came from, names: their names;
+//        params: { dt, thermostat, temperature, tau }; wall: { center, radius } (bohr) or null
+//   { type: 'md', cmd: 'run' | 'pause' | 'step', seq }       seq: the number of the command, echoed in the frames
+//   { type: 'md', cmd: 'stop' }
+//   { type: 'md', cmd: 'set', params?, etemp?, speed?, unpaired?, wall? }
+//   { type: 'md', cmd: 'shift', atoms, by }                     a molecule moved by hand: the atoms (indices), by a vector (bohr)
+//   { type: 'md', cmd: 'turn', atoms, turns }                   and turned about its centroid: [[unit axis, angle], ...]
 //   { type: 'md', cmd: 'drop', keep, charge, unpaired }          the run goes on with the atoms `keep` alone; the frame that answers carries `kept`
 //   { type: 'relax', cmd: 'start', session, numbers, positions, charge, etemp, unpaired }   geometry optimization
 //   { type: 'relax', cmd: 'stop' }
-// Messages out: compute results (with the request's id), { type: 'md-frame', ... } and
-// { type: 'relax-frame', session, done, converged, error?, positions, energy, gmax, steps, result }.
+//   { type: 'port', port }                one end of a channel to the picture's worker (view-worker.js)
+// Messages out: compute results (with the request's id) and { type: 'relax-frame', session,
+// done, converged, error?, positions, energy, gmax, steps, result }. The frames of the dynamics
+// go to the picture's worker, which adds the orbitals and hands them to the page as
+// { type: 'md-frame', session, running, time, steps, epot, ekin, etot, temperature, positions, rate, result, kept?, error? }.
 import { createXtbEngine } from './xtb.js';
-import { Dynamics } from '../md.js';
 import { minimize, modelGuess } from '../relax.js';
+import { createEngine } from '../core/engine.js';
+import { request } from '../core/integrate.js';
+import { SYMBOLS } from '../units.js';
 
-let xtb = null, xtbLoading = null;
-async function engine() {
-  if (!xtb) {
-    xtbLoading ??= fetch(new URL('../../engine/xtb_wasm.wasm', import.meta.url))
-      .then((r) => { if (!r.ok) throw new Error(`xtb_wasm.wasm: HTTP ${r.status}`); return r.arrayBuffer(); })
-      .then(createXtbEngine);
-    xtb = await xtbLoading;
-  }
-  return xtb;
-}
+// the module is compiled once; every calculator is an instance of it
+let module = null;
+const compiled = () => (module ??= fetch(new URL('../../engine/xtb_wasm.wasm', import.meta.url))
+  .then((r) => { if (!r.ok) throw new Error(`xtb_wasm.wasm: HTTP ${r.status}`); return r.arrayBuffer(); })
+  .then((b) => WebAssembly.compile(b)));
+const newCalculator = async () => createXtbEngine(await compiled());
+let xtb = null;
+const engine = async () => (xtb ??= newCalculator());
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
 // ---- single calculations
 let pending = null, running = false;
 async function drain() {
@@ -58,41 +70,90 @@ async function drain() {
   running = false;
 }
 
-// ---- molecular dynamics
+// ---- molecular dynamics: a world of the engine core and the loop around it
 // SCF accuracy during dynamics: 10 times tighter than axtb's default. Measured: the energy
 // drift without thermostat falls from ~4e-6 to ~2e-7 Eh/atom/ps for ~15 % more time per step.
 const MD_ACCURACY = 0.1;
 const TICK = 16; // ms between frames sent to the page
-let md = null; // { dyn, speed (fs of simulation per second, 0 = as fast as possible), running, etemp, session }
+const WALL_K = 0.1; // hartree / bohr^2: how hard the soft wall pushes back
+const core = createEngine({ calculator: newCalculator });
+// { session, w, run, it (the iterator of the run), speed (fs of simulation per second, 0 = as
+// fast as possible), running, rate, noise (the thermostat's stream while it is off) }
+let md = null;
 let looping = false;
+const BY = 'user'; // who the journal says acted: everything here comes from the page
 
-function frame(extra = {}) {
-  const d = md.dyn;
-  postMessage({
-    type: 'md-frame', session: md.session, running: md.running, time: d.time, steps: d.steps,
-    epot: d.epot, ekin: d.ekin, etot: d.etot, temperature: d.temperature,
-    positions: d.x.slice(), result: d.result, rate: md.rate, ...extra,
-  });
+const wallOf = (wall) => (wall ? { center_bohr: [...wall.center], radius_bohr: wall.radius, k_Eh_per_bohr2: WALL_K } : null);
+const thermostatOf = (p, state) => ({ type: 'langevin', temperature_K: p.temperature, tau_fs: p.tau, remove_drift: true, rng_state: state });
+
+// the world the page starts a run with: its nuclei at rest, named element + running number,
+// with the molecules they came from as fragments
+function scenarioOf(msg, noiseSeed) {
+  const count = {}, elements = msg.numbers.map((z) => SYMBOLS[z]);
+  const ids = elements.map((el) => el + (count[el] = (count[el] ?? 0) + 1));
+  const names = [];
+  for (const name of msg.names) { let n = name, k = 2; while (names.includes(n) || ids.includes(n)) n = `${name}#${k++}`; names.push(n); }
+  return {
+    format: 'chemsim-scenario/1',
+    parameters: {},
+    model: {
+      engine: { method: 'GFN2-xTB', scf_accuracy: MD_ACCURACY, electronic_temperature_K: msg.etemp, solvent: null },
+      dynamics: { integrator: 'BAOAB', dt_fs: msg.params.dt, thermostat: msg.params.thermostat ? thermostatOf(msg.params, noiseSeed) : null },
+      wall: wallOf(msg.wall),
+      rng: { algorithm: 'mulberry32' },
+    },
+    world: {
+      time_fs: 0, charge: msg.charge, unpaired: msg.unpaired,
+      atoms: ids.map((id, i) => ({ id, element: elements[i], position_bohr: [0, 1, 2].map((k) => msg.positions[3 * i + k]), velocity_au: [0, 0, 0] })),
+      fragments: names.map((name, f) => ({ name, atoms: ids.filter((_, i) => msg.fragments[i] === f) })).filter((f) => f.atoms.length),
+    },
+    program: { steps: [] },
+  };
 }
 
-function fail() {
+// the frames of the dynamics, through the picture's worker (in order: it adds the orbitals)
+let view = null;
+const toView = (meta, req = null) => view?.postMessage({ meta, request: req });
+
+async function frame(extra = {}) {
+  const m = md, f = await core.frame(m.w);
+  const e = (await core.observe(m.w, ['energy'])).answer, t = (await core.observe(m.w, ['temperature'])).answer;
+  if (md !== m) return;
+  toView({
+    type: 'md-frame', session: m.session, seq: m.seq, running: m.running, time: f.at.time_fs, steps: f.at.step,
+    epot: e.potential_Eh, ekin: e.kinetic_Eh, etot: e.total_Eh, temperature: t,
+    positions: f.positions_bohr, rate: m.rate, ...extra,
+  }, { ...request(m.w, { x: f.positions_bohr, orbitals: true }), forces: false });
+}
+
+function fail(error, converged = true) {
   md.running = false;
-  const e = md.dyn.error;
-  frame({ error: e.error, converged: e.converged !== false });
+  toView({ type: 'md-frame', session: md.session, running: false, error, converged });
 }
 
 async function mdInit(msg) {
-  const xtb = await engine();
-  const session = msg.session;
-  const state = { speed: msg.speed, running: false, etemp: msg.etemp, unpaired: msg.unpaired, numbers: msg.numbers, charge: msg.charge, session, rate: 0 };
-  // the atoms and their charge may change during the run: see 'drop'
-  state.force = (x, orbitals) => xtb.compute({ numbers: state.numbers, positions: x, charge: state.charge, etemp: state.etemp, unpaired: state.unpaired, forces: true, orbitals, accuracy: MD_ACCURACY });
-  state.dyn = new Dynamics({ numbers: msg.numbers, positions: msg.positions, seed: msg.seed, wallRadius: msg.wallRadius, force: state.force });
-  Object.assign(state.dyn.params, msg.params);
+  // the thermal velocities and the thermostat's kicks come from streams of their own
+  const seed = msg.seed >>> 0, noiseSeed = (seed ^ 0x9e3779b9) >>> 0;
+  const state = { session: msg.session, seq: 0, speed: msg.speed, running: false, rate: 0, noise: noiseSeed };
+  const started = await core.start(scenarioOf(msg, noiseSeed));
+  Object.assign(state, { w: started.world_state, run: started.run_state, it: null, lastStep: started.world_state.step });
+  await core.intervene(state.w, { op: 'thermalize', temperature_K: msg.params.temperature, seed }, BY, { run: state.run, report: false });
   md = state;
-  if (!state.dyn.init(true)) return fail();
-  if (msg.thermalize) state.dyn.thermalize(state.dyn.params.temperature);
-  frame();
+  await frame();
+}
+
+// one step: the next boundary of the run that comes after a step; { error, converged } if the
+// calculator failed
+async function stepOnce() {
+  for (;;) {
+    md.it ??= core.iterate(md.w, md.run);
+    const { value: b, done } = await md.it.next();
+    if (done) { md.it = null; return { error: md.run.failed ?? 'the run has ended', converged: true }; }
+    const failed = b.events.find((e) => e.type === 'engine-failed');
+    if (failed) { md.it = null; return { error: failed.error, converged: failed.converged }; }
+    // the first boundary of an iterator is the one the run stands at: no step yet
+    if (b.at.step !== md.lastStep) { md.lastStep = b.at.step; return {}; }
+  }
 }
 
 async function mdLoop() {
@@ -100,75 +161,97 @@ async function mdLoop() {
   looping = true;
   let carry = 0, last = performance.now(), count = 0, since = last;
   while (md?.running) {
-    const start = performance.now();
+    const m = md, start = performance.now();
     // how many steps this tick: the simulation advances `speed` fs per second of wall time
-    carry = md.speed > 0 ? Math.min(carry + md.speed / md.dyn.params.dt * Math.min(0.1, (start - last) / 1000), 1e4) : Infinity;
+    carry = m.speed > 0 ? Math.min(carry + m.speed / m.w.model.dynamics.dt_fs * Math.min(0.1, (start - last) / 1000), 1e4) : Infinity;
     last = start;
     const want = Math.floor(carry);
-    let done = 0, failed = false;
+    let done = 0, failed = null;
     while (done < want) {
-      // the last step of the tick also returns the orbitals, for drawing
-      const lastOne = done === want - 1 || performance.now() - start > TICK - 4;
-      if (!md.dyn.step(lastOne)) { failed = true; break; }
+      const r = await stepOnce();
+      if (r.error) { failed = r; break; }
       done++;
-      if (lastOne) break;
+      if (performance.now() - start > TICK - 4) break;
     }
-    carry = md.speed > 0 ? carry - done : 0;
+    if (md !== m) break;
+    carry = m.speed > 0 ? carry - done : 0;
     count += done;
-    if (start - since > 500) { md.rate = count / (performance.now() - since) * 1000; count = 0; since = performance.now(); }
-    if (failed) { fail(); break; }
-    if (done) { follow(); frame(); }
+    if (start - since > 500) { m.rate = count / (performance.now() - since) * 1000; count = 0; since = performance.now(); }
+    if (failed) { fail(failed.error, failed.converged); break; }
+    if (done) await frame();
     await sleep(Math.max(0, TICK - (performance.now() - start)));
   }
   looping = false;
 }
 
-// Without a wall nothing is tied to a place, and the scene is kept with the middle of its
-// nuclei at the origin, which is what the page turns the view around: however fast it drifts.
-// Where that middle jumps (the wall has just been taken away, or a piece has been left out),
-// it is let glide there: md.lag is how far it still has to go, and shrinks with every frame.
-function follow() {
-  if (Number.isFinite(md.dyn.params.wallRadius)) { md.lag = null; return; }
-  md.lag = (md.lag ?? md.dyn.centre()).map((v) => (Math.abs(v) < 1e-3 ? 0 : 0.92 * v));
-  md.dyn.centreAt(md.lag);
+// an action of the page at the current boundary, into the journal
+const act = (a) => core.intervene(md.w, a, BY, { run: md.run, report: false });
+
+async function set(msg) {
+  const d = md.w.model.dynamics, change = {};
+  if (msg.speed !== undefined) md.speed = msg.speed;
+  if (msg.params) {
+    const p = msg.params;
+    if (p.dt !== undefined && p.dt !== d.dt_fs) change.dynamics = { dt_fs: p.dt };
+    if (p.thermostat === false && d.thermostat) { md.noise = d.thermostat.rng_state; change.thermostat = null; }
+    else if (p.thermostat !== false && p.temperature !== undefined) {
+      // switched on again, the thermostat goes on with its stream where it stopped
+      change.thermostat = d.thermostat ? { temperature_K: p.temperature, tau_fs: p.tau } : thermostatOf(p, md.noise);
+    }
+  }
+  if (msg.etemp !== undefined) change.engine = { electronic_temperature_K: msg.etemp };
+  if (msg.wall !== undefined) change.wall = wallOf(msg.wall);
+  if (msg.unpaired !== undefined) change.world_unpaired = msg.unpaired;
+  if (Object.keys(change).length) await act({ op: 'set', ...change });
+  // what is drawn depends on these: a new frame unless the loop sends one anyway
+  if (!md.running && (change.engine || change.world_unpaired !== undefined || change.wall !== undefined)) await frame();
 }
 
-// What has flown away is left out: the run goes on with the atoms `keep` alone.
-function drop(msg) {
-  const before = { numbers: md.numbers, charge: md.charge, unpaired: md.unpaired };
-  const dyn = md.dyn.kept(msg.keep, md.force);
-  Object.assign(md, { numbers: dyn.numbers, charge: msg.charge, unpaired: msg.unpaired });
-  if (!dyn.init(true)) {
-    // the rest cannot be solved on its own: everything stays as it was
-    Object.assign(md, before);
-    md.dyn.error = dyn.error;
-    return fail();
+// a molecule moved or turned by hand, from where its nuclei are now
+async function shift(msg) {
+  await act({ op: 'translate', atoms: msg.atoms.map((i) => md.w.atoms[i].id), by_bohr: msg.by });
+  if (!md.running) await frame();
+}
+async function turn(msg) {
+  const w = md.w, ids = msg.atoms.map((i) => w.atoms[i].id), c = [0, 1, 2].map((k) => msg.atoms.reduce((s, i) => s + w.x[3 * i + k], 0) / msg.atoms.length);
+  for (const [axis, angle] of msg.turns) await act({ op: 'rotate', atoms: ids, center_bohr: c, axis, angle_rad: angle });
+  if (!md.running) await frame();
+}
+
+// What has flown away is left out: the run goes on with the atoms `keep` alone. The rest is
+// first tried on its own in a copy of the world: if it cannot be solved, the run is left as it was.
+async function drop(msg) {
+  const w = md.w, keep = new Set(msg.keep), gone = w.atoms.filter((_, i) => !keep.has(i)).map((a) => a.id);
+  const remove = { op: 'remove', what: gone, world_charge: msg.charge, world_unpaired: msg.unpaired };
+  try {
+    const probe = await core.load_world(core.save_world(w));
+    await core.intervene(probe, remove, BY, { report: false });
+    const e = await core.observe(probe, ['energy']);
+    if (e.error) throw new Error(e.error);
+  } catch (err) {
+    return fail(String(err?.message ?? err));
   }
-  md.dyn = dyn;
-  md.lag = dyn.centre(); // the middle of what is left is somewhere else: no jump
-  frame({ kept: msg.keep, charge: msg.charge, unpaired: msg.unpaired });
+  await act(remove);
+  await frame({ kept: msg.keep, charge: msg.charge, unpaired: msg.unpaired });
 }
 
 let initializing = Promise.resolve();
 async function onMd(msg) {
-  if (msg.cmd === 'init') { initializing = mdInit(msg); return initializing; }
+  if (msg.cmd === 'init') { md = null; initializing = mdInit(msg); return initializing; }
   await initializing; // commands sent right after 'init' wait for it
-  if (!md || !md.dyn.ready || msg.session !== md.session) return;
+  if (!md || msg.session !== md.session) return;
+  if (msg.seq !== undefined) md.seq = msg.seq; // the run, pause or step the next frames answer
   if (msg.cmd === 'run') { md.running = true; mdLoop(); }
-  else if (msg.cmd === 'pause') { md.running = false; frame(); }
-  else if (msg.cmd === 'step') { md.running = false; if (md.dyn.step(true)) { follow(); frame(); } else fail(); }
-  else if (msg.cmd === 'drop') drop(msg);
-  else if (msg.cmd === 'stop') { md.running = false; md = null; }
-  else if (msg.cmd === 'set') {
-    if (msg.params) Object.assign(md.dyn.params, msg.params);
-    if (msg.etemp !== undefined) md.etemp = msg.etemp;
-    if (msg.speed !== undefined) md.speed = msg.speed;
-    if (msg.grab !== undefined) md.dyn.grab = msg.grab;
-    if (msg.unpaired !== undefined) md.unpaired = msg.unpaired;
-  } else if (msg.cmd === 'move') {
-    md.dyn.params.wallRadius = msg.wallRadius;
-    if (md.dyn.moveTo(msg.positions, true)) frame(); else fail();
-  }
+  else if (msg.cmd === 'pause') { md.running = false; await frame(); }
+  else if (msg.cmd === 'step') {
+    md.running = false;
+    const r = await stepOnce();
+    if (r.error) fail(r.error, r.converged); else await frame();
+  } else if (msg.cmd === 'stop') { md.running = false; md = null; }
+  else if (msg.cmd === 'set') await set(msg);
+  else if (msg.cmd === 'shift') await shift(msg);
+  else if (msg.cmd === 'turn') await turn(msg);
+  else if (msg.cmd === 'drop') await drop(msg);
 }
 
 // ---- geometry optimization: the nuclei go downhill to the nearest minimum
@@ -202,6 +285,7 @@ async function onRelax(msg) {
 
 onmessage = (e) => {
   if (e.data.type === 'relax') onRelax(e.data).catch((err) => postMessage({ type: 'relax-frame', session: e.data.session, done: true, converged: false, error: String(err?.message ?? err) }));
-  else if (e.data.type === 'md') onMd(e.data).catch((err) => postMessage({ type: 'md-frame', session: e.data.session, running: false, error: String(err?.message ?? err), converged: true }));
+  else if (e.data.type === 'md') onMd(e.data).catch((err) => toView({ type: 'md-frame', session: e.data.session, running: false, error: String(err?.message ?? err), converged: true }));
+  else if (e.data.type === 'port') view = e.data.port;
   else { pending = e.data; drain(); }
 };

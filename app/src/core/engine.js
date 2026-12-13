@@ -11,9 +11,9 @@
 // is used once, and a fork goes through save_world -> load_world with fresh calculators.
 //
 // The pace (pause, speed, the queue of live interventions) is the loop outside, not here.
-import { FORMAT, checkModel, emptyWorld, worldFrom, worldSection, at, numbersOf } from './world.js';
+import { FORMAT, checkModel, emptyWorld, worldFrom, worldSection, at, numbersOf, massesOf } from './world.js';
 import { ScenarioError, parameterValues, substitute } from './params.js';
-import { evaluate, step as integrate } from './integrate.js';
+import { evaluate, request, step as integrate } from './integrate.js';
 import { bondGraph, bondsOf, bondEvents, piecesOf, composition } from './bonds.js';
 import { act, ActionError } from './actions.js';
 import { query } from './queries.js';
@@ -166,16 +166,17 @@ export function createEngine({ calculator, build = null }) {
   // one step of physics with its events; on a failure the world stays at the last boundary
   async function advance(w) {
     const r0 = await ensureForces(w);
-    const fail = (r) => ({ error: r.error, events: [{ at: at(w), type: 'engine-failed', error: r.error }] });
+    const fail = (r) => ({ error: r.error, events: [{ at: at(w), type: 'engine-failed', error: r.error, converged: r.converged !== false }] });
     if (!r0.ok) return fail(r0);
-    const before = bondsOf(w), compBefore = composition(w.atoms, piecesOf(before, w.atoms.length));
-    const r = await integrate(w, w.calc.run);
+    const before = bondsOf(w);
+    w.mass ??= massesOf(w); // dropped by add and remove
+    const r = await integrate(w, w.calc.run, w.mass);
     if (!r.ok) return fail(r);
     const after = bondGraph(w.atoms, w.x, before), a = at(w), events = [];
     w.bonds = after;
     if (after.size !== before.size || [...after].some((b) => !before.has(b))) {
       for (const e of bondEvents(w.atoms, before, after)) events.push({ at: a, ...e });
-      const comp = composition(w.atoms, piecesOf(after, w.atoms.length));
+      const compBefore = composition(w.atoms, piecesOf(before, w.atoms.length)), comp = composition(w.atoms, piecesOf(after, w.atoms.length));
       if (comp !== compBefore) events.push({ at: a, type: 'composition', from: compBefore, to: comp });
     }
     return { events };
@@ -282,9 +283,11 @@ export function createEngine({ calculator, build = null }) {
     return { at: a0, world_state: w, run_state: run, events, triggered, applied, ...(errors.length ? { errors } : {}), done: run.done };
   }
 
-  // the steps of physics with the program on every boundary; the current boundary first, if
-  // the program has not seen it yet
+  // The steps of physics with the program on every boundary; the current boundary first, if
+  // the program has not seen it yet. After the calculator failed, iterate again tries the
+  // same step again (with whatever has been changed meanwhile).
   async function* iterate(w, run) {
+    if (run.stalled) { run.stalled = false; run.done = false; delete run.failed; }
     if (run.done) return;
     if (run.processed < w.step) { const b = await boundary(w, run, []); yield b; if (b.done) return; }
     while (true) {
@@ -292,6 +295,7 @@ export function createEngine({ calculator, build = null }) {
       if (r.error) {
         run.events.push(...r.events);
         run.done = true;
+        run.stalled = true;
         run.failed = r.error;
         yield { at: at(w), world_state: w, run_state: run, events: r.events, triggered: [], applied: [], done: true };
         return;
@@ -320,8 +324,20 @@ export function createEngine({ calculator, build = null }) {
     };
   }
 
-  // a light frame for viewers
-  const frame = (w) => ({ at: at(w), numbers: numbersOf(w), ids: w.atoms.map((a) => a.id), positions_bohr: w.x, epot_Eh: w.epot });
+  // A frame for viewers: positions (a copy), the energy, and with orbitals: true the
+  // calculator's result with the orbitals at these positions (failed: { ok: false, error }).
+  // The run never asks for orbitals: with them axtb diagonalizes in full rather than for the
+  // occupied orbitals alone, which changes the last bits and doubles the cost. They come from
+  // a calculator of their own, which starts from the previous frame's electrons: what is
+  // drawn may depend on what was drawn before, the run does not.
+  async function frame(w, { orbitals = false } = {}) {
+    let result = null;
+    if (orbitals && w.atoms.length) {
+      w.calc.view ??= await calculator();
+      result = await w.calc.view.compute(request(w, { orbitals: true }));
+    }
+    return { at: at(w), numbers: numbersOf(w), ids: w.atoms.map((a) => a.id), positions_bohr: w.x.slice(), epot_Eh: w.epot, result };
+  }
 
   return { start, make_world, save_world, load_world, step, iterate, observe, intervene, journal, frame };
 }

@@ -1,5 +1,6 @@
 // A scene is one or two molecules of the library put side by side: elements, positions
-// (bohr, centred on the centroid) and, for every atom, the fragment it came from.
+// (bohr, centred on the centroid) and, for every atom, the fragment it came from; parts: the
+// keys of the molecules, fragment by fragment.
 import { NUMBERS, VALENCE, COVALENT } from './units.js';
 
 // bohr between the facing atoms of two fragments when the second is added. Measured for
@@ -28,7 +29,7 @@ const unpairedOf = (m) => m.unpaired ?? electronsOf(m) % 2;
 export function buildScene(first, second) {
   if (!second) {
     return {
-      key: first.key, name: first.name, note: first.note, charge: first.charge || 0, elements: first.elements,
+      key: first.key, parts: [first.key], name: first.name, note: first.note, charge: first.charge || 0, elements: first.elements,
       numbers: first.elements.map((el) => NUMBERS[el]), positions: centred(first.bohr), fragments: new Uint8Array(first.elements.length), nFragments: 1,
       electrons: electronsOf(first), unpaired: unpairedOf(first),
     };
@@ -46,7 +47,7 @@ export function buildScene(first, second) {
   const elements = [...first.elements, ...second.elements];
   const fragments = new Uint8Array(elements.length).fill(1, first.elements.length);
   return {
-    key: `${first.key}+${second.key}`, name: `${first.name} + ${second.name}`, note: '', charge: (first.charge || 0) + (second.charge || 0),
+    key: `${first.key}+${second.key}`, parts: [first.key, second.key], name: `${first.name} + ${second.name}`, note: '', charge: (first.charge || 0) + (second.charge || 0),
     elements, numbers: elements.map((el) => NUMBERS[el]), positions: centred(all), fragments, nFragments: 2,
     electrons: electronsOf(first) + electronsOf(second), unpaired: u1 && u2 ? Math.abs(u1 - u2) : u1 + u2,
   };
@@ -57,7 +58,7 @@ export function buildScene(first, second) {
 export function looseScene(elements, positions, charge = 0) {
   const electrons = electronsOf({ elements, charge });
   return {
-    key: 'edit', name: '', note: '', charge, elements: [...elements], numbers: elements.map((el) => NUMBERS[el]), positions: Float64Array.from(positions),
+    key: 'edit', parts: ['molecule'], name: '', note: '', charge, elements: [...elements], numbers: elements.map((el) => NUMBERS[el]), positions: Float64Array.from(positions),
     fragments: new Uint8Array(elements.length), nFragments: 1, electrons, unpaired: electrons % 2,
   };
 }

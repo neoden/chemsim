@@ -59,7 +59,7 @@ export function applyResolved(w, op) {
       for (const a of op.atoms) { w.atoms.push({ id: a.id, element: a.element }); w.used.add(a.id); }
       w.fragments.push(frag);
       w.charge = op.world_charge; w.unpaired = op.world_unpaired;
-      w.f = null; w.epot = null; w.bonds = null;
+      w.f = null; w.epot = null; w.bonds = null; w.mass = null;
       return;
     }
     case 'remove': {
@@ -72,7 +72,7 @@ export function applyResolved(w, op) {
       for (const f of w.fragments) f.atoms = f.atoms.filter((id) => !ids.has(id));
       w.fragments = w.fragments.filter((f) => f.atoms.length);
       w.charge = op.world_charge; w.unpaired = op.world_unpaired;
-      w.f = null; w.epot = null; w.bonds = null;
+      w.f = null; w.epot = null; w.bonds = null; w.mass = null;
       return;
     }
     case 'translate': {
@@ -342,7 +342,7 @@ function remap(bonds, ids, w) {
 
 // the world's state that an action may change, to put back when it fails halfway
 function keep(w) {
-  return { x: w.x, v: w.v, atoms: [...w.atoms], fragments: structuredClone(w.fragments), model: w.model, charge: w.charge, unpaired: w.unpaired, f: w.f, epot: w.epot, bonds: w.bonds, used: new Set(w.used) };
+  return { x: w.x, v: w.v, atoms: [...w.atoms], fragments: structuredClone(w.fragments), model: w.model, charge: w.charge, unpaired: w.unpaired, f: w.f, epot: w.epot, bonds: w.bonds, mass: w.mass, used: new Set(w.used) };
 }
 
 // Applies one intervention at the current boundary. Returns { resolved, report }. On an

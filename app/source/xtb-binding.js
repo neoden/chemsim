@@ -33,9 +33,11 @@ function wasiShim(mem) {
   };
 }
 
+// bytes: the module's bytes, or a WebAssembly.Module compiled from them (instances are then cheap)
 export async function loadXtb(bytes) {
   let x;
-  const { instance } = await WebAssembly.instantiate(bytes, { wasi_snapshot_preview1: wasiShim(() => x.memory) });
+  const made = await WebAssembly.instantiate(bytes, { wasi_snapshot_preview1: wasiShim(() => x.memory) });
+  const instance = made.instance ?? made; // a Module gives the instance alone
   x = instance.exports;
   const f64 = (ptr, len) => new Float64Array(x.memory.buffer, ptr, len);
   const lastError = () =>

@@ -106,14 +106,16 @@ try {
   // without it they fly apart, and the one that is 10 A away is taken out of the run, which goes on
   {
     const w = await openApp('mol=he&second=ne&seed=3&speed=0&temp=3000'), c = w.chemsim, d = w.document, s = c.state;
-    const far = () => { let m = 0; const p = s.molecule.positions; for (let k = 0; k < p.length; k += 3) m = Math.max(m, Math.hypot(p[k], p[k + 1], p[k + 2])); return m; };
+    // from the point the view turns about, or (wall) from the wall's centre, which stays in the world while the view follows the nuclei
+    const far = (c = [0, 0, 0]) => { let m = 0; const p = s.molecule.positions; for (let k = 0; k < p.length; k += 3) m = Math.max(m, Math.hypot(p[k] - c[0], p[k + 1] - c[1], p[k + 2] - c[2])); return m; };
+    const wall = () => s.md.wallCenter.map((v, k) => v - s.md.origin[k]);
     const ring = () => +d.querySelector('#wall-ring circle').getAttribute('r'), field = d.getElementById('md-wall-r');
     const hidden = ring();
     d.getElementById('md-run').click();
     await until(() => s.md?.time > 1500);
     d.getElementById('md-run').click();
     await sleep(300);
-    const R = s.md.wallRadius, shown = ring(), inside = far();
+    const R = s.md.wallRadius, shown = ring(), inside = far(wall());
     note(`with the wall (radius ${(R * 0.529177).toFixed(1)} A) He and Ne at 3000 K are ${(inside * 0.529177).toFixed(1)} A from the centre after ${s.md.time.toFixed(0)} fs`, inside < R + 1.5);
     note(`the wall is drawn as a circle of ${shown.toFixed(0)} px once there is a run (${hidden} px before), and the field shows its radius (${field.value} A)`, hidden === 0 && shown > 50 && Math.abs(+field.value - R * 0.529177) < 0.06);
     field.value = 12; field.dispatchEvent(new Event('change'));
@@ -123,7 +125,7 @@ try {
       Math.abs(s.md.wallRadius * 0.529177 - 12) < 1e-3 && ring() > 100 && ring() < half);
     field.value = 0.2; field.dispatchEvent(new Event('change'));
     await sleep(200);
-    note(`radius set to 0.2 A: the wall stops ${((s.md.wallRadius - far()) * 0.529177).toFixed(2)} A outside the farthest nucleus`, Math.abs(s.md.wallRadius - far() - 0.5) < 1e-6);
+    note(`radius set to 0.2 A: the wall stops ${((s.md.wallRadius - far(wall())) * 0.529177).toFixed(2)} A outside the farthest nucleus`, Math.abs(s.md.wallRadius - far(wall()) - 0.5) < 1e-6);
     const box = d.getElementById('md-wall'), camera = s.camera.distance;
     box.checked = false; box.dispatchEvent(new Event('change'));
     await sleep(100);
