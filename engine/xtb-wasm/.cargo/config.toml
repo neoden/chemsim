@@ -1,0 +1,6 @@
+# The native reference binary (src/bin/native.rs) is built at the same CPU level as axtb's own
+# builds (third_party/axtb/.cargo/config.toml): AVX2 and FMA. Cargo reads the config of the
+# directory it runs in, not of its dependencies, so it has to be repeated here; without it the
+# native timings come out 20-80 % slow. The wasm32 target is not affected.
+[target.x86_64-unknown-linux-gnu]
+rustflags = ["-C", "target-cpu=x86-64-v3"]
