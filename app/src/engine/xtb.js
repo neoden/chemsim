@@ -10,8 +10,8 @@ export async function createXtbEngine(wasmBytes) {
     hasForces: true,
     // req: { numbers, positions (bohr, 3n), charge, etemp (K), forces (bool), orbitals (bool),
     // accuracy (SCF accuracy multiplier, default 1), unpaired (number of unpaired electrons;
-    // omitted: the lowest the electron count allows) }. With orbitals: false the result has only
-    // the energy, the forces and the iteration count.
+    // omitted: the lowest the electron count allows), fresh (bool: start the SCF from scratch) }.
+    // With orbitals: false the result has only the energy, the forces and the iteration count.
     compute(req) {
       const k = `${req.numbers.join(',')}|${req.charge}|${req.unpaired ?? -1}`;
       if (k !== key) {
@@ -23,6 +23,9 @@ export async function createXtbEngine(wasmBytes) {
         calc.setEtemp(req.etemp);
       }
       calc.setAccuracy(req.accuracy ?? 1);
+      // fresh: start from scratch rather than from the previous geometry's electrons, so that
+      // the result does not depend on what this instance computed before
+      if (req.fresh) calc.resetGuess();
       let r = calc.singlepoint(req.positions, req.forces !== false, req.orbitals !== false);
       if (r.status === 1 || r.status === 2) {
         // The iterations started from the previous geometry's electrons and did not settle
