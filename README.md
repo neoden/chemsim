@@ -2,7 +2,7 @@
 
 A browser-based chemistry simulator at the level of atoms.
 
-Status: stage 0 (engine probe), stage 1 (static viewer on the new engine), stage 2 (cutting plane), stage 3 (dynamics), stage 4 (hands-on interaction) and stage 5 (build for demonstration) are complete. The first version is ready.
+Status: stage 0 (engine probe), stage 1 (static viewer on the new engine), stage 2 (cutting plane), stage 3 (dynamics), stage 4 (hands-on interaction) and stage 5 (build for demonstration) are complete. The first version is ready. Since then the dynamics runs on an engine core that takes scenarios and keeps a journal of every action applied to the world, so that a run can be replayed exactly, by a person, an AI or a script (see `docs/engine.md`). The hand that pulled a nucleus on a spring is gone; the experiments that relied on it still describe it and are to be rewritten.
 
 Elements: all that GFN2-xTB has parameters for, the first 86, H to Rn. It describes them with s, p and d functions (d for most elements from Ne on), and the renderer draws all three kinds. For the main-group elements the d functions only add flexibility; for the d metals they are the valence orbitals themselves. The method has no f functions: the 4f electrons of the lanthanides are counted with the core, so each lanthanide is a metal with three valence electrons. The tables of masses, radii and valence electrons are in `app/src/units.js`; the valence counts are the engine's own (an atom with the wrong parity of unpaired electrons is refused by it).
 
@@ -12,7 +12,9 @@ Electrostatic potential: "Potential" in the top bar replaces the orbital with th
 
 Equipotentials: the third view draws the surface of the cloud in grey and, around it, the two surfaces on which the potential has one value, chosen with the slider from 0.1 to 10 V: red for minus the value, blue for plus. They show how far the field of a molecule reaches and where: a cap behind the oxygen of water, a lobe over the boron of BH₃, a sphere of 9 bohr around a fluoride ion at 3 V that swallows whatever stands next to it. A surface is missing where the potential does not reach the value; it is not drawn inside the cloud, where the point charges mean nothing, and is cut off 10 bohr from the cloud.
 
-The wall: during dynamics an invisible sphere about the centre of the scene pushes back any nucleus that gets beyond it (a spring, 0.1 Eh/bohr²; it takes no energy away), so that what comes apart stays in the picture. It is drawn as a dashed circle while a run exists or the settings are open. Under "Settings" its radius can be set (by default 1.3 Å beyond the farthest nucleus at the start), and it can be switched off: then a piece that comes off flies away for good. The world's coordinates stay where they are; the view follows the centre of what is in it, gliding, so that it still turns about the molecules; the zoom is left alone; and a piece that is 10 Å from everything else is taken out of the run, with the charge and the unpaired electrons the calculation finds on it, and the run goes on with the rest ("Reset" brings everything back).
+The wall: during dynamics an invisible sphere about the centre of the scene (where the run started; switched on again later, about where the view looks) pushes back any nucleus that gets beyond it (a spring, 0.1 Eh/bohr²; it takes no energy away), so that what comes apart stays in the picture. It is drawn as a dashed circle while a run exists or the settings are open. Under "Settings" its radius can be set (by default 1.3 Å beyond the farthest nucleus at the start), and it can be switched off: then a piece that comes off flies away for good. The world's coordinates stay where they are; the view follows the centre of what is in it, gliding, so that it still turns about the molecules; the zoom is left alone; and a piece that is 10 Å from everything else is taken out of the run, with the charge and the unpaired electrons the calculation finds on it, and the run goes on with the rest ("Reset" brings everything back).
+
+Moving molecules: with two molecules in the scene, or the pieces of one that came apart, dragging a nucleus moves its molecule and Shift-drag turns it about its own centre. A single intact molecule is not pulled apart: dragging on it turns the view. While the dynamics runs, the clock stops as long as a molecule is held and goes on, with the velocities it had, when it is let go: moved while time runs, a molecule would be thrown into the others at every movement of the mouse. Nothing acts on a nucleus during a step except the forces of the calculation, the thermostat and the wall.
 
 Your own molecules: "Edit" opens what is in the scene in the molecule editor, "New" starts from methane. A molecule is grown by its hydrogens: every atom arrives with its hydrogens, and a click on a hydrogen puts the chosen element in its place. Dragging from atom to atom draws a bond, a click on a bond makes it double or triple, the eraser removes atoms, bonds or single hydrogens (which leaves a radical). "Relax" lets the engine take the nuclei to the nearest energy minimum; "Done" relaxes and keeps the molecule under "My molecules" in the browser (`localStorage`), from where it works as any molecule of the library. "XYZ…" shows the coordinates as text and takes a pasted geometry. The editor keeps H, C, N, O, F, P, S and Cl on its toolbar; "…" next to them opens the periodic table with all 86 elements, and the last three taken from it stay on the toolbar. Elements with a usual number of bonds (B, C, N, O, F, Si, P, S, Cl, Br, I) arrive with their hydrogens; the others, the metals and the noble gases among them, arrive bare, and their bonds are drawn by dragging from atom to atom.
 
@@ -24,7 +26,7 @@ Molecules from elsewhere: "Find…" takes a compound from [PubChem](https://pubc
 node tools/serve.mjs 8080      # then open http://127.0.0.1:8080/app/
 ```
 
-The `app/` folder is the site: static files, ES modules, no bundler and no dependencies. It can be put on any static hosting as is. The calculation runs in a single thread; `SharedArrayBuffer` and the COOP/COEP headers are not needed.
+The `app/` folder is the site: static files, ES modules, no bundler and no dependencies. It can be put on any static hosting as is. The calculations run off the page's thread, in two workers: one for single calculations, geometry optimization and the dynamics, one for the orbitals of the frames being drawn. Each is single-threaded; `SharedArrayBuffer` and the COOP/COEP headers are not needed.
 
 ## Deployment
 
@@ -43,7 +45,7 @@ The contents of `dist/` are the finished site: plain static files with relative 
   - `src/md.js` — the earlier molecular dynamics (integrator, thermostat, wall, the spring of the hand). The page no longer uses it; the engine's integrator is checked against it to the bit, and the screenings in `tests/` still run on it.
   - `src/esp.js` — the electrostatic potential: the charge sites (nuclei and bond midpoints with their charge, dipole and quadrupole, from the density matrix), the correction for the size of the clouds, the scale of the colours. No DOM.
   - `src/orbitals.js` — the basis functions of a shell (s, p, d) and their order, signs, the overlap matrix, matching orbitals between frames.
-  - `src/experiments.js` — the list of ready-made experiments: molecules, settings, a hint and the expected products.
+  - `src/experiments.js` — the list of ready-made experiments: molecules, settings, a hint and the expected products. Those with a `pull` were checked with the spring the page no longer has, and their hints still ask for it.
   - `src/scene.js` — a scene of one or two molecules, moving and rotating a fragment.
   - `src/editor.js` — the molecule editor's model: atoms, bonds and the operations on them (hydrogens counted by difference, new atoms placed by repulsion on a sphere). No DOM.
   - `src/editmode.js` — the editor on the page: toolbar, skeleton over the cloud, mouse, undo, the user's molecules in `localStorage`, the "Find…" window.
@@ -79,19 +81,19 @@ The module is built for `wasm32-wasip1` rather than `wasm32-unknown-unknown`: `a
 node tests/engines.test.mjs                 # the engine: the basis with its d functions, the character of xTB orbitals
 node tests/core.test.mjs                    # the engine core: the integrator against md.js to the bit, selectors, actions, the program, runs and journals that repeat to the bit, save and load
 node tests/schema.test.mjs                  # docs/scenario.schema.json against the documents the engine reads and writes, and ones it must refuse (needs python3 with jsonschema)
-node tests/md.test.mjs                      # dynamics: energy conservation, water for 10 ps at 300 K, BH3NH3 dissociation, the wall, the hand that leads a molecule
+node tests/md.test.mjs                      # md.js, the earlier dynamics: energy conservation, water for 10 ps at 300 K, BH3NH3 dissociation, the wall, the spring that leads a molecule
 node tests/editor.test.mjs                  # the editor's model: building by hydrogens, bonds, erasing, closing a ring; what it builds relaxes to the library's energies
 node tests/smiles.test.mjs                  # SMILES in and out, the geometries built from it (rings, cages) and their relaxation, PubChem records and answers (played back, nothing is asked)
 node tests/esp.test.mjs                     # electrostatic potential: the charge sites against the engine's atomic multipoles, the potential on the surface against the one integrated from the density, its signs
-node tests/adduct.test.mjs                  # BH3 + NH3, brought together "by mouse", form the adduct
-node tests/experiments-screen.mjs           # experiment screening: some fifty pairs, brought together "by mouse" or heated, and what they yield
+node tests/adduct.test.mjs                  # md.js: BH3 + NH3, brought together by the spring, form the adduct
+node tests/experiments-screen.mjs           # md.js: experiment screening, some fifty pairs brought together by the spring or heated, and what they yield
 node tests/md-dissociation.mjs              # at what temperature and after how long B–N breaks (8 runs per temperature)
 node engine/probe/compare.mjs               # WebAssembly against the native build: energy, forces, orbitals
 node tests/run-browser.mjs render-check.html   # rendering in headless Chromium: frames drawn from the orbital grid and the body grid against the exact evaluation, the exact frame of a still picture, screenshots, frame time
 node tests/run-browser.mjs plane-check.html    # cutting plane: accuracy of the field on the cut, snapping, mouse control, screenshots
 node tests/run-browser.mjs esp-check.html      # potential: the shader's sum against the CPU, the colours of water and benzene, the two scales, the surfaces of equal potential, screenshots
 node tests/run-browser.mjs md-check.html       # dynamics in the browser: start, pause, step, reset, steps per second, orbitals without flicker, the wall: its circle, its radius, a run without it, in which what flies away is left out
-node tests/run-browser.mjs hands-check.html    # a second molecule, moving and rotating it (also while the dynamics runs), the third color, the energy plot
+node tests/run-browser.mjs hands-check.html    # a second molecule, moving and rotating it; during a run the clock stops while it is held; BH3 + NH3 brought together form the adduct; the third color, the energy plot
 node tests/run-browser.mjs editor-check.html   # the molecule editor by mouse: build, undo, relax, keep under "My molecules", reload, delete; a molecule from SMILES and one from PubChem (answers played back)
 node tests/run-browser.mjs large-check.html    # large molecules: built from SMILES, drawn, relaxed, run in dynamics, and what each step costs on this machine
 node tests/run-browser.mjs site-check.html     # the built dist/ site: works from a subfolder, requests nothing external, licenses and sources in place
