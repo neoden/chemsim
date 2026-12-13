@@ -1,0 +1,16 @@
+{
+  "about": "Borane meets ammonia. NH3 turns its lone pair to boron, BH3 is put 3.2 A away along that line, and the scene reports contacts and the interaction energy. A fork asks how often the B-N bond forms and stays from this arrangement, with new thermal velocities in every copy: about half the time (5/12). Then the shared scene replays one copy that bonded, seed 7, which a fork with vary 'velocities' sets up as 'set seed' plus 'thermalize': the bond forms at 77 fs, as in the fork, and BH3 folds into a pyramid. Run: node tools/scene.mjs tools/scenes/bh3-nh3.json",
+  "steps": [
+    {"op": "add", "mol": "nh3"},
+    {"op": "add", "mol": "bh3"},
+    {"op": "orient", "axis": "nh3.lp", "toward": "B1"},
+    {"op": "place", "what": "bh3", "anchor": "B1", "at": {"from": "N1", "along": "nh3.lp", "distance": 3.2}},
+    {"observe": [["axis", "nh3.lp", "B1"], ["axis", "bh3.normal", "N1"], ["distance", "B1", "N1"], ["contacts"], ["interaction", "nh3", "bh3"]]},
+    {"op": "thermalize"},
+    {"op": "fork", "seeds": 12, "steps": [{"op": "run", "fs": 1000, "until": {"bond": ["B1", "N1"]}, "hold": 100}]},
+    {"op": "set", "seed": 7},
+    {"op": "thermalize"},
+    {"op": "run", "fs": 1000, "until": {"bond": ["B1", "N1"]}, "hold": 100},
+    {"observe": [["distance", "B1", "N1"], ["angle", "H4", "B1", "H5"], ["events"]]}
+  ]
+}

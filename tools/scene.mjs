@@ -1,6 +1,7 @@
 // Runs a scene scenario in node and prints what each step answered.
 //
 //   node tools/scene.mjs scenario.json [--load snap.json] [--save snap.json]
+//   (an example: tools/scenes/bh3-nh3.json)
 //
 // A scenario is a JSON array of steps (or { "steps": [...] }). A step is a command of the
 // scene core ({ "op": "add", ... }, see app/src/core/scene.js) or { "observe": [queries] }.
