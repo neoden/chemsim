@@ -6,3 +6,7 @@ target/
 /tests/out/
 node_modules/
 chem-sim-brief.zip
+# brainstorm space, kept out of the repository
+/ideas/
+/reports/
+/research_notes/
