@@ -42,8 +42,10 @@ import { createXtbEngine } from '../../engine/src/xtb.js';
 import { minimize, modelGuess } from '../relax.js';
 import { createEngine } from '../../engine/src/engine.js';
 import { request } from '../../engine/src/integrate.js';
-import { SYMBOLS } from '../../engine/src/units.js';
+import { SYMBOLS, NUMBERS, VALENCE, BOHR_ANGSTROM } from '../../engine/src/units.js';
 import { rotate } from '../../engine/src/geometry.js';
+import { resolve, ctxOf, point, axis } from '../../engine/src/select.js';
+import { ID } from '../../engine/src/world.js';
 
 // the module is compiled once; every calculator is an instance of it
 let module = null;
@@ -123,7 +125,10 @@ let view = null;
 const toView = (meta, req = null) => view?.postMessage({ meta, request: req });
 
 async function frame(extra = {}) {
-  const m = md, f = await core.frame(m.w);
+  const m = md;
+  // a change in which atoms there are goes with the next frame, whichever sends it
+  if (m.scene) { extra = { ...extra, scene: m.scene }; m.scene = null; }
+  const f = await core.frame(m.w);
   const e = (await core.observe(m.w, ['energy'])).answer, t = (await core.observe(m.w, ['temperature'])).answer;
   if (md !== m) return;
   toView({
@@ -256,8 +261,83 @@ async function drop(msg) {
 
 // ---- requests of an agent (window.chemsim in main.js)
 const AI = 'ai';
-// actions that change which atoms there are: the page's picture of the scene cannot follow them yet
-const NOT_YET = ['add', 'remove'];
+// which atoms there are, for the page to rebuild its picture of the scene from
+const sceneOf = (w) => ({
+  ids: w.atoms.map((a) => a.id), elements: w.atoms.map((a) => a.element),
+  fragments: w.fragments.map((f) => ({ name: f.name, atoms: [...f.atoms] })), charge: w.charge, unpaired: w.unpaired,
+});
+const A = BOHR_ANGSTROM;
+const electronsOf = (elements, charge) => elements.reduce((e, el) => e + VALENCE[NUMBERS[el]], 0) - charge;
+// unpaired electrons near `want` that fit the parity of `electrons`
+const fitting = (want, electrons) => { const u = Math.max(0, want); return (electrons - u) % 2 === 0 ? u : u > 0 ? u - 1 : 1; };
+
+// A fragment's name from the molecule's: as it is if the engine takes it ('h2o', 'Ethanol'),
+// with spaces as '_' ('acetic_acid'), else the formula ('O=C=O' -> 'co2')
+function nameFor(name, elements) {
+  const tidy = String(name ?? '').trim().toLowerCase().replace(/\s+/g, '_');
+  if (ID.test(tidy)) return tidy;
+  const n = {};
+  for (const el of elements) n[el] = (n[el] ?? 0) + 1;
+  const order = Object.keys(n).sort((a, b) => (a === 'C' ? -2 : a === 'H' && n.C ? -1 : 0) - (b === 'C' ? -2 : b === 'H' && n.C ? -1 : 0) || a.localeCompare(b));
+  return order.map((el) => el.toLowerCase() + (n[el] > 1 ? n[el] : '')).join('') || 'molecule';
+}
+
+// What the agent may leave out of add and remove, filled in from the world: the atom ids
+// (element and the next number never used), the fragment's name, where the molecule goes
+// (beside what is there, along +x), and the charge and unpaired electrons of the world after it.
+async function completed(a) {
+  const w = md.w;
+  if (a?.op === 'add' && a.molecule && typeof a.molecule === 'object' && Array.isArray(a.molecule.atoms)) {
+    const m = a.molecule, els = m.atoms.map((p) => p.element), out = { ...a };
+    if (!out.ids) {
+      const next = {};
+      for (const id of w.used) { const k = /^([A-Z][a-z]?)(\d+)$/.exec(id); if (k) next[k[1]] = Math.max(next[k[1]] ?? 0, +k[2]); }
+      out.ids = els.map((el) => el + (next[el] = (next[el] ?? 0) + 1));
+    }
+    if (!out.as) {
+      const base = nameFor(m.name, els), taken = new Set([...w.fragments.map((f) => f.name), ...w.used]);
+      let n = base, k = 2;
+      while (taken.has(n)) n = `${base}#${k++}`;
+      out.as = n;
+    }
+    if (!out.center_A) {
+      const n = w.atoms.length, c = [0, 1, 2].map((k) => (n ? w.atoms.reduce((s, _, i) => s + w.x[3 * i + k], 0) / n : 0));
+      let R = 0;
+      for (let i = 0; i < n; i++) R = Math.max(R, Math.hypot(w.x[3 * i] - c[0], w.x[3 * i + 1] - c[1], w.x[3 * i + 2] - c[2]));
+      const mc = [0, 1, 2].map((k) => m.atoms.reduce((s, p) => s + p.position_A[k], 0) / m.atoms.length);
+      const r = Math.max(...m.atoms.map((p) => Math.hypot(...p.position_A.map((v, k) => v - mc[k]))));
+      out.center_A = [c[0] * A + (n ? R * A + r + 3 : 0), c[1] * A, c[2] * A];
+    }
+    const charge = m.charge ?? 0, own = m.unpaired ?? electronsOf(els, charge) % 2;
+    out.world_charge ??= w.charge + charge;
+    out.world_unpaired ??= fitting(w.unpaired && own ? Math.abs(w.unpaired - own) : w.unpaired + own, electronsOf([...w.atoms.map((x) => x.element), ...els], out.world_charge));
+    return out;
+  }
+  if (a?.op === 'remove' && a.what !== undefined && (a.world_charge === undefined || a.world_unpaired === undefined)) {
+    const part = await core.observe(w, ['part', a.what]);
+    if (part.error) return a; // the action says what is wrong with `what`
+    const out = { ...a }, gone = new Set(resolve(ctxOf(w), a.what));
+    const left = w.atoms.filter((_, i) => !gone.has(i)).map((x) => x.element);
+    out.world_charge ??= w.charge - part.answer.charge;
+    out.world_unpaired ??= fitting(Math.abs(w.unpaired - part.answer.unpaired), electronsOf(left, out.world_charge));
+    return out;
+  }
+  return a;
+}
+
+// a molecule added beyond the wall would be thrown in by it: the wall grows to hold it, as it
+// does when a molecule is carried past it by hand; journalled as the host's own action
+async function holdInWall(ids) {
+  const w = md.w, wall = w.model.wall;
+  if (!wall) return null;
+  const at = new Map(w.atoms.map((a, i) => [a.id, i])), c = wall.center_bohr;
+  let far = 0;
+  for (const id of ids) { const i = at.get(id); far = Math.max(far, Math.hypot(w.x[3 * i] - c[0], w.x[3 * i + 1] - c[1], w.x[3 * i + 2] - c[2])); }
+  if (far + 1 <= wall.radius_bohr) return null;
+  const grow = { op: 'set', wall: { radius_bohr: far + 2.5 } };
+  await core.intervene(w, grow, 'auto', { run: md.run, report: false });
+  return grow;
+}
 // JSON for the answer: typed arrays as plain ones
 const plain = (v) => JSON.parse(JSON.stringify(v, (k, x) => (ArrayBuffer.isView(x) ? Array.from(x) : x)));
 const message = (err) => String(err?.message ?? err);
@@ -317,14 +397,21 @@ async function glide(x0, ops, ms) {
 // rest. glide_ms: show each one as a movement first (only while the run stands)
 async function interveneAll(actions, glide_ms = 0) {
   const results = [];
-  let failed = false;
-  for (const a of actions) {
-    if (NOT_YET.includes(a?.op)) { results.push({ error: `"${a.op}" changes which atoms there are; the page cannot follow that yet` }); failed = true; break; }
+  let failed = false, scene = false;
+  for (const a0 of actions) {
     try {
-      const x0 = md.w.x.slice();
+      const a = await completed(a0), x0 = md.w.x.slice(), before = md.w.atoms.map((x) => x.id).join(' ');
       const r = await core.intervene(md.w, a, AI, { run: md.run, report: true });
-      results.push({ at: r.at, resolved: r.resolved, report: r.report });
-      if (glide_ms && !md.running) await glide(x0, r.resolved, glide_ms);
+      const res = { at: r.at, resolved: r.resolved, report: r.report };
+      if (md.w.atoms.map((x) => x.id).join(' ') !== before) {
+        const added = r.resolved.filter((op) => op.op === 'add').flatMap((op) => op.atoms.map((x) => x.id));
+        const grown = added.length ? await holdInWall(added) : null;
+        if (grown) res.wall_grown_A = grown.wall.radius_bohr * A;
+        md.scene = sceneOf(md.w);
+        scene = true;
+        if (!md.running) await frame();
+      } else if (glide_ms && !md.running) await glide(x0, r.resolved, glide_ms);
+      results.push(res);
     } catch (err) {
       results.push({ error: message(err), ...(err.candidates ? { candidates: err.candidates } : {}) });
       failed = true;
@@ -333,10 +420,54 @@ async function interveneAll(actions, glide_ms = 0) {
   }
   const applied = results.filter((r) => !r.error).length;
   if (applied && !md.running) await frame();
-  return { results, ...(failed ? { error: results[results.length - 1].error } : {}), applied, world: worldOf(md.w) };
+  return { results, ...(failed ? { error: results[results.length - 1].error } : {}), applied, world: { ...worldOf(md.w), scene_changed: scene } };
+}
+
+// A molecule an agent builds (from SMILES, from PubChem) relaxed to the nearest minimum before
+// it goes into the world, with a calculator of its own: the run is not touched.
+async function relaxMolecule({ numbers, positions, charge, unpaired }) {
+  const xtb = await newCalculator();
+  let error = null, v = null;
+  const walk = minimize((x) => {
+    const r = xtb.compute({ numbers, positions: x, charge, etemp: 300, unpaired, forces: true });
+    if (!r.ok) { error = r.error; return { e: Infinity }; }
+    return { e: r.energy, g: r.forces.map((f) => -f) };
+  }, Float64Array.from(positions), { gtol: RELAX_GTOL, maxIter: RELAX_STEPS, guess: (x) => modelGuess(numbers, x) });
+  let since = performance.now();
+  for (;;) {
+    const step = walk.next();
+    v = step.value;
+    if (step.done) break;
+    if (performance.now() - since > 50) { await sleep(0); since = performance.now(); } // lets the run and the page through
+  }
+  if (v.failed) return { error: `the molecule could not be relaxed: ${error}` };
+  return { positions: Array.from(v.x), energy_Eh: v.e, converged: !!v.converged, steps: v.it };
+}
+
+// Where things the agent names for the camera are in the world (bohr): `at`, a point, with the
+// groups of atoms whose centroids make it (to follow it while the run goes; none for a fixed
+// position); `along` and `side`, directions; `from`, a point; `fit`, atoms. The camera itself
+// is the page's: this only reads the world.
+function locate({ at, along, side, from, fit }) {
+  const c = ctxOf(md.w), out = {};
+  if (at !== undefined) {
+    const mid = typeof at === 'string' && at.match(/^mid (\S+) (\S+)$/);
+    out.at = { point: point(c, at), groups: at?.position_A ? null : mid ? [resolve(c, mid[1]), resolve(c, mid[2])] : [resolve(c, at)] };
+  }
+  const dir = (a) => {
+    if (Array.isArray(a) && a.length === 2) { const p = point(c, a[0]), q = point(c, a[1]); const d = q.map((v, k) => v - p[k]), n = Math.hypot(...d); if (n < 1e-9) throw new Error('the two points are the same'); return { dir: d.map((v) => v / n), twoSided: true }; }
+    const x = axis(c, a);
+    return { dir: x.dir, twoSided: !!x.twoSided };
+  };
+  if (along !== undefined) out.along = dir(along);
+  if (side !== undefined) out.side = dir(side);
+  if (from !== undefined) out.from = point(c, from);
+  if (fit !== undefined) out.fit = resolve(c, fit);
+  return out;
 }
 
 async function onApi(msg) {
+  if (msg.do === 'relax_molecule') return relaxMolecule(msg);
   await initializing;
   if (!md || msg.session !== md.session) return { error: 'no run: the scene was changed or reset meanwhile' };
   switch (msg.do) {
@@ -346,6 +477,7 @@ async function onApi(msg) {
     case 'events': return { events: md.run.events.slice(msg.since ?? 0), next: md.run.events.length };
     case 'journal': return core.journal(md.run, md.w);
     case 'save_world': return core.save_world(md.w);
+    case 'locate': try { return locate(msg); } catch (err) { return { error: message(err) }; }
     default: return { error: `unknown request "${msg.do}"` };
   }
 }

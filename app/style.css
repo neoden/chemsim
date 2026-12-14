@@ -170,3 +170,5 @@ aside { overflow-y: auto; }
 #agent-ask .buttons { display: flex; gap: 8px; justify-content: flex-end; }
 #agent-ask .buttons:empty { display: none; }
 #agent-ask button.yes { background: var(--accent-bg); color: var(--accent); border-color: #2f4a78; }
+#agent-focus em { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+#agent-focus button { flex: 0 0 auto; height: 24px; padding: 0 8px; font-size: 12px; }

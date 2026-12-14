@@ -16,12 +16,14 @@ const calculator = fetch(new URL('../../engine/xtb_wasm.wasm', import.meta.url))
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let pending = null, draining = false;
 
-// a frame that carries what the page must not miss (the atoms left out of the run) hands it
-// on to a newer frame that replaces it
+// a frame that carries what the page must not miss (the atoms left out of the run, a new set
+// of atoms) hands it on to a newer frame that replaces it
 const MUST = ['kept', 'charge', 'unpaired'];
 function take(msg) {
   if (!msg.request) { pending = null; postMessage(msg.meta); return; } // nothing to compute; older frames are stale now
   if (pending?.meta.kept && !msg.meta.kept && pending.meta.session === msg.meta.session) for (const k of MUST) msg.meta[k] = pending.meta[k];
+  // so does one that carries a new set of atoms (an agent's add or remove)
+  if (pending?.meta.scene && !msg.meta.scene && pending.meta.session === msg.meta.session) msg.meta.scene = pending.meta.scene;
   pending = msg;
   drain();
 }

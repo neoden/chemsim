@@ -57,8 +57,6 @@ try {
 
   const wrong = json(await c.intervene({ op: 'place', what: 'nowhere', at: { position_A: [0, 0, 0] } }));
   note(`a failing action is an error and changes nothing: "${wrong.error}"`, !!wrong.error && wrong.applied === 0);
-  const add = json(await c.intervene({ op: 'remove', what: 'H from bh3' }));
-  note(`remove is refused for now: "${add.error}"`, !!add.error && add.applied === 0);
 
   const set = json(await c.intervene({ op: 'set', thermostat: { temperature_K: 450 } }));
   note(`set: the page takes the thermostat over (${s.settings.temperature} K, slider ${d.getElementById('md-temp').value})`, !set.error && s.settings.temperature === 450 && d.getElementById('md-temp').value === '450');
@@ -153,6 +151,71 @@ try {
   d.getElementById('agent-ask-first').click();
   const free = json(await c.intervene(orient));
   note(`without ask first nothing waits: ${JSON.stringify(free).slice(0, 300)}`, free.applied === 1 && ask.hidden);
+  // add and remove: the page rebuilds its scene from the world
+  const lib = json(await c.molecules());
+  note(`molecules(): ${lib.molecules?.length} in the library, h2o among them`, lib.molecules?.some((m) => m.key === 'h2o' && m.formula));
+  const added = json(await c.intervene({ op: 'add', molecule: 'h2o' }));
+  const stA = json(await c.status());
+  await until(() => s.molecule.elements.length === 11);
+  note(`add h2o with nothing else given: ${added.results?.[0]?.report?.fragment}, ${stA.atoms?.join(' ')}; ${stA.composition}`,
+    added.applied === 1 && stA.atoms.length === 11 && stA.atoms.includes('O1') && stA.atoms.includes('H7') && stA.fragments.some((f) => f.name === 'h2o'));
+  note(`the page took the new scene: ${s.molecule.elements.length} atoms, ${s.molecule.parts.join(', ')}, ${d.querySelectorAll('#labels span').length} labels, one colour for three fragments`,
+    s.molecule.elements.length === 11 && s.molecule.parts.includes('h2o') && s.molecule.nFragments === 1 && s.md.extent > 0);
+  await until(() => s.result?.nao > 0 && s.molecule.positions.length === 33);
+  const ranA = json(await c.run({ for_fs: 5 }));
+  note(`a run goes on with the water: ${ranA.at?.time_fs?.toFixed(1)} fs, ${s.molecule.positions.length / 3} atoms drawn`, ranA.stopped?.why === 'for_fs' && s.molecule.positions.length === 33 && !ranA.error);
+  const far = json(await c.intervene({ op: 'add', molecule: 'h2', as: 'far', center_A: [25, 0, 0] }));
+  note(`added beyond the wall: the wall grows to ${far.results?.[0]?.wall_grown_A?.toFixed(1)} Å, the page too (${(s.md.wallRadius * 0.529177).toFixed(1)} Å)`,
+    far.applied === 1 && far.results[0].wall_grown_A > 25 && Math.abs(s.md.wallRadius * 0.529177210903 - far.results[0].wall_grown_A) < 1e-6);
+  const gone = json(await c.intervene([{ op: 'remove', what: 'far' }, { op: 'remove', what: 'h2o' }]));
+  await until(() => s.molecule.elements.length === 8);
+  note(`remove them again: ${json(await c.status()).composition}; the page has ${s.molecule.elements.length} atoms, two colours again`, gone.applied === 2 && s.molecule.elements.length === 8 && s.molecule.nFragments === 2 && !d.querySelector('.two-only').hidden);
+  const radical = json(await c.intervene({ op: 'remove', what: 'H1' }));
+  await until(() => s.molecule.elements.length === 7);
+  const stR = json(await c.status());
+  note(`remove one H: charge ${stR.charge}, unpaired ${stR.unpaired} (the page: ${s.unpaired})`, radical.applied === 1 && stR.unpaired % 2 === 1 && s.unpaired === stR.unpaired && s.molecule.elements.length === 7);
+  const reuse = json(await c.intervene({ op: 'add', molecule: { atoms: [{ element: 'H', position_A: [0, 0, 0] }] }, ids: ['H1'], center_A: [0, 0, 8] }));
+  note(`an id is never reused: "${reuse.error}"`, !!reuse.error && reuse.applied === 0);
+  const j2 = json(await c.journal()).program.steps.map((x) => `${x.by}:${x.do.op}`);
+  note(`journal: ${j2.slice(-6).join(' ')}`, j2.includes('ai:add') && j2.includes('ai:remove') && j2.includes('auto:set'));
+  // molecules from SMILES and from PubChem (PubChem played back: its answers as in tests/smiles.test.mjs)
+  d.querySelector('#agent-pace [data-v="fast"]').click();
+  const record = await (await fetch('/tests/cases/pubchem-ethanol-3d.json')).json();
+  const pub = {
+    'name/ethanol/property/Title,SMILES/JSON': [200, { PropertyTable: { Properties: [{ CID: 702, SMILES: 'CCO', Title: 'Ethanol' }] } }],
+    'cid/702/record/JSON?record_type=3d': [200, record],
+    'name/qwertyzzz/property/Title,SMILES/JSON': [404, { Fault: { Code: 'PUGREST.NotFound' } }],
+  };
+  const pubAsked = [], realFetch = w.fetch;
+  w.fetch = async (url, o) => {
+    if (!String(url).startsWith('https://pubchem.ncbi.nlm.nih.gov/')) return realFetch(url, o);
+    const path = String(url).replace('https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/', '');
+    pubAsked.push(path);
+    const [status, body] = pub[path] ?? [500, {}];
+    return { status, ok: status === 200, json: async () => body };
+  };
+  const options0 = d.getElementById('mol').options.length, saved0 = w.localStorage.length;
+  const acetic = json(await c.build({ smiles: 'CC(=O)O' }));
+  note(`build from SMILES: ${acetic.formula}, ${acetic.atoms?.length} atoms, relaxed in ${acetic.relaxed?.steps} steps`, acetic.formula === 'CH₃COOH' && acetic.atoms.length === 8 && acetic.relaxed?.converged && acetic.source?.smiles === 'CC(=O)O');
+  const eth = json(await c.build({ pubchem: 'ethanol' }));
+  note(`build from PubChem: ${eth.name} (CID ${eth.source?.pubchem_cid}, ${eth.source?.geometry}), ${eth.formula}, relaxed`, eth.name === 'Ethanol' && eth.source?.pubchem_cid === 702 && eth.formula === 'C₂H₅OH' && eth.relaxed?.converged);
+  const n1 = pubAsked.length, eth2 = json(await c.build({ pubchem: 'Ethanol' }));
+  note('asked again, PubChem is not asked again', pubAsked.length === n1 && eth2.name === 'Ethanol');
+  const co2 = json(await c.intervene({ op: 'add', molecule: { smiles: 'O=C=O' }, center_A: [0, 0, 7] }));
+  await until(() => s.molecule.elements.length === 10);
+  note(`add from SMILES: ${co2.results?.[0]?.built?.name} as ${co2.results?.[0]?.report?.fragment}, the page has ${s.molecule.elements.length} atoms`, co2.applied === 1 && co2.results[0].report?.fragment === 'co2' && co2.results[0].built?.relaxed?.converged && s.molecule.elements.length === 10);
+  const ethA = json(await c.intervene({ op: 'add', molecule: { pubchem: 'ethanol' }, as: 'etoh', center_A: [0, 0, -7] }));
+  note(`add from PubChem: ${ethA.results?.[0]?.built?.name}, fragment ${ethA.results?.[0]?.report?.fragment}`, ethA.applied === 1 && ethA.results[0].report?.fragment === 'etoh');
+  const none = json(await c.intervene({ op: 'add', molecule: { pubchem: 'qwertyzzz' } }));
+  note(`a compound PubChem does not know: "${none.error}"`, /knows no compound/.test(none.error ?? '') && none.applied === 0);
+  const badS = json(await c.intervene({ op: 'add', molecule: { smiles: 'C1CC(' } }));
+  note(`bad SMILES: "${badS.error}"`, !!badS.error && badS.applied === 0);
+  const badM = json(await c.intervene({ op: 'add', molecule: 'unobtainium' }));
+  note(`neither a key nor a form: "${badM.error}"`, /smiles/.test(badM.error ?? '') && badM.applied === 0);
+  note('nothing was saved under "My molecules"', d.getElementById('mol').options.length === options0 && w.localStorage.length === saved0);
+  w.fetch = realFetch;
+  json(await c.intervene([{ op: 'remove', what: 'etoh' }, { op: 'remove', what: 'piece of C1' }]));
+
   d.querySelector('#agent-pace [data-v="slow"]').click();
   note('three paces, slow pressed now', d.querySelectorAll('#agent-pace button').length === 3 && d.querySelector('#agent-pace [data-v="slow"]').getAttribute('aria-pressed') === 'true' && json(await c.status()).pace === 'slow');
   d.querySelector('#agent-pace [data-v="normal"]').click();
@@ -176,12 +239,60 @@ try {
   note(`keep_going goes past an unknown request: "${on.answers?.[0]?.error}"`, on.answers?.[0]?.error && !on.answers?.[1]?.error && on.answers?.[1]?.answer);
   note('batch of something other than a list is an error', !!json(await c.batch({ do: 'status' })).error);
 
+  // the camera
+  {
+    const { project } = await import('/app/src/render/fog.js');
+    const ids = json(await c.status()).atoms, iN = ids.indexOf('N1'), iB = ids.indexOf('B1');
+    const pos = () => s.molecule.positions, at = (i) => [0, 1, 2].map((k) => pos()[3 * i + k]);
+    const v0 = json(await c.view());
+    note(`view(): yaw ${v0.yaw_deg?.toFixed(0)}°, ${v0.distance_A?.toFixed(1)} Å away, the agent may move it`, typeof v0.yaw_deg === 'number' && v0.agent_may_move === true && v0.moved_by_person === false);
+    const t0 = performance.now();
+    const side = json(await c.look({ at: 'mid N1 B1', side: ['N1', 'B1'], fit: ['nh3', 'bh3'] }));
+    const took = performance.now() - t0, nb = at(iB).map((v, k) => v - at(iN)[k]), nbl = Math.hypot(...nb), mid = at(iN).map((v, k) => (v + at(iB)[k]) / 2);
+    const tg = s.camera.target, off = Math.hypot(...tg.map((v, k) => v - mid[k]));
+    note(`look at mid N1 B1 from the side: ${(took / 1000).toFixed(1)} s of movement, direction·bond ${(side.direction.reduce((t, v, k) => t + v * nb[k], 0) / nbl).toExponential(1)}, aimed ${off.toExponential(1)} bohr off, following ${side.looking_at?.following}`,
+      took > 500 && Math.abs(side.direction.reduce((t, v, k) => t + v * nb[k], 0) / nbl) < 1e-6 && off < 1e-3 && side.looking_at?.following === 'mid N1 B1');
+    const cv = d.getElementById('view'), W = cv.clientWidth, H = cv.clientHeight;
+    const inside = Array.from({ length: pos().length / 3 }, (_, i) => project(at(i), s.camera, W, H)).every(([x, y]) => x > 0 && x < W && y > 0 && y < H);
+    note(`fit: every nucleus of nh3 and bh3 in the picture (${(side.visible_height_A).toFixed(1)} Å high)`, inside);
+    note('the panel says what the camera follows', !d.getElementById('agent-focus').hidden && d.getElementById('agent-focus-what').textContent === 'mid N1 B1');
+    d.querySelector('#agent-pace [data-v="fast"]').click();
+    json(await c.intervene({ op: 'push', what: 'nh3', toward: 'bh3', energy_kcal_mol: 3 }));
+    json(await c.run({ for_fs: 40, speed: 0 }));
+    await sleep(800);
+    const mid2 = at(iN).map((v, k) => (v + at(iB)[k]) / 2), off2 = Math.hypot(...s.camera.target.map((v, k) => v - mid2[k]));
+    note(`while the run goes the view follows the middle of N1–B1: ${off2.toExponential(1)} bohr off after it`, off2 < 0.05);
+    const yp = json(await c.look({ yaw_deg: 30, pitch_deg: 10, distance_A: 12 }));
+    note(`yaw, pitch, distance: ${yp.yaw_deg?.toFixed(3)}°, ${yp.pitch_deg?.toFixed(3)}°, ${yp.distance_A?.toFixed(3)} Å`, Math.abs(yp.yaw_deg - 30) < 1e-6 && Math.abs(yp.pitch_deg - 10) < 1e-6 && Math.abs(yp.distance_A - 12) < 1e-6);
+    const along = json(await c.look({ at: 'N1', along: 'nh3.lp' }));
+    note(`along nh3.lp at N1: following ${along.looking_at?.following}`, !along.error && along.looking_at?.following === 'N1');
+    const bad = json(await c.look({ at: 'X9' }));
+    note(`an unknown atom: "${bad.error}"`, !!bad.error);
+    cv.dispatchEvent(new w.WheelEvent('wheel', { deltaY: 100, bubbles: true, cancelable: true }));
+    note('the person zooms: view() tells the agent', json(await c.view()).moved_by_person === true);
+    d.querySelector('#agent-pace [data-v="slow"]').click();
+    const t1 = performance.now(), going = c.look({ yaw_deg: 120 });
+    await sleep(200);
+    cv.dispatchEvent(new w.WheelEvent('wheel', { deltaY: -50, bubbles: true, cancelable: true }));
+    await going;
+    note(`the person's hand stops the agent's movement: answered in ${(performance.now() - t1).toFixed(0)} ms of ${(1.5 * 1500)}`, performance.now() - t1 < 1500);
+    d.querySelector('#agent-pace [data-v="normal"]').click();
+    d.getElementById('agent-camera').click();
+    const no = json(await c.look({ yaw_deg: 0 }));
+    note(`"Agent may move the camera" off: "${no.error}"`, !!no.error && json(await c.view()).agent_may_move === false);
+    d.getElementById('agent-camera').click();
+    d.getElementById('agent-release').click();
+    await until(() => Math.hypot(...s.camera.target) < 1e-3, 5000);
+    note('Release: the view glides back to the middle of the scene', d.getElementById('agent-focus').hidden && Math.hypot(...s.camera.target) < 1e-3);
+  }
+
   // the person changes the scene while an agent waits for its run
   const waiting = c.run({ for_fs: 100000, speed: 5 });
   await sleep(300);
   d.getElementById('md-reset').click();
   const cut = json(await waiting);
   note(`a reset while the agent waits answers it: "${cut.error}"`, !!cut.error);
+  note('Reset puts the view back on the middle of the scene', (s.camera.target ?? [0, 0, 0]).every((v) => v === 0));
 
   await report('agent-check.png', c.snapshot());
 } catch (e) {

@@ -137,6 +137,8 @@
         <div class="seg" id="agent-pace"><button type="button" data-v="slow">Slow</button><button type="button" data-v="normal">Normal</button><button type="button" data-v="fast">Fast</button></div>
       </div>
       <label class="check" title="Whatever the agent wants to do to the world waits for you: allow it, refuse it, or go through a batch step by step. Its questions about the world are not asked about."><input type="checkbox" id="agent-ask-first">Ask me first</label>
+      <label class="check" title="The agent may turn, zoom and point your view to show you something, and follow atoms while the run goes. Whatever you do with the view yourself wins."><input type="checkbox" id="agent-camera" checked>Agent may move the camera</label>
+      <div class="row" id="agent-focus" hidden><span>Camera</span><em id="agent-focus-what"></em><button type="button" id="agent-release" title="Let the view look at the middle of the scene again">Release</button></div>
       <ol id="agent-feed" aria-label="What the agent has done, oldest first"></ol>
     </div>
     <h2>Cutting plane</h2>

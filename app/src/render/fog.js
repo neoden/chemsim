@@ -268,7 +268,7 @@ precision highp sampler3D;
 #define NP ${MAX_STEPS / STRIDE + 2}
 out vec4 o;
 uniform vec2 uR;
-uniform vec3 uCam,uRt,uUp,uFw; // uCam.z: the camera's distance; the rest: its axes, see cameraBasis
+uniform vec3 uCam,uRt,uUp,uFw,uTgt; // uCam.z: the camera's distance; the rest: its axes, see cameraBasis; uTgt: the point it looks at
 uniform float uRb,uGhost,uBody;
 uniform int uSteps;
 uniform sampler3D uRho,uPsiA,uPsiB,uEsp;
@@ -303,7 +303,7 @@ ${grid ? 'return textureLod(uRho,p/uRb*0.5+0.5,0.0).x;' : 'return log(density(p)
 void main(){
 vec2 uv=(gl_FragCoord.xy*2.0-uR)/uR.y;
 vec3 fw=uFw,rt=uRt,up=uUp;
-vec3 ro=-uCam.z*fw;
+vec3 ro=uTgt-uCam.z*fw;
 vec3 rd=normalize(fw*2.3+rt*uv.x+up*uv.y);
 vec3 L=normalize(rt*0.55+up*0.75-fw*0.45);
 vec3 bg=vec3(0.006,0.007,0.012);
@@ -455,7 +455,7 @@ col+=vec3(w*(0.25+0.75*Tn));
 o=vec4(pow(clamp(col,0.0,1.0),vec3(1.0/2.2)),1.0);
 }`;
 
-const UNIFORMS = ['uR', 'uCam', 'uRt', 'uUp', 'uFw', 'uRb', 'uGhost', 'uBody', 'uNA', 'uNO', 'uSteps', 'uAtom', 'uShell', 'uPrim', 'uCoef', 'uOcc', 'uRho', 'uPsiA', 'uPsiB', 'uN', 'uCols', 'uPart',
+const UNIFORMS = ['uR', 'uCam', 'uRt', 'uUp', 'uFw', 'uTgt', 'uRb', 'uGhost', 'uBody', 'uNA', 'uNO', 'uSteps', 'uAtom', 'uShell', 'uPrim', 'uCoef', 'uOcc', 'uRho', 'uPsiA', 'uPsiB', 'uN', 'uCols', 'uPart',
   'uPl', 'uPlMode', 'uFrags', 'uPlField', 'uPlR', 'uC', 'uE1', 'uE2', 'uHalf', 'uRaw', 'uSite', 'uPen', 'uNS', 'uNP', 'uEsp', 'uView', 'uEspScale', 'uVox', 'uVoxE'];
 const UNITS = { uAtom: 0, uShell: 1, uPrim: 2, uCoef: 3, uOcc: 8, uSite: 9, uPen: 11 }; // texture units of the data textures
 // The ray march takes at most MAX_STEPS steps and notes the light left after every STRIDE-th
@@ -887,6 +887,7 @@ export class FogRenderer {
     gl.uniform3fv(U.uRt, basis.rt);
     gl.uniform3fv(U.uUp, basis.up);
     gl.uniform3fv(U.uFw, basis.fw);
+    gl.uniform3fv(U.uTgt, camera.target ?? [0, 0, 0]);
     this._bind(U);
     gl.uniform1f(U.uGhost, s.ghost);
     gl.uniform1f(U.uBody, body ? 1 : 0);
@@ -924,11 +925,13 @@ export class FogRenderer {
 // Camera position and axes; the shader receives the axes from here. A camera is
 // { yaw, pitch, distance }, looking at the origin with the y axis up, until it has been turned
 // by hand: then it carries its own axes (see turnCamera) and they are what counts.
+// The camera looks at camera.target (default: the origin) from `distance` away.
 export function cameraBasis(camera) {
-  if (camera.axes) { const { fw, rt, up } = camera.axes; return { ro: fw.map((v) => -v * camera.distance), fw, rt, up }; }
+  const t = camera.target ?? [0, 0, 0];
+  if (camera.axes) { const { fw, rt, up } = camera.axes; return { ro: fw.map((v, k) => t[k] - v * camera.distance), fw, rt, up }; }
   const { yaw, pitch, distance } = camera, cp = Math.cos(pitch);
-  const ro = [distance * Math.sin(yaw) * cp, distance * Math.sin(pitch), distance * Math.cos(yaw) * cp];
-  const fw = ro.map((v) => -v / distance);
+  const back = [distance * Math.sin(yaw) * cp, distance * Math.sin(pitch), distance * Math.cos(yaw) * cp];
+  const fw = back.map((v) => -v / distance), ro = back.map((v, k) => t[k] + v);
   const rl = Math.hypot(fw[2], fw[0]), rt = [-fw[2] / rl, 0, fw[0] / rl];
   const up = [rt[1] * fw[2] - rt[2] * fw[1], rt[2] * fw[0] - rt[0] * fw[2], rt[0] * fw[1] - rt[1] * fw[0]];
   return { ro, fw, rt, up };
