@@ -9,6 +9,7 @@ import { fixSigns, frontier, firstShown, overlapMatrix, followOrbitals } from '.
 import { chargeSites, potentialScale } from './esp.js';
 import { BOHR_ANGSTROM, HARTREE_EV, NUMBERS, VALENCE } from '../engine/src/units.js';
 import { createAgent } from './agent.js';
+import { createRun } from './run.js';
 import { createCanvasInput, local, unproject, atomAt } from './canvas-input.js';
 import { createLevels } from './ui/levels.js';
 import { createInfo } from './ui/info.js';
@@ -39,7 +40,7 @@ const state = {
     tau: 100, // fs, coupling time of the thermostat
     etemp: 300, // K, electronic temperature
     wall: true, // the soft wall around the scene during dynamics
-    wallRadius: null, // its radius set by hand, angstrom; null: by the size of the scene, see wallFor
+    wallRadius: null, // its radius set by hand, angstrom; null: by the size of the scene, see wallFor in run.js
   },
   // wallRadius: of the wall, bohr, also while it is switched off; wallCenter: its centre in the
   // world; extent: the radius the nuclei are drawn within; origin: the point of the world the
@@ -285,8 +286,8 @@ function render(ts, exact = false) {
   // for it to act in, or while its setting is in sight. Before a run it stands about the
   // centre of the scene; in a run, where it is in the world.
   {
-    const md = state.md, R = state.settings.wall && state.result && !edit.active && (md || dynamics.settingsOpen()) ? (md ? md.wallRadius : wallFor(state.molecule.positions)) : 0;
-    const at = wallInView(), ro = cameraBasis(camera).ro;
+    const md = state.md, R = state.settings.wall && state.result && !edit.active && (md || dynamics.settingsOpen()) ? (md ? md.wallRadius : run.wallFor(state.molecule.positions)) : 0;
+    const at = run.wallInView(), ro = cameraBasis(camera).ro;
     const D = Math.hypot(at[0] - ro[0], at[1] - ro[1], at[2] - ro[2]), w = canvas.clientWidth, h = canvas.clientHeight, c = $('wall-ring').firstElementChild;
     const [x, y] = project(at, camera, w, h);
     c.setAttribute('r', R && D > 1.02 * R ? 2.3 * h / 2 * R / Math.sqrt(D * D - R * R) : 0);
@@ -325,216 +326,6 @@ function frame(ts) {
   requestAnimationFrame(frame);
 }
 
-// ---- dynamics
-const mdParams = () => ({ dt: state.settings.dt, thermostat: state.settings.thermostat, temperature: state.settings.temperature, tau: state.settings.tau });
-let sessions = 0;
-
-// the panel of the dynamics (ui/dynamics.js) shows the run and its settings as they are now
-const refreshMd = () => dynamics.refresh();
-
-// how far from a point the farthest nucleus is, bohr (positions and point as the view has them)
-function farthest(p, c = [0, 0, 0]) {
-  let mr = 0;
-  for (let k = 0; k < p.length; k += 3) mr = Math.max(mr, Math.hypot(p[k] - c[0], p[k + 1] - c[1], p[k + 2] - c[2]));
-  return mr;
-}
-// where the wall's centre is in the view: in a run it stays in the world while the view follows the nuclei
-const wallInView = () => (state.md ? state.md.wallCenter.map((v, k) => v - state.md.origin[k]) : [0, 0, 0]);
-// The radius of the soft wall for nuclei at p, bohr: the one set by hand, but not inside the
-// nuclei; otherwise just inside what the camera frames for the molecule at rest.
-function wallFor(p) {
-  const set = state.settings.wallRadius;
-  const far = farthest(p, wallInView());
-  return set ? Math.max(set / BOHR_ANGSTROM, far + 0.5) : far + 2.5;
-}
-// what the dynamics is told: the wall in the world's coordinates, or none
-const wallSent = () => (state.settings.wall ? { center: state.md.wallCenter, radius: state.md.wallRadius } : null);
-// the wall of the running session has changed: tell the dynamics, keep the drawn region around it
-function wallChanged() {
-  const md = state.md;
-  if (md) {
-    if (state.settings.wall) md.extent = md.wallRadius + 1;
-    engine.md('set', { session: md.session, wall: wallSent() });
-  }
-  refreshMd();
-  dirty = true;
-}
-// Without the wall a piece that comes off flies away for good. The view glides after what is
-// left (see viewOf), the camera is not touched, and a piece that is DROP bohr from everything
-// else is taken out of the run.
-const DROP = 10 / BOHR_ANGSTROM;
-function followPieces(f) {
-  const md = state.md;
-  md.extent = Math.max(md.extent, 1.3 * (farthest(f.positions) + 1)); // only the region that is drawn; the zoom stays
-  if (md.dropping || md.keepAll || !f.result?.coeff) return;
-  const m = state.molecule, n = m.numbers.length, p = f.positions, parts = pieces({ ...m, positions: p });
-  if (parts.count < 2) return;
-  // pieces closer than DROP to one another stay together; the largest such group is what is kept
-  const group = Array.from({ length: parts.count }, (_, k) => k);
-  const find = (k) => (group[k] === k ? k : (group[k] = find(group[k])));
-  for (let i = 0; i < n; i++) for (let j = 0; j < i; j++) {
-    if (parts.piece[i] !== parts.piece[j] && Math.hypot(p[3 * i] - p[3 * j], p[3 * i + 1] - p[3 * j + 1], p[3 * i + 2] - p[3 * j + 2]) < DROP) group[find(parts.piece[i])] = find(parts.piece[j]);
-  }
-  const size = new Map();
-  for (let i = 0; i < n; i++) size.set(find(parts.piece[i]), (size.get(find(parts.piece[i])) ?? 0) + 1);
-  if (size.size < 2) return;
-  const best = [...size].reduce((a, b) => (b[1] > a[1] ? b : a))[0]; // of equal ones, the one with the first atom
-  const keep = [], gone = [];
-  for (let i = 0; i < n; i++) (find(parts.piece[i]) === best ? keep : gone).push(i);
-  // The charge that leaves: the electrons the engine counts on those atoms, to a whole number.
-  // The unpaired electrons that stay: the spin the orbitals put on the atoms kept, to the
-  // nearest number of the right parity.
-  const r = f.result, charge = m.charge - Math.round(gone.reduce((q, i) => q + r.charges[i], 0));
-  const electrons = keep.reduce((e, i) => e + VALENCE[m.numbers[i]], 0) - charge;
-  let spin = 0;
-  if (state.unpaired) {
-    const S = overlapMatrix(r.shells, p), stays = new Uint8Array(n), atomOf = [];
-    for (const i of keep) stays[i] = 1;
-    for (const sh of r.shells) for (let k = 0; k < 2 * sh.l + 1; k++) atomOf.push(sh.atom);
-    for (let o = 0; o < r.nmo; o++) {
-      const w = 2 * r.occAlpha[o] - r.occ[o];
-      if (Math.abs(w) < 1e-9) continue;
-      for (let i = 0; i < r.nao; i++) {
-        if (!stays[atomOf[i]]) continue;
-        let t = 0;
-        for (let j = 0; j < r.nao; j++) t += S[i * r.nao + j] * r.coeff[o * r.nao + j];
-        spin += w * r.coeff[o * r.nao + i] * t;
-      }
-    }
-  }
-  let unpaired = electrons % 2;
-  while (unpaired + 2 <= electrons && Math.abs(unpaired + 2 - Math.abs(spin)) < Math.abs(unpaired - Math.abs(spin))) unpaired += 2;
-  md.dropping = pretty(composition({ elements: gone.map((i) => m.elements[i]), positions: Float64Array.from(gone.flatMap((i) => [p[3 * i], p[3 * i + 1], p[3 * i + 2]])) }));
-  engine.md('drop', { session: md.session, keep, charge, unpaired });
-}
-
-// the worker has left out what flew away: the scene is now the atoms f.kept
-function applyDrop(f) {
-  const m = state.molecule, md = state.md, keep = f.kept, fragments = Uint8Array.from(keep, (i) => m.fragments[i]);
-  const two = fragments.includes(0) && fragments.includes(1), numbers = keep.map((i) => m.numbers[i]);
-  state.molecule = {
-    ...m, elements: keep.map((i) => m.elements[i]), numbers, positions: f.positions, charge: f.charge,
-    fragments: two ? fragments : new Uint8Array(keep.length), nFragments: two ? 2 : 1, parts: two ? m.parts : [m.parts?.[fragments[0]] ?? 'molecule'],
-    electrons: numbers.reduce((e, z) => e + VALENCE[z], 0) - f.charge,
-  };
-  state.unpaired = f.unpaired;
-  agent.atomsRenumbered();
-  state.result = null; // the orbitals of the smaller scene are new ones
-  for (const k of ['t', 'etot', 'epot']) md.history[k] = []; // its energy is another energy
-  hands.drop();
-  buildLabels();
-  for (const el of document.querySelectorAll('.two-only')) el.hidden = !two;
-  setStatus(`${md.dropping} has flown 10 Å away from the rest and is taken out of the scene. “Reset” brings everything back.`);
-  md.dropping = null;
-}
-
-// An agent has added or removed atoms: the scene is now what the world has, in its order, so
-// that the indices the page uses (a molecule moved by hand, a piece left out) are the world's.
-// Two fragments are drawn in two colours where they overlap; one, or more than two, in one.
-function applyScene(f) {
-  const sc = f.scene, m = state.molecule, md = state.md, n = sc.ids.length;
-  const index = new Map(sc.ids.map((id, i) => [id, i])), frag = new Int32Array(n).fill(-1);
-  const live = sc.fragments.filter((fr) => fr.atoms.some((id) => index.has(id)));
-  live.forEach((fr, k) => { for (const id of fr.atoms) if (index.has(id) && frag[index.get(id)] < 0) frag[index.get(id)] = k; });
-  const two = live.length === 2, numbers = sc.elements.map((el) => NUMBERS[el]);
-  state.molecule = {
-    ...m, elements: [...sc.elements], numbers, positions: f.positions, charge: sc.charge,
-    fragments: two ? Uint8Array.from(frag, (k) => (k === 1 ? 1 : 0)) : new Uint8Array(n), nFragments: two ? 2 : 1, parts: live.map((fr) => fr.name),
-    electrons: numbers.reduce((e, z) => e + VALENCE[z], 0) - sc.charge,
-  };
-  state.unpaired = sc.unpaired;
-  agent.atomsRenumbered();
-  state.result = null; // the orbitals of another set of atoms are new ones
-  for (const k of ['t', 'etot', 'epot']) md.history[k] = []; // its energy is another energy
-  hands.drop();
-  buildLabels();
-  for (const el of document.querySelectorAll('.two-only')) el.hidden = !two;
-  md.extent = Math.max(md.extent, 1.3 * (farthest(f.positions) + 1));
-}
-
-// The world of a run starts with the scene as it is: its coordinates are the scene's, about the
-// centre, and that is where the view looks and the wall stands.
-function mdStart() {
-  const m = state.molecule, p = m.positions, wallRadius = wallFor(p);
-  state.md = {
-    session: ++sessions, running: false, wallRadius, wallCenter: [0, 0, 0], origin: [0, 0, 0], extent: wallRadius + 1, planeRadius: renderer.scene.planeRadius,
-    time: 0, steps: 0, epot: state.result.energy, ekin: 0, etot: state.result.energy, temperature: 0, rate: 0,
-    history: { t: [], etot: [], epot: [] },
-  };
-  engine.md('init', {
-    session: state.md.session, numbers: m.numbers, positions: p, charge: m.charge, unpaired: state.unpaired,
-    fragments: Array.from(m.fragments), names: m.parts ?? ['molecule'],
-    etemp: state.settings.etemp, params: mdParams(), speed: state.settings.speed, wall: wallSent(),
-    seed: params.has('seed') ? +params.get('seed') : (Math.random() * 2 ** 31) | 0,
-  });
-}
-
-// The positions of a frame as the view has them: less the point it looks at, the middle of the
-// nuclei, approached gradually so that a jump (a piece left out, a molecule moved by hand)
-// becomes a glide. While a molecule is being dragged the point stays, so that the picture
-// does not slide away under the cursor. The wall stays where it is in the world and is drawn
-// where it is.
-function viewOf(world) {
-  const md = state.md, n = world.length / 3, target = [0, 0, 0];
-  if (hands.drag?.mode === 'move' || hands.drag?.mode === 'turn') return Float64Array.from(world, (v, k) => v - md.origin[k % 3]);
-  for (let k = 0; k < world.length; k++) target[k % 3] += world[k] / n;
-  md.origin = md.origin.map((v, k) => (Math.abs(target[k] - v) < 1e-3 ? target[k] : v + 0.08 * (target[k] - v)));
-  return Float64Array.from(world, (v, k) => v - md.origin[k % 3]);
-}
-
-
-// run, pause and step are numbered: a frame tells whether the run goes on only once it
-// answers the last of them (frames made before it are still on their way)
-function mdCommand(cmd, data = {}) {
-  if (!state.md) mdStart();
-  const md = state.md, clock = cmd === 'run' || cmd === 'pause' || cmd === 'step';
-  if (clock) md.seq = (md.seq ?? 0) + 1;
-  engine.md(cmd, { session: md.session, ...(clock ? { seq: md.seq } : {}), ...data });
-  if (clock) { md.running = cmd === 'run'; setStatus(sceneNote()); refreshMd(); }
-}
-
-function mdStop() {
-  if (!state.md) return;
-  engine.md('stop', { session: state.md.session });
-  state.md = null;
-  agent.wake(null); // an agent waiting for this run waits no more
-  agent.releaseCamera(true); // the view looks at the middle of the scene again
-}
-
-engine.onFrame = (f) => {
-  const md = state.md;
-  if (f.fatal) { setStatus(f.error, true); if (md) md.running = false; refreshMd(); return; }
-  if (!md || f.session !== md.session) return;
-  // a frame made before the last run, pause or step does not say whether the run goes on
-  const running = f.error || f.seq === (md.seq ?? 0) ? f.running : md.running, changed = running !== md.running;
-  md.running = running;
-  if (f.error) {
-    if (md.dropping) { md.dropping = null; md.keepAll = true; } // what is left cannot be solved alone: nothing is taken out in this run
-    setStatus(f.converged === false
-      ? `The electronic problem did not converge (${f.error}). The dynamics has been stopped: it cannot go on with unconverged forces. This usually means that atoms came too close together or that an occupied and an empty level have almost the same energy. Raise the electronic temperature under “Settings” (to 1500–3000 K, say) and press “Start” again, or press “Reset”.`
-      : `Calculation error: ${f.error}. The dynamics has been stopped.`, true);
-    refreshMd();
-    return;
-  }
-  if (f.positions) f.positions = viewOf(f.positions);
-  if (f.kept) applyDrop(f);
-  if (f.scene) applyScene(f);
-  Object.assign(md, { time: f.time, steps: f.steps, epot: f.epot, ekin: f.ekin, etot: f.etot, temperature: f.temperature, rate: f.rate });
-  const hist = md.history;
-  if (!hist.t.length || f.time > hist.t[hist.t.length - 1]) {
-    hist.t.push(f.time); hist.etot.push(f.etot); hist.epot.push(f.epot);
-    if (hist.t.length > 1500) for (const k of ['t', 'etot', 'epot']) hist[k] = hist[k].filter((_, i) => i % 2 === 0); // keep it light
-  }
-  dynamics.chart(hist);
-  if (!state.settings.wall) followPieces(f);
-  if (f.result?.coeff) { f.result.ms = 0; showMoved(f.positions, f.result); }
-  if (f.kept || f.scene) { selectOrbital(firstShown(state.result)); refreshMd(); }
-  buildInfo();
-  if (changed) refreshMd();
-  state.frames++;
-  dirty = true;
-};
-
 // ---- what follows a change of the view
 onView(['orbital'], () => renderer.select(view.orbital));
 onView(['mode'], () => refreshPotential());
@@ -547,8 +338,8 @@ const leaveExperiment = () => {
   state.experiment = null;
   $('experiment').value = '';
 };
-$('mol').addEventListener('change', (e) => { state.mol = e.target.value; params.delete('orb'); leaveExperiment(); mdStop(); recompute(); });
-$('mol2').addEventListener('change', (e) => { state.second = e.target.value; params.delete('orb'); leaveExperiment(); mdStop(); recompute(); });
+$('mol').addEventListener('change', (e) => { state.mol = e.target.value; params.delete('orb'); leaveExperiment(); run.stop(); recompute(); });
+$('mol2').addEventListener('change', (e) => { state.second = e.target.value; params.delete('orb'); leaveExperiment(); run.stop(); recompute(); });
 // an experiment sets the molecules and everything the run needs
 function startExperiment(key) {
   const e = EXPERIMENTS.find((x) => x.key === key);
@@ -560,64 +351,47 @@ function startExperiment(key) {
   Object.assign(state.settings, { temperature: e.temperature ?? 300, etemp: e.etemp ?? 300, speed: e.speed ?? 60, thermostat: true });
   freshScene = true; // the scene's (or the experiment's) number of unpaired electrons is taken afresh
   params.delete('orb');
-  mdStop();
+  run.stop();
   return recompute();
 }
 $('experiment').addEventListener('change', (e) => startExperiment(e.target.value));
 $('about-open').addEventListener('click', () => $('about').showModal());
 
-// What the controls of the dynamics do to the run (the panel is ui/dynamics.js)
-const sendParams = () => { if (state.md) engine.md('set', { session: state.md.session, params: mdParams() }); };
-const runControls = {
-  toggle: () => mdCommand(state.md?.running ? 'pause' : 'run'),
-  step: () => mdCommand('step'),
-  reset: () => { mdStop(); recompute(); },
-  set(key, v) {
-    state.settings[key] = v;
-    refreshMd();
-    if (key === 'speed') { if (state.md) engine.md('set', { session: state.md.session, speed: v }); return; }
-    if (key !== 'etemp') return sendParams();
-    // the electronic temperature also changes the static picture
-    if (state.md) engine.md('set', { session: state.md.session, etemp: v }); else recompute();
+// ---- the run (run.js)
+const run = createRun({
+  state, view, engine, setStatus, sceneNote, pretty,
+  seed: params.has('seed') ? +params.get('seed') : undefined,
+  planeRadius: () => renderer.scene.planeRadius,
+  holding: () => hands.drag?.mode === 'move' || hands.drag?.mode === 'turn',
+  redraw: () => { dirty = true; },
+  runChanged: () => refreshMd(),
+  chart: (history) => dynamics.chart(history),
+  showFrame: (positions, result) => showMoved(positions, result),
+  select: (m) => selectOrbital(m),
+  info: () => buildInfo(),
+  atomsChanged(two) {
+    agent.atomsRenumbered();
+    hands.drop();
+    buildLabels();
+    for (const el of document.querySelectorAll('.two-only')) el.hidden = !two;
   },
-  wall(on) {
-    state.settings.wall = on;
-    // put back about where the view looks, around pieces that have gone far: the wall must not
-    // slam them inwards
-    if (state.md && on) {
-      state.md.wallCenter = [...state.md.origin];
-      state.md.wallRadius = Math.max(state.md.wallRadius, farthest(state.molecule.positions) + 2.5);
-    }
-    wallChanged();
+  runStopped() {
+    agent.wake(null);
+    agent.releaseCamera(true);
   },
-  // angstrom, or null when what was typed is not a radius
-  wallRadius(r) {
-    if (r !== null) {
-      state.settings.wallRadius = r;
-      if (state.md) state.md.wallRadius = wallFor(state.molecule.positions);
-      // a wall asked for is a wall to be seen: the camera backs away until its circle is in the picture
-      const R = state.md ? state.md.wallRadius : wallFor(state.molecule.positions);
-      view.camera.distance = Math.max(view.camera.distance, 2.6 * R);
-    }
-    wallChanged();
-  },
-  wallRadiusNow: () => (state.md ? state.md.wallRadius : wallFor(state.molecule.positions)),
-  wallShown: () => { dirty = true; }, // the wall is shown while the settings are open
-  unpaired(n) {
-    state.unpaired = n;
-    // the running session goes on with the new spin state, from the same nuclei
-    if (state.md) engine.md('set', { session: state.md.session, unpaired: n });
-    else recomputeMoved(state.molecule.positions);
-    buildInfo();
-  },
-};
+  recompute: () => recompute(),
+  recomputeAt: (positions) => recomputeMoved(positions),
+});
+engine.onFrame = (f) => run.onFrame(f);
+// the panel of the dynamics (ui/dynamics.js) shows the run and its settings as they are now
+const refreshMd = () => dynamics.refresh();
 
 // ---- the panels (ui/)
 const info = createInfo($('info'));
 const levels = createLevels($('levels'), { view, onView, select: selectOrbital });
 createDisplay({ view, set: setView, onView });
 const cutPanel = createCutPanel({ view, onView, setCut, limit: cutLimit });
-const dynamics = createDynamicsPanel({ state, run: runControls });
+const dynamics = createDynamicsPanel({ state, run: run.controls });
 
 // ---- the molecule editor (editmode.js): what it needs from the page
 let shows = 0;
@@ -681,7 +455,7 @@ const edit = createEditMode({
   barHeight: (h) => { statusEl.style.top = h ? `${h + 20}px` : ''; },
   // everything that works on a finished scene stands still while the molecule is being made
   enter() {
-    mdStop();
+    run.stop();
     leaveExperiment();
     input.use(edit.pointer);
     for (const el of document.querySelectorAll(EDIT_LOCKS)) el.inert = true;
@@ -726,20 +500,6 @@ function turnView(dx, dy) {
   dirty = true;
 }
 
-// A molecule put somewhere else by hand: positions are where its nuclei go as the page sees
-// them now. In a run the dynamics is told what to do, not where to put them (shift by, turn
-// by), since the run has gone on since the frame on the screen: the change applies to the
-// nuclei where they are by then, and the other molecules are left alone.
-function placeNuclei(positions, change) {
-  for (let k = 0; k < positions.length; k += 3) if (Math.hypot(positions[k], positions[k + 1], positions[k + 2]) > 16) return; // not out of sight
-  if (!state.md) return recomputeMoved(positions);
-  const md = state.md, R = Math.max(md.wallRadius, wallFor(positions));
-  state.molecule = { ...state.molecule, positions };
-  if (R !== md.wallRadius) { md.wallRadius = R; if (state.settings.wall) engine.md('set', { session: md.session, wall: wallSent() }); }
-  md.extent = Math.max(md.extent, md.wallRadius + 1);
-  engine.md(change.cmd, { session: md.session, ...change });
-  dirty = true;
-}
 const membersOf = (member) => state.molecule.elements.map((_, k) => k).filter(member);
 const nucleusAt = (x, y) => (state.result ? atomAt(canvas, shownCamera, state.molecule.positions, x, y, 18) : -1);
 
@@ -761,7 +521,7 @@ const hands = {
       // A molecule is put somewhere else with the clock stopped, and the run goes on when it is
       // let go: moved while time runs, it would be thrown into the others at every movement of
       // the mouse.
-      if (state.md?.running) { drag.resume = true; mdCommand('pause'); }
+      if (state.md?.running) { drag.resume = true; run.command('pause'); }
     }
     canvas.style.cursor = 'grabbing';
   },
@@ -779,13 +539,13 @@ const hands = {
     if (drag.mode === 'move') {
       const perPixel = drag.depth / (2.3 * canvas.clientHeight / 2);
       const by = [0, 1, 2].map((c) => (cam.rt[c] * dx - cam.up[c] * dy) * perPixel);
-      placeNuclei(translated(state.molecule, drag.member, by), { cmd: 'shift', atoms: membersOf(drag.member), by });
+      run.place(translated(state.molecule, drag.member, by), { cmd: 'shift', atoms: membersOf(drag.member), by });
     } else if (drag.mode === 'turn') {
-      placeNuclei(rotated(state.molecule, drag.member, cam.up, dx * 0.01, cam.rt, dy * 0.01), { cmd: 'turn', atoms: membersOf(drag.member), turns: [[cam.up, dx * 0.01], [cam.rt, dy * 0.01]] });
+      run.place(rotated(state.molecule, drag.member, cam.up, dx * 0.01, cam.rt, dy * 0.01), { cmd: 'turn', atoms: membersOf(drag.member), turns: [[cam.up, dx * 0.01], [cam.rt, dy * 0.01]] });
     } else turnView(dx, dy);
   },
   up() {
-    if (hands.drag?.resume && state.md) mdCommand('run');
+    if (hands.drag?.resume && state.md) run.command('run');
     hands.drag = null;
     canvas.style.cursor = '';
     dirty = true;
@@ -821,7 +581,7 @@ input.use(hands);
 
 // ---- agents (agent.js)
 const agent = createAgent({
-  state, view, engine, canvas, edit, ready, mdStart, mdCommand, refreshMd, pretty,
+  state, view, engine, canvas, edit, ready, mdStart: run.start, mdCommand: run.command, refreshMd, pretty,
   redraw: () => { dirty = true; },
   library: () => library,
 });
@@ -841,7 +601,7 @@ window.chemsim = {
   startExperiment,
   edit,
   composition: () => pretty(composition(state.molecule)),
-  md: { run: () => mdCommand('run'), pause: () => mdCommand('pause'), step: () => mdCommand('step'), reset: () => { mdStop(); return recompute(); } },
+  md: { run: () => run.command('run'), pause: () => run.command('pause'), step: () => run.command('step'), reset: () => { run.stop(); return recompute(); } },
   // Field values on a flat cut (size x size, bottom row first) with the geometry needed to
   // recompute them elsewhere; null if the browser cannot read float pixels. field: 'psi',
   // 'rho', or 'esp' for the electrostatic potential as the shader sums it. at: where the cut
@@ -897,6 +657,6 @@ window.chemsim = {
 await loadLibrary();
 if (params.has('experiment')) await startExperiment(params.get('experiment')); // test hook
 else await recompute();
-if (params.get('md') === 'run') mdCommand('run'); // test hook
+if (params.get('md') === 'run') run.command('run'); // test hook
 if (params.has('edit')) edit.enter(params.get('edit') === 'new'); // test hook: ?edit=1 opens the editor on the scene, ?edit=new on a new molecule
 requestAnimationFrame(frame);
