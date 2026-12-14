@@ -1,0 +1,128 @@
+<!doctype html><meta charset="utf-8"><title>cut check</title>
+<style>body{margin:0;background:#222}iframe{border:0;display:block}</style>
+<iframe id="app" width="1400" height="900"></iframe>
+<script type="module">
+// The cut: the field drawn on a flat cut is the exact field (compared with a CPU evaluation in
+// double precision), cuts set by atoms lie where they should, the cut of the 3D view faces
+// the camera and answers its controls, and pictures for looking at.
+import { shellValues } from '/app/src/orbitals.js';
+import { cameraBasis } from '/app/src/render/fog.js';
+import { BOHR_ANGSTROM } from '/app/engine/src/units.js';
+const report = (name, body) => fetch('/__report/' + name, { method: 'POST', body });
+const frame = document.getElementById('app');
+const out = { ok: true, exact: [], snaps: [], controls: [] };
+async function openApp(query) {
+  const done = new Promise((r) => frame.addEventListener('load', r, { once: true }));
+  frame.src = '/app/index.html?wobble=0&' + query;
+  await done;
+  const w = frame.contentWindow;
+  while (!w.chemsim) await new Promise((r) => setTimeout(r, 20));
+  await w.chemsim.ready;
+  return w;
+}
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+// psi of orbital m, or sqrt(rho), at point p from an engine result
+function cpuField(res, pos, m, field, p) {
+  const ao = new Float64Array(res.nao);
+  let at = 0;
+  for (const sh of res.shells) at += shellValues(sh, p[0] - pos[3 * sh.atom], p[1] - pos[3 * sh.atom + 1], p[2] - pos[3 * sh.atom + 2], ao, at);
+  const mo = (k) => ao.reduce((s, v, i) => s + res.coeff[k * res.nao + i] * v, 0);
+  if (field === 'psi') return mo(m);
+  let rho = 0;
+  for (let k = 0; k < res.nmo; k++) if (res.occ[k] > 1e-6) rho += res.occ[k] * mo(k) ** 2;
+  return Math.sqrt(rho);
+}
+const note = (list, text, good) => { list.push(`${text}: ${good ? 'ok' : 'WRONG'}`); if (!good) out.ok = false; };
+try {
+  // ---- the field on flat cuts through atoms, against the CPU
+  for (const [q, field, at, name] of [
+    ['mol=h2o&orb=2', 'psi', 'three:0,1,2', 'h2o psi'], ['mol=c2h4&orb=homo', 'psi', 'across:0,1', 'c2h4 psi'],
+    ['mol=c6h6&orb=homo', 'rho', 'along:0,3', 'c6h6 rho'], ['mol=bh3nh3&orb=homo', 'psi', 'along:0,4', 'bh3nh3 psi'],
+    // d functions: on sulfur as polarization, on a metal as the orbital itself
+    ['mol=so2&orb=homo', 'psi', 'three:0,1,2', 'so2 psi'], ['mol=sf6&orb=lumo', 'rho', 'three:0,1,3', 'sf6 rho'],
+    ['mol=ticl4&orb=lumo', 'psi', 'three:0,1,2', 'ticl4 psi'], ['mol=feco5&orb=homo', 'psi', 'three:0,1,3', 'feco5 psi'], ['mol=feco5&orb=homo', 'rho', 'along:0,1', 'feco5 rho'],
+  ]) {
+    const w = await openApp(q), c = w.chemsim, f = c.sliceField(96, field, at);
+    if (!f) { out.exact.push(`${name}: float readback unavailable, skipped`); continue; }
+    let maxErr = 0, maxVal = 0;
+    for (let y = 0; y < f.size; y++) for (let x = 0; x < f.size; x++) {
+      const u = ((x + 0.5) / f.size * 2 - 1) * f.half, v = ((y + 0.5) / f.size * 2 - 1) * f.half;
+      const p = [0, 1, 2].map((k) => f.centre[k] + u * f.e1[k] + v * f.e2[k]);
+      const want = cpuField(c.state.result, c.state.molecule.positions, c.state.selected, f.field, p);
+      maxErr = Math.max(maxErr, Math.abs(want - f.values[y * f.size + x]));
+      maxVal = Math.max(maxVal, Math.abs(want));
+    }
+    out.exact.push(`${name}: max |GPU - CPU| = ${maxErr.toExponential(1)} (field up to ${maxVal.toFixed(3)})`);
+    // 1e-3 is the atom cutoff of the shader (3e-4 per function) plus float32 rounding
+    if (maxErr > 1.5e-3) out.ok = false;
+  }
+  // ---- cuts set by atoms: distances of the atoms from the cut, and the bond's angle to it
+  {
+    const w = await openApp('mol=bh3nh3'), c = w.chemsim, pos = c.state.molecule.positions;
+    const at = (k) => [pos[3 * k], pos[3 * k + 1], pos[3 * k + 2]];
+    for (const [spec, atoms] of [['three:0,4,5', [0, 4, 5]], ['along:0,4', [0, 4]], ['across:0,4', [0, 4]]]) {
+      const f = c.sliceField(8, 'rho', spec), kind = spec.split(':')[0];
+      if (!f) { out.snaps.push(`${kind}: float readback unavailable, skipped`); continue; }
+      const n = cross(f.e1, f.e2), dist = atoms.map((k) => Math.abs(dot(sub(at(k), f.centre), n)));
+      const bond = sub(at(atoms[1]), at(atoms[0])), cos = Math.abs(dot(bond, n)) / Math.hypot(...bond);
+      const good = kind === 'across' ? Math.abs(dist[0] - dist[1]) < 1e-6 && Math.abs(cos - 1) < 1e-6 : Math.max(...dist) < 1e-6;
+      note(out.snaps, `${kind}: atom distances from the cut ${dist.map((d) => d.toExponential(1)).join(', ')} bohr; |cos(bond, normal)| = ${cos.toFixed(6)}`, good);
+    }
+  }
+  // ---- the cut of the 3D view, through the real controls
+  {
+    const w = await openApp('mol=bh3nh3'), c = w.chemsim, s = c.state, d = w.document, cv = d.getElementById('view');
+    const shown = () => { const url = c.snapshot(); return { url, plane: c.renderer.plane }; };
+    // the plane faces the camera and passes the point the view looks at, depth towards the camera
+    const faces = (pl) => {
+      const b = cameraBasis(s.camera), t = s.camera.target ?? [0, 0, 0];
+      return !!pl && dot(pl.normal, b.fw) < -1 + 1e-9 && Math.abs(pl.d - dot(pl.normal, t) - s.cut.depth) < 1e-9;
+    };
+    const off = shown();
+    note(out.controls, 'no cut by default', !s.cut.on && !off.plane && d.getElementById('cut-controls').hidden);
+    d.getElementById('cut-on').click();
+    const on = shown();
+    note(out.controls, '"Cut open" turns the cut on, facing the camera, through the middle of the view', s.cut.on && faces(on.plane) && s.cut.depth === 0 && !d.getElementById('cut-controls').hidden);
+    note(out.controls, 'the picture changes when the cloud is cut open', on.url !== off.url);
+    const limit = c.renderer.scene.planeRadius - 0.5, slider = d.getElementById('cut-depth');
+    slider.value = '40';
+    slider.dispatchEvent(new w.Event('input', { bubbles: true }));
+    note(out.controls, `the depth slider half way puts the cut ${(s.cut.depth * BOHR_ANGSTROM).toFixed(2)} A towards the camera (expected ${(limit / 2 * BOHR_ANGSTROM).toFixed(2)}), shown as "${d.getElementById('cut-depth-out').textContent}"`,
+      Math.abs(s.cut.depth - limit / 2) < 1e-9 && faces(shown().plane) && d.getElementById('cut-depth-out').textContent.startsWith('+'));
+    const before = s.cut.depth, dist0 = s.camera.distance;
+    cv.dispatchEvent(new w.WheelEvent('wheel', { deltaY: -100, shiftKey: true, bubbles: true, cancelable: true }));
+    note(out.controls, `Shift with the wheel up moves the cut ${((before - s.cut.depth) * BOHR_ANGSTROM).toFixed(3)} A deeper and leaves the zoom alone`,
+      Math.abs(before - s.cut.depth - 0.05 * dist0) < 1e-9 && s.camera.distance === dist0);
+    cv.dispatchEvent(new w.WheelEvent('wheel', { deltaY: 100, bubbles: true, cancelable: true }));
+    note(out.controls, 'the wheel without Shift still zooms', s.camera.distance > dist0);
+    slider.value = '80';
+    slider.dispatchEvent(new w.Event('input', { bubbles: true }));
+    for (let i = 0; i < 20; i++) cv.dispatchEvent(new w.WheelEvent('wheel', { deltaY: 300, shiftKey: true, bubbles: true, cancelable: true }));
+    note(out.controls, 'the cut stays inside its disc', Math.abs(s.cut.depth - limit) < 1e-9);
+    // turning the view: the cut turns with it
+    const fire = (type, x, y) => { const r = cv.getBoundingClientRect(); cv.dispatchEvent(new w.PointerEvent(type, { clientX: r.left + x, clientY: r.top + y, pointerId: 1, bubbles: true })); };
+    const yaw0 = s.camera.yaw;
+    fire('pointerdown', 60, 60); for (let i = 1; i <= 10; i++) fire('pointermove', 60 + 8 * i, 60); fire('pointerup', 140, 60);
+    note(out.controls, 'dragging turns the view, and the cut turns with it', s.camera.yaw !== yaw0 && faces(shown().plane));
+    d.querySelector('#cut-field [data-v="rho"]').click();
+    note(out.controls, '"Density" puts the density on the face of the cut', s.cut.field === 'rho' && shown().plane.field === 'rho');
+    d.getElementById('cut-on').click();
+    note(out.controls, 'unticking "Cut open" removes the cut', !s.cut.on && !shown().plane && d.getElementById('cut-controls').hidden);
+  }
+  {
+    const w = await openApp('mol=h2o&cut=1&cutfield=rho&cutdepth=-0.3'), s = w.chemsim.state;
+    note(out.controls, 'the cut from the address: cut=1&cutfield=rho&cutdepth=-0.3', s.cut.on && s.cut.field === 'rho' && Math.abs(s.cut.depth * BOHR_ANGSTROM + 0.3) < 1e-9);
+  }
+  // ---- pictures
+  for (const [q, name] of [
+    ['mol=c2h4&orb=homo&cut=1', 'c2h4-homo'], ['mol=h2o&orb=2&cut=1', 'h2o-orb2'],
+    ['mol=bh3nh3&orb=6&cut=1&cutdepth=-0.4', 'bh3nh3-orb6-deeper'], ['mol=c6h6&orb=10&cut=1&cutfield=rho', 'c6h6-rho'],
+  ]) {
+    const w = await openApp(q);
+    await report(`cut-${name}.png`, w.chemsim.snapshot());
+  }
+} catch (e) { out.ok = false; out.error = String(e.stack || e); }
+await report('done.json', JSON.stringify(out, null, 1));
+</script>

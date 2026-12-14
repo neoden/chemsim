@@ -53,7 +53,7 @@ try {
   // of the adduct is non-degenerate; the HOMO is one of a nearly degenerate pair, whose two
   // members genuinely turn into each other as the molecule vibrates.
   for (const [orb, speed, strict] of [[4, 0, true], ['homo', 100, false]]) {
-    const w = await openApp(`mol=bh3nh3&seed=2&speed=${speed}&temp=300&plane=along:0,4&orb=${orb}`), c = w.chemsim, s = c.state;
+    const w = await openApp(`mol=bh3nh3&seed=2&speed=${speed}&temp=300&cut=1&orb=${orb}`), c = w.chemsim, s = c.state;
     let flips = 0, jumps = 0, frames = 0, prev = null;
     // called by the app after every frame it shows (a timer here would be starved when the
     // machine is busy)

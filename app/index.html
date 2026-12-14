@@ -76,10 +76,6 @@
       <ol></ol>
       <div class="buttons"></div>
     </div>
-    <figure id="slice-box" hidden>
-      <canvas id="slice" aria-label="The same cut as a flat plot: a colour map of the field with contour lines"></canvas>
-      <figcaption id="slice-caption"></figcaption>
-    </figure>
     <div class="legend" id="legend-orbital">
       <span><i style="background:#3885ff"></i>phase +</span>
       <span><i style="background:#ff801f"></i>phase −</span>
@@ -141,39 +137,19 @@
       <div class="row" id="agent-focus" hidden><span>Camera</span><em id="agent-focus-what"></em><button type="button" id="agent-release" title="Let the view look at the middle of the scene again">Release</button></div>
       <ol id="agent-feed" aria-label="What the agent has done, oldest first"></ol>
     </div>
-    <h2>Cutting plane</h2>
-    <div class="panel" id="plane-panel">
-      <label class="check"><input type="checkbox" id="plane-on">Show the cut</label>
-      <div id="plane-controls" hidden>
-        <div class="row"><span>Mode</span>
-          <div class="seg" id="plane-mode">
-            <button type="button" data-v="knife" title="Cuts away the half of the molecule on the side of the normal">Knife</button>
-            <button type="button" data-v="sheet" title="The fog stays on both sides">Sheet</button>
-          </div>
+    <h2>Cut</h2>
+    <div class="panel" id="cut-panel">
+      <label class="check" title="Cut away the near half of the cloud to see inside it. The cut always faces you and turns with the view; on its face the field is drawn as a colour map with contour lines."><input type="checkbox" id="cut-on">Cut open</label>
+      <div id="cut-controls" hidden>
+        <div class="row" title="How far the cut is from the middle of the view: plus towards you, minus away from you. Shift with the mouse wheel over the picture moves it too."><span>Depth</span>
+          <input type="range" id="cut-depth" min="-80" max="80" step="1" value="0" aria-label="Distance of the cut from the middle of the view">
+          <output id="cut-depth-out" for="cut-depth"></output>
         </div>
         <div class="row"><span>Field</span>
-          <div class="seg" id="plane-field">
-            <button type="button" data-v="psi" title="The wave function of the selected orbital, two colours by sign">Orbital</button>
+          <div class="seg" id="cut-field">
+            <button type="button" data-v="psi" title="The wave function of the selected orbital, two colours by sign; the white line is a node">Orbital</button>
             <button type="button" data-v="rho" title="The total valence density (its square root)">Density</button>
           </div>
-        </div>
-        <div class="row"><span>Snap</span>
-          <div class="seg" id="plane-snap">
-            <button type="button" data-v="three" title="A plane through three chosen atoms">3 atoms</button>
-            <button type="button" data-v="along" title="A plane containing the bond between two chosen atoms">Along</button>
-            <button type="button" data-v="across" title="A plane across the bond, through its midpoint">Across</button>
-          </div>
-        </div>
-        <div class="row"><span>Mouse</span>
-          <div class="seg" id="plane-mouse">
-            <button type="button" data-v="camera" title="Dragging rotates the view">View</button>
-            <button type="button" data-v="shift" title="Dragging moves the plane along its normal (same as holding Shift)">Shift</button>
-            <button type="button" data-v="tilt" title="Dragging tilts the plane (same as holding Alt)">Tilt</button>
-          </div>
-        </div>
-        <div class="row">
-          <button type="button" id="plane-flip" title="Cut away the other half">Flip</button>
-          <button type="button" id="plane-reset" title="A plane through the centre, facing the camera">Face camera</button>
         </div>
       </div>
     </div>

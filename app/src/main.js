@@ -1,7 +1,6 @@
 import { createEngineClient } from './workers/client.js';
 import { FogRenderer, project, cameraBasis, turnCamera } from './render/fog.js';
 import * as P from './plane.js';
-import { drawSlice } from './slice2d.js';
 import { drawEnergy } from './chart.js';
 import { buildScene, translated, rotated, pieces, composition } from './scene.js';
 import { createEditMode, savedMolecules } from './editmode.js';
@@ -36,12 +35,10 @@ const state = {
   result: null,
   molecule: null, // the scene: see scene.js
   camera: { yaw: +(params.get('yaw') ?? 0.6), pitch: +(params.get('pitch') ?? 0.3), distance: 10 },
-  // cutting plane: geometry (see plane.js) or null, and how it is shown
-  plane: null,
-  planeMode: params.get('pmode') === 'sheet' ? 'sheet' : 'knife',
-  planeField: params.get('pfield') === 'rho' ? 'rho' : 'psi',
-  mouse: 'camera', // what dragging does: 'camera', 'shift' or 'tilt' the plane
-  picking: null, // { kind: 'three' | 'along' | 'across', atoms: [] } while atoms are being chosen
+  // the cut: a plane that faces the camera and takes away the near half of the cloud; depth:
+  // its distance from the point the view looks at, bohr, towards the camera; field: what its
+  // face shows, the selected orbital ('psi') or the density ('rho')
+  cut: { on: params.get('cut') === '1', depth: (+params.get('cutdepth') || 0) / BOHR_ANGSTROM, field: params.get('cutfield') === 'rho' ? 'rho' : 'psi' },
   // dynamics: settings, and the running session (null while the molecule is static)
   settings: {
     temperature: +(params.get('temp') ?? 300), // K, target of the thermostat
@@ -178,7 +175,7 @@ async function recompute() {
   const want = params.get('orb');
   state.selected = want === 'lumo' && lumo >= 0 ? lumo : want && !/^(homo|lumo)$/.test(want) ? Math.min(res.nmo - 1, Math.max(0, +want)) : firstShown(res);
   renderer.select(state.selected);
-  if (scene.key !== lastMolKey) { lastMolKey = scene.key; setPlane(null); cancelPicking(); state.settings.wallRadius = null; } // a wall set by hand was for the other scene
+  if (scene.key !== lastMolKey) { lastMolKey = scene.key; state.settings.wallRadius = null; } // a wall set by hand was for the other scene
   for (const el of document.querySelectorAll('.two-only')) el.hidden = scene.nFragments < 2;
   buildLabels();
   buildLevels();
@@ -186,9 +183,8 @@ async function recompute() {
   refreshView();
   setStatus(sceneNote());
   dirty = true;
-  refreshPlane();
+  refreshCut();
   refreshMd();
-  if (!planeFromUrlDone) { planeFromUrlDone = true; planeFromUrl(); }
   resolveReady();
 }
 
@@ -205,7 +201,6 @@ function showMoved(positions, res) {
   renderer.select(state.selected);
   refreshPotential();
   updateLevels();
-  refreshPlane();
   buildInfo();
   dirty = true;
   window.chemsim?.onShown?.(); // lets the checks look at every frame
@@ -303,7 +298,6 @@ function selectOrbital(m) {
   state.selected = m;
   renderer.select(m);
   markLevels();
-  refreshPlane();
   dirty = true;
 }
 
@@ -346,80 +340,34 @@ function refreshView() {
   dirty = true;
 }
 
-// ---- cutting plane
-let planeFromUrlDone = false;
+// ---- the cut
 const atomPosition = (k) => Array.from(state.molecule.positions.subarray(3 * k, 3 * k + 3));
+// the cut stays inside the disc it is drawn on
+const cutLimit = () => (renderer.scene ? renderer.scene.planeRadius - 0.5 : 5);
 
-// pushes the plane state to the renderer, the controls and the flat plot
-function refreshPlane() {
-  const pl = state.plane;
-  renderer.setPlane(pl && { normal: pl.normal, d: P.planeOffset(pl), mode: state.planeMode, field: state.planeField });
-  $('plane-on').checked = !!pl;
-  $('plane-controls').hidden = !pl;
-  $('slice-box').hidden = !pl;
-  for (const [id, value] of [['plane-mode', state.planeMode], ['plane-field', state.planeField], ['plane-mouse', state.mouse], ['plane-snap', state.picking?.kind]])
-    for (const b of $(id).children) b.setAttribute('aria-pressed', String(b.dataset.v === value));
-  canvas.classList.toggle('picking', !!state.picking);
-  if (pl && state.result) drawSlice($('slice'), $('slice-caption'), renderer, pl, state.planeField, state.molecule);
+// the plane of the cut as seen from a camera: facing it, through the point it looks at,
+// state.cut.depth towards it. The near side is taken away.
+function cutPlane(camera) {
+  const normal = cameraBasis(camera).fw.map((v) => -v), t = camera.target ?? [0, 0, 0];
+  return { normal, d: P.dot(normal, t) + state.cut.depth, field: state.cut.field };
+}
+
+// pushes the cut to its controls; the renderer gets it with every frame (see render)
+function refreshCut() {
+  const c = state.cut, limit = cutLimit();
+  c.depth = Math.max(-limit, Math.min(limit, c.depth));
+  $('cut-on').checked = c.on;
+  $('cut-controls').hidden = !c.on;
+  $('cut-depth').value = String(Math.round(c.depth / limit * 80));
+  const a = c.depth * BOHR_ANGSTROM;
+  $('cut-depth-out').textContent = `${Math.abs(a) < 0.05 ? '0.0' : (a > 0 ? '+' : '−') + Math.abs(a).toFixed(1)} Å`;
+  for (const b of $('cut-field').children) b.setAttribute('aria-pressed', String(b.dataset.v === c.field));
   dirty = true;
 }
 
-function setPlane(pl) {
-  state.plane = pl;
-  if (!pl) state.mouse = 'camera';
-  refreshPlane();
-}
-
-// keep the plane inside the drawn disc
-function movePlane(pl) {
-  const limit = renderer.scene.planeRadius - 0.5, off = P.planeOffset(pl);
-  setPlane(Math.abs(off) > limit ? P.shifted(pl, Math.sign(off) * limit - off) : pl);
-}
-
-const SNAP = {
-  three: { need: 3, hint: 'Pick three atoms', make: (a, cam) => P.planeThroughThree(a[0], a[1], a[2], cam) },
-  along: { need: 2, hint: 'Pick two atoms: the plane will run along the bond between them', make: (a, cam) => P.planeAlongBond(a[0], a[1], cam) },
-  across: { need: 2, hint: 'Pick two atoms: the plane will stand across the bond between them', make: (a, cam) => P.planeAcrossBond(a[0], a[1], cam) },
-};
-
-function markPicked() {
-  for (let k = 0; k < labels.children.length; k++) labels.children[k].classList.toggle('picked', !!state.picking?.atoms.includes(k));
-}
-
-function startPicking(kind) {
-  if (state.molecule.elements.length < SNAP[kind].need) { setStatus('This molecule does not have enough atoms for this snap.', true); return; }
-  state.picking = { kind, atoms: [] };
-  setStatus(`${SNAP[kind].hint}. Click the nuclei (0 of ${SNAP[kind].need}).`);
-  markPicked();
-  refreshPlane();
-}
-
-function cancelPicking() {
-  if (!state.picking) return;
-  state.picking = null;
-  markPicked();
-}
-
-function snapTo(kind, atoms) {
-  const pl = SNAP[kind].make(atoms.map(atomPosition), cameraBasis(shownCamera));
-  if (!pl) { setStatus('These three atoms lie on one line, so no plane through them is defined.', true); return false; }
-  setPlane(pl);
-  return true;
-}
-
-function pickAtom(k) {
-  const pk = state.picking;
-  if (pk.atoms.includes(k)) return;
-  pk.atoms.push(k);
-  markPicked();
-  if (pk.atoms.length < SNAP[pk.kind].need) {
-    setStatus(`${SNAP[pk.kind].hint}. Click the nuclei (${pk.atoms.length} of ${SNAP[pk.kind].need}).`);
-    return;
-  }
-  state.picking = null;
-  markPicked();
-  if (snapTo(pk.kind, pk.atoms)) setStatus(sceneNote());
-  else refreshPlane();
+function setCut(patch) {
+  Object.assign(state.cut, patch);
+  refreshCut();
 }
 
 // nearest nucleus to a point of the canvas (CSS pixels), within `radius` px
@@ -431,16 +379,6 @@ function atomAt(x, y, radius = 28) {
     if (d < bestD) { bestD = d; best = k; }
   }
   return best;
-}
-
-// test hook: ?plane=three:0,1,2 | along:0,1 | across:0,1 | view  and  &poffset=<angstrom>
-function planeFromUrl() {
-  const spec = params.get('plane');
-  if (!spec) return;
-  const [kind, list] = spec.split(':');
-  if (kind === 'view') setPlane(P.planeFacingCamera(cameraBasis(shownCamera)));
-  else if (SNAP[kind]) snapTo(kind, list.split(',').map(Number));
-  if (state.plane && params.has('poffset')) movePlane(P.shifted(state.plane, +params.get('poffset') / BOHR_ANGSTROM));
 }
 
 function buildLabels() {
@@ -470,6 +408,7 @@ function resize() {
 function render(ts, exact = false) {
   const wob = state.wobble && !drag && !edit.active;
   const camera = wob ? turnCamera(state.camera, 0.22 * Math.sin(ts * 0.0008), 0) : { ...state.camera };
+  renderer.setPlane(state.cut.on && !edit.active ? cutPlane(camera) : null);
   if (state.result && !(edit.active && !edit.cloud)) renderer.draw(camera, { body: state.body, exact, view: state.view, espScale: state.view === 'equi' ? state.equiVolts / HARTREE_EV : espFull() }); else renderer.clear();
   placeLabels(camera);
   shownCamera = camera;
@@ -636,7 +575,6 @@ function applyDrop(f) {
   if (cam.focus?.groups) setFocus(null); // the atoms it followed are numbered anew
   state.result = null; // the orbitals of the smaller scene are new ones
   for (const k of ['t', 'etot', 'epot']) md.history[k] = []; // its energy is another energy
-  cancelPicking();
   drag = null;
   buildLabels();
   for (const el of document.querySelectorAll('.two-only')) el.hidden = !two;
@@ -662,7 +600,6 @@ function applyScene(f) {
   if (cam.focus?.groups) setFocus(null); // the atoms it followed are numbered anew
   state.result = null; // the orbitals of another set of atoms are new ones
   for (const k of ['t', 'etot', 'epot']) md.history[k] = []; // its energy is another energy
-  cancelPicking();
   drag = null;
   buildLabels();
   for (const el of document.querySelectorAll('.two-only')) el.hidden = !two;
@@ -846,24 +783,9 @@ $('unpaired').addEventListener('change', (e) => {
   buildInfo();
 });
 
-$('plane-on').addEventListener('change', (e) => {
-  cancelPicking();
-  setPlane(e.target.checked ? P.planeFacingCamera(cameraBasis(shownCamera)) : null);
-  setStatus(sceneNote());
-});
-const segmented = (id, onPick) => { for (const b of $(id).children) b.addEventListener('click', () => onPick(b.dataset.v)); };
-segmented('plane-mode', (v) => { state.planeMode = v; refreshPlane(); });
-segmented('plane-field', (v) => { state.planeField = v; refreshPlane(); });
-segmented('plane-mouse', (v) => { state.mouse = v; refreshPlane(); });
-segmented('plane-snap', (v) => {
-  if (state.picking?.kind === v) { cancelPicking(); setStatus(sceneNote()); refreshPlane(); } else startPicking(v);
-});
-$('plane-flip').addEventListener('click', () => setPlane(P.flipped(state.plane)));
-$('plane-reset').addEventListener('click', () => { cancelPicking(); setPlane(P.planeFacingCamera(cameraBasis(shownCamera))); });
-window.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && state.picking) { cancelPicking(); setStatus(sceneNote()); refreshPlane(); }
-});
-new ResizeObserver(() => { if (state.plane && state.result) refreshPlane(); }).observe($('slice'));
+$('cut-on').addEventListener('change', (e) => setCut({ on: e.target.checked }));
+$('cut-depth').addEventListener('input', (e) => setCut({ depth: +e.target.value / 80 * cutLimit() }));
+for (const b of $('cut-field').children) b.addEventListener('click', () => setCut({ field: b.dataset.v }));
 
 // ---- the molecule editor (editmode.js): what it needs from the page
 let shows = 0;
@@ -913,7 +835,7 @@ async function showEdited(scene, { result, follow } = {}) {
   return true;
 }
 
-const EDIT_LOCKS = '.bar .field, #edit-open, #edit-new, #find-open, #md-panel, #plane-panel';
+const EDIT_LOCKS = '.bar .field, #edit-open, #edit-new, #find-open, #md-panel, #cut-panel';
 const edit = createEditMode({
   state, canvas, engine, setStatus, turnView,
   show: showEdited,
@@ -928,8 +850,6 @@ const edit = createEditMode({
   enter() {
     mdStop();
     leaveExperiment();
-    cancelPicking();
-    setPlane(null);
     for (const el of document.querySelectorAll(EDIT_LOCKS)) el.inert = true;
     for (const el of document.querySelectorAll('.two-only')) el.hidden = true;
     $('stage').classList.add('editing');
@@ -962,8 +882,7 @@ const edit = createEditMode({
   },
 });
 
-// ---- mouse on the canvas: rotate the view, move the cutting plane, pick nuclei, and move or
-// turn a molecule by one of its nuclei
+// ---- mouse on the canvas: rotate the view, and move or turn a molecule by one of its nuclei
 const local = (e) => { const r = canvas.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
 
 // dragging by (dx, dy) pixels turns the view about the axes of the screen, without end
@@ -1000,7 +919,7 @@ canvas.addEventListener('pointerdown', (e) => {
   const [x, y] = local(e);
   drag = { x: e.clientX, y: e.clientY, moved: 0, mode: 'view' };
   try { canvas.setPointerCapture(e.pointerId); } catch {} // synthetic events in the checks have no real pointer
-  const k = state.picking || !state.result ? -1 : atomAt(x, y, 18);
+  const k = !state.result ? -1 : atomAt(x, y, 18);
   // what is moved by hand is the piece the nucleus is bonded into right now, not the
   // molecule it once belonged to; with a single piece there is nothing to rearrange
   const parts = k >= 0 ? pieces(state.molecule) : null;
@@ -1014,14 +933,14 @@ canvas.addEventListener('pointerdown', (e) => {
     // the mouse.
     if (state.md?.running) { drag.resume = true; mdCommand('pause'); }
   }
-  if (!state.picking) canvas.style.cursor = 'grabbing';
+  canvas.style.cursor = 'grabbing';
 });
 canvas.addEventListener('pointermove', (e) => {
   if (edit.active) return edit.pointermove(e);
   const [x, y] = local(e);
   if (!drag) {
     // show that a nucleus can be taken hold of
-    const can = state.result && !state.picking && atomAt(x, y, 18) >= 0 && pieces(state.molecule).count > 1;
+    const can = state.result && atomAt(x, y, 18) >= 0 && pieces(state.molecule).count > 1;
     canvas.style.cursor = can ? 'pointer' : '';
     return;
   }
@@ -1038,31 +957,11 @@ canvas.addEventListener('pointermove', (e) => {
     placeNuclei(rotated(state.molecule, drag.member, cam.up, dx * 0.01, cam.rt, dy * 0.01), { cmd: 'turn', atoms: membersOf(drag.member), turns: [[cam.up, dx * 0.01], [cam.rt, dy * 0.01]] });
     return;
   }
-  const action = !state.plane ? 'camera' : e.shiftKey ? 'shift' : e.altKey ? 'tilt' : state.mouse;
-  if (action === 'camera') {
-    turnView(dx, dy);
-    dirty = true;
-    return;
-  }
-  const pl = state.plane;
-  if (action === 'shift') {
-    // drag along the direction in which the normal points on the screen; if the plane
-    // faces the camera, dragging up pulls it towards the viewer
-    const nx = P.dot(pl.normal, cam.rt), ny = P.dot(pl.normal, cam.up), len = Math.hypot(nx, ny);
-    const perPixel = shownCamera.distance / (2.3 * canvas.clientHeight / 2);
-    const pixels = len > 0.35 ? (dx * nx - dy * ny) / len : -dy * Math.sign(P.dot(pl.normal, cam.ro) || 1);
-    movePlane(P.shifted(pl, pixels * perPixel));
-  } else {
-    movePlane(P.tilted(P.tilted(pl, cam.up, dx * 0.008), cam.rt, dy * 0.008));
-  }
+  turnView(dx, dy);
 });
 const endDrag = (e) => {
   if (edit.active) return edit.pointerup(e);
   if (drag?.resume && state.md) mdCommand('run');
-  if (drag && drag.moved < 4 && state.picking && e.type === 'pointerup') {
-    const [x, y] = local(e), k = atomAt(x, y);
-    if (k >= 0) pickAtom(k);
-  }
   drag = null;
   canvas.style.cursor = '';
   dirty = true;
@@ -1075,6 +974,12 @@ canvas.addEventListener('wheel', (e) => {
   if (e.ctrlKey && state.view === 'equi') {
     state.equiVolts = Math.max(0.1, Math.min(10, state.equiVolts * Math.exp(-e.deltaY * 0.001)));
     refreshView();
+    return;
+  }
+  // with Shift, while the cloud is cut open: the wheel moves the cut (up: deeper in). Some
+  // browsers turn a shifted wheel into a sideways one.
+  if (e.shiftKey && state.cut.on) {
+    setCut({ depth: state.cut.depth + (e.deltaY || e.deltaX) * 0.0005 * state.camera.distance });
     return;
   }
   const base = renderer.scene ? framing() : 10;
@@ -1769,16 +1674,19 @@ window.chemsim = {
   edit,
   composition: () => pretty(composition(state.molecule)),
   md: { run: () => mdCommand('run'), pause: () => mdCommand('pause'), step: () => mdCommand('step'), reset: () => { mdStop(); return recompute(); } },
-  // field values on the cut (size x size, bottom row first) with the geometry needed to
-  // recompute them elsewhere; null if the browser cannot read float pixels. field: what the
-  // plane shows, or 'esp' for the electrostatic potential as the shader sums it
-  sliceField(size = 96, field = state.planeField) {
-    const pl = state.plane, centre = P.planeCentre(pl), e2 = P.planeUp(pl), half = renderer.scene.planeRadius;
+  // Field values on a flat cut (size x size, bottom row first) with the geometry needed to
+  // recompute them elsewhere; null if the browser cannot read float pixels. field: 'psi',
+  // 'rho', or 'esp' for the electrostatic potential as the shader sums it. at: where the cut
+  // lies: 'view' (through the centre, facing the camera), 'three:0,1,2' (through three
+  // atoms), 'along:0,1' (containing the bond), 'across:0,1' (across it, through its middle).
+  sliceField(size = 96, field = state.cut.field, at = 'view') {
+    const [kind, list] = at.split(':'), cam = cameraBasis(shownCamera), a = list?.split(',').map((k) => atomPosition(+k));
+    const pl = kind === 'three' ? P.planeThroughThree(a[0], a[1], a[2], cam) : kind === 'along' ? P.planeAlongBond(a[0], a[1], cam)
+      : kind === 'across' ? P.planeAcrossBond(a[0], a[1], cam) : P.planeFacingCamera(cam);
+    const centre = P.planeCentre(pl), e2 = P.planeUp(pl), half = renderer.scene.planeRadius;
     const values = renderer.renderSlice(size, centre, pl.e1, e2, half, field, true);
     return values && { size, centre, e1: pl.e1, e2, half, field, values };
   },
-  // the flat plot of the cut as a PNG data URL
-  sliceSnapshot: () => $('slice').toDataURL('image/png'),
   // renders one frame without wobble and returns it as a PNG data URL: the exact frame, or
   // with exact = false the one drawn from the orbital grid
   snapshot(exact = true) { resize(); render(0, exact); dirty = true; return canvas.toDataURL('image/png'); },

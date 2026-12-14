@@ -27,7 +27,7 @@ Headless Chromium, on the machine's GPU:
 
 ```sh
 node tests/run-browser.mjs render-check.html       # grid-sampled frames against exact evaluation, still frames, frame time
-node tests/run-browser.mjs plane-check.html        # cutting plane: field accuracy, snapping, mouse control
+node tests/run-browser.mjs cut-check.html          # the cut: field accuracy on flat cuts through atoms, the cut of the view and its controls
 node tests/run-browser.mjs esp-check.html          # potential: shader against CPU, colours, both scales, equipotentials
 node tests/run-browser.mjs md-check.html           # dynamics: start, pause, step, reset, speed, no orbital flicker, the wall
 node tests/run-browser.mjs agent-check.html        # the API for agents (window.chemsim): questions, actions, add and remove (SMILES, PubChem played back), the clock, batches, pace, approval, the camera
@@ -67,10 +67,9 @@ The page reads these, which is how the checks set it up:
 | `body`, `wobble`, `yaw`, `pitch` | view |
 | `canvas` | `WxH` |
 | `bodygrid=0`, `orbgrid=0` | evaluate the body / the orbital exactly at every ray step instead of from the grid |
-| `plane` | `view`, `three:0,1,2`, `along:0,1`, `across:0,1` (atom indices) |
-| `pmode` | `knife`, `sheet` |
-| `pfield` | `psi`, `rho` |
-| `poffset` | plane offset, Å |
+| `cut=1` | cut the cloud open |
+| `cutfield` | `psi`, `rho`: what the face of the cut shows |
+| `cutdepth` | distance of the cut from the middle of the view, Å, plus towards the camera |
 | `edit` | `1` (editor on the scene), `new` (editor on a new molecule) |
 | `md=run` | start the dynamics |
 | `temp`, `thermostat=0`, `speed`, `dt`, `seed` | dynamics: K, thermostat off, fs/s (0 = max), fs, RNG seed |

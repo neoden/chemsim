@@ -35,7 +35,7 @@ try {
   // ---- D. the frame drawn from the orbital grid against the exact frame: one scene, both ways
   if (!only || only === 'orbital') {
   for (const [mol, orb, more] of [['h2o', 'homo'], ['h2o', '0'], ['bh3nh3', 'homo'], ['c2h4', 'lumo'], ['c6h6', 'homo'], ['b2h6', 'lumo'], ['sf6', 'homo'], ['ticl4', 'lumo'], ['feco5', 'homo'], ['ferrocene', 'homo'],
-    ['c6h6', 'homo', '&plane=view&pmode=knife'], ['bh3', 'lumo', '&second=nh3'], ['pair', 'homo']]) {
+    ['c6h6', 'homo', '&cut=1'], ['bh3', 'lumo', '&second=nh3'], ['pair', 'homo']]) {
     const w = await openApp(`mol=${mol}&orb=${orb}&wobble=0&canvas=900x700${more ?? ''}`);
     const urls = [w.chemsim.snapshot(false), w.chemsim.snapshot(true)], name = `orbital-${mol}-${orb}${more ? '-' + more.replace(/[^a-z0-9]+/g, '') : ''}`;
     await report(`${name}-grid.png`, urls[0]);

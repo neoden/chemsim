@@ -280,8 +280,8 @@ uniform float uEspScale,uVox,uVoxE;
 float potentialAt(vec3 p){
 ${espGrid ? 'return textureLod(uEsp,p/uRb*0.5+0.5,0.0).x;' : 'return potential(p);'}
 }
-// cutting plane: dot(uPl.xyz, p) = uPl.w; uPlMode 0 off, 1 knife (the side the normal points
-// to is removed), 2 sheet (fog on both sides); uPlR: radius of the drawn disc
+// cutting plane: dot(uPl.xyz, p) = uPl.w; uPlMode 0 off, 1 on (the side the normal points to
+// is removed); uPlR: radius of the drawn disc
 uniform vec4 uPl;
 uniform int uPlMode,uFrags; // uFrags: number of fragments in the scene (1 or 2)
 uniform float uPlR;
@@ -327,7 +327,6 @@ float rr=length(pp-uPl.xyz*uPl.w)/uPlR;
 float ring=1.0-smoothstep(0.0,0.012,abs(rr-0.985));
 pc.rgb=mix(pc.rgb,vec3(0.75,0.8,0.9),ring);
 pc.a=max(max(pc.a,0.035),0.3*ring); // the sheet itself is faintly visible, with a rim
-if(uPlMode==2)pc.a*=0.62; // "sheet": the fog behind stays visible
 if(rr>1.0||tp<=0.0)pc.a=0.0;
 }
 bool pd=pc.a<=0.0; // cut already composited (or nothing to composite)
@@ -522,8 +521,8 @@ export class FogRenderer {
     this.canReadFloat = !!gl.getExtension('EXT_color_buffer_float');
   }
 
-  // plane: null, or { normal: [x,y,z] (unit), d (normal . p = d, bohr), mode: 'knife' | 'sheet',
-  // field: 'psi' | 'rho' }
+  // plane: null, or { normal: [x,y,z] (unit), d (normal . p = d, bohr), field: 'psi' | 'rho' }:
+  // the cut, which takes away the side the normal points to
   setPlane(plane) {
     this.plane = plane;
   }
@@ -912,7 +911,7 @@ export class FogRenderer {
     }
     const pl = this.plane;
     gl.uniform1i(U.uFrags, s.nFragments);
-    gl.uniform1i(U.uPlMode, !pl ? 0 : pl.mode === 'knife' ? 1 : 2);
+    gl.uniform1i(U.uPlMode, pl ? 1 : 0);
     if (pl) {
       gl.uniform4f(U.uPl, pl.normal[0], pl.normal[1], pl.normal[2], pl.d);
       gl.uniform1i(U.uPlField, pl.field === 'rho' ? 1 : 0);

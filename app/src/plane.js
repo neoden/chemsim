@@ -1,6 +1,6 @@
-// Geometry of the cutting plane. A plane is { origin, normal, e1 }: a point on it, the unit
-// normal (in "knife" mode the side the normal points to is cut away) and a unit in-plane
-// vector that is "right" on the flat 2D plot. All in bohr, molecule coordinates.
+// Geometry of flat cuts through a molecule, set by its atoms. A plane is { origin, normal, e1 }:
+// a point on it, the unit normal and a unit in-plane vector that is "right" on a flat plot of
+// the cut. All in bohr, molecule coordinates.
 export const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 export const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 export const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
@@ -55,22 +55,3 @@ export function planeAcrossBond(a, b, cam) {
 export const planeOffset = (p) => dot(p.normal, p.origin); // signed distance from the molecule centre
 export const planeCentre = (p) => scale(p.normal, planeOffset(p)); // point of the plane nearest to the centre
 export const planeUp = (p) => cross(p.normal, p.e1);
-
-export function shifted(p, distance) {
-  return { ...p, origin: add(p.origin, scale(p.normal, distance)) };
-}
-
-export function flipped(p) {
-  return { ...p, normal: scale(p.normal, -1) };
-}
-
-function rotate(v, axis, angle) {
-  const c = Math.cos(angle), s = Math.sin(angle);
-  return add(add(scale(v, c), scale(cross(axis, v), s)), scale(axis, dot(axis, v) * (1 - c)));
-}
-
-// tilt about the plane's own origin (the point it was snapped to, carried along by shifts)
-export function tilted(p, axis, angle) {
-  const normal = unit(rotate(p.normal, axis, angle));
-  return { origin: p.origin, normal, e1: inPlane(normal, rotate(p.e1, axis, angle)) };
-}

@@ -27,8 +27,8 @@ const pixels = async (dataUrl) => {
 };
 try {
   // ---- the sum in the shader
-  for (const [q, name] of [['mol=h2o&plane=three:0,1,2', 'h2o'], ['mol=c6h6&plane=along:0,3', 'c6h6'], ['mol=feco5&plane=three:0,1,3', 'feco5'], ['mol=bh3&second=nh3&plane=view', 'bh3 + nh3']]) {
-    const w = await openApp(q), c = w.chemsim, f = c.sliceField(96, 'esp');
+  for (const [q, at, name] of [['mol=h2o', 'three:0,1,2', 'h2o'], ['mol=c6h6', 'along:0,3', 'c6h6'], ['mol=feco5', 'three:0,1,3', 'feco5'], ['mol=bh3&second=nh3', 'view', 'bh3 + nh3']]) {
+    const w = await openApp(q), c = w.chemsim, f = c.sliceField(96, 'esp', at);
     if (!f) { out.sum.push(`${name}: float readback unavailable, skipped`); continue; }
     const m = c.state.molecule, sites = chargeSites(m.numbers, m.positions, c.state.result);
     let maxErr = 0, maxVal = 0, n = 0;
@@ -126,9 +126,9 @@ try {
     if (!good) out.ok = false;
   }
   // ---- pictures
-  for (const q of ['mol=h2o', 'mol=nh3', 'mol=h2co', 'mol=c6h6', 'mol=ch3cooh', 'mol=bh3&second=nh3&yaw=-0.5', 'mol=nacl', 'mol=cl-', 'mol=nh4%2B', 'mol=ferrocene', 'mol=c2h4&plane=view&pmode=knife',
+  for (const q of ['mol=h2o', 'mol=nh3', 'mol=h2co', 'mol=c6h6', 'mol=ch3cooh', 'mol=bh3&second=nh3&yaw=-0.5', 'mol=nacl', 'mol=cl-', 'mol=nh4%2B', 'mol=ferrocene', 'mol=c2h4&cut=1',
     'mol=h2o&view=equi&ev=1.5', 'mol=bh3&view=equi', 'mol=c6h6&view=equi&ev=0.3', 'mol=h2so4&second=f-&view=equi&ev=3']) {
-    const w = await openApp(q + '&canvas=900x700'), name = (q.includes('view=equi') ? 'equi-' : 'esp-') + decodeURIComponent(q).replace(/mol=|second=|yaw=.*|plane=.*|view=.*/g, '').replace(/[^a-z0-9+-]+/g, '') + '.png';
+    const w = await openApp(q + '&canvas=900x700'), name = (q.includes('view=equi') ? 'equi-' : 'esp-') + decodeURIComponent(q).replace(/mol=|second=|yaw=.*|cut=.*|view=.*/g, '').replace(/[^a-z0-9+-]+/g, '') + '.png';
     await report(name, w.chemsim.snapshot());
     out.pictures.push(`${name}: full colour at ${(w.chemsim.state.espScale * 27.211386).toFixed(2)} V, potential grid ${w.chemsim.renderer.esp.n}`);
   }
