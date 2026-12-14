@@ -9,7 +9,7 @@
 // multiplied by 1 for l = 0, by x, y, z (in this AO order) for l = 1, and by the five
 // quadratic polynomials listed in orbitals.js for l = 2.
 //
-// The dynamics is a world of the engine core (app/src/core/engine.js): this worker is the loop
+// The dynamics is a world of the engine core (engine/src/engine.js): this worker is the loop
 // around its iterate(), which keeps the pace (speed, pause, single steps) and applies what the
 // page asks for at the boundary between two steps. Coordinates are those of the world, which
 // never moves under the page: the page keeps its own point to look at.
@@ -32,11 +32,11 @@
 // done, converged, error?, positions, energy, gmax, steps, result }. The frames of the dynamics
 // go to the picture's worker, which adds the orbitals and hands them to the page as
 // { type: 'md-frame', session, running, time, steps, epot, ekin, etot, temperature, positions, rate, result, kept?, error? }.
-import { createXtbEngine } from './xtb.js';
+import { createXtbEngine } from '../../engine/src/xtb.js';
 import { minimize, modelGuess } from '../relax.js';
-import { createEngine } from '../core/engine.js';
-import { request } from '../core/integrate.js';
-import { SYMBOLS } from '../units.js';
+import { createEngine } from '../../engine/src/engine.js';
+import { request } from '../../engine/src/integrate.js';
+import { SYMBOLS } from '../../engine/src/units.js';
 
 // the module is compiled once; every calculator is an instance of it
 let module = null;

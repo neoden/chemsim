@@ -5,7 +5,7 @@
 import * as E from './editor.js';
 import { project, cameraBasis } from './render/fog.js';
 import { looseScene } from './scene.js';
-import { BOHR_ANGSTROM, SYMBOLS, NUMBERS } from './units.js';
+import { BOHR_ANGSTROM, SYMBOLS, NUMBERS } from '../engine/src/units.js';
 import { fromSMILES, toSMILES, isSMILES } from './smiles.js';
 import { findCompound } from './pubchem.js';
 

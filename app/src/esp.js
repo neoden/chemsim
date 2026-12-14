@@ -14,7 +14,7 @@
 // .quadrupoles) are the same thing with the bonds' share put on the atoms as well, and that is
 // too coarse: it paints the rim of benzene, between the hydrogens, as negative.
 import { CART, COMBO } from './orbitals.js';
-import { VALENCE, COVALENT, BOHR_ANGSTROM } from './units.js';
+import { VALENCE, COVALENT, BOHR_ANGSTROM } from '../engine/src/units.js';
 
 // The potential at which the colours are full on the scale that is the same for every molecule,
 // Eh per unit charge (3 V). Neutral molecules with covalent bonds stay within it (benzene

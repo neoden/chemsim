@@ -6,7 +6,7 @@
 // structure for most small molecules: it comes with the bonds and is taken as it is. Salts,
 // metal compounds and the like have none; for those the SMILES is returned, and the editor
 // builds a geometry from it.
-import { SYMBOLS, BOHR_ANGSTROM } from './units.js';
+import { SYMBOLS, BOHR_ANGSTROM } from '../engine/src/units.js';
 import { MAX_ATOMS } from './editor.js';
 
 const API = 'https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound';

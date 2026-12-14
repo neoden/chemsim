@@ -1,0 +1,15 @@
+# The Rust side of the engine: the wrapper that builds axtb into the WebAssembly module.
+# The workspace is here, around third_party/ too, so that axtb lies inside it: cargo puts the
+# absolute path of a dependency outside the workspace into the hashes in symbol names, and the
+# module then came out different in every directory it was built in. (axtb keeps its own
+# workspace; it is excluded here, as are the benchmarks.)
+[workspace]
+members = ["xtb-wasm"]
+exclude = ["third_party", "probe/md-step"]
+resolver = "2"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"

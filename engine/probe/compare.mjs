@@ -3,13 +3,13 @@ import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { loadXtb, parseXyz, bench, unpack } from './xtb.mjs';
 const root = new URL('../', import.meta.url);
-const wasm = readFileSync(new URL('xtb-wasm/target/wasm32-wasip1/release/xtb_wasm.wasm', root));
+const wasm = readFileSync(new URL('target/wasm32-wasip1/release/xtb_wasm.wasm', root));
 const xtb = await loadXtb(wasm);
 const maxdiff = (a, b) => a.reduce((m, v, i) => Math.max(m, Math.abs(v - b[i])), 0);
 for (const name of ['h2o', 'bh3_nh3', 'hexane']) {
   const file = new URL(`cases/${name}.xyz`, root);
   const w = bench(xtb, parseXyz(readFileSync(file, 'utf8')));
-  const n = JSON.parse(execFileSync(new URL('xtb-wasm/target/release/native', root).pathname, [file.pathname]));
+  const n = JSON.parse(execFileSync(new URL('target/release/native', root).pathname, [file.pathname]));
   for (const key of ['out', 'last']) {
     const a = unpack(Float64Array.from(w[key])), b = unpack(Float64Array.from(n[key]));
     // orbital sign is arbitrary: compare coefficients up to a sign per orbital

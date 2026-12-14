@@ -2,7 +2,7 @@
 //   node tests/md-dissociation.mjs
 // "Broken" = B-N beyond 3.0 A (equilibrium 1.66 A) and no B-H or N-H bond broken first.
 import { setup } from './md-explore.mjs';
-import { BOHR_ANGSTROM } from '../app/src/units.js';
+import { BOHR_ANGSTROM } from '../engine/src/units.js';
 const d = (x, i, j) => Math.hypot(x[3 * i] - x[3 * j], x[3 * i + 1] - x[3 * j + 1], x[3 * i + 2] - x[3 * j + 2]) * BOHR_ANGSTROM;
 const LIMIT = 20; // ps
 for (const T of [1000, 1500, 2000, 2500, 3000, 4000]) {

@@ -1,14 +1,14 @@
 // The molecule editor's model and the relaxation of what it builds:  node tests/editor.test.mjs
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { createXtbEngine } from '../app/src/engine/xtb.js';
+import { createXtbEngine } from '../engine/src/xtb.js';
 import { minimize, modelGuess, modelHessian } from '../app/src/relax.js';
 import * as E from '../app/src/editor.js';
 import { composition } from '../app/src/scene.js';
-import { BOHR_ANGSTROM, NUMBERS } from '../app/src/units.js';
+import { BOHR_ANGSTROM, NUMBERS } from '../engine/src/units.js';
 
 const root = new URL('../', import.meta.url);
-const xtb = await createXtbEngine(readFileSync(new URL('app/engine/xtb_wasm.wasm', root)));
+const xtb = await createXtbEngine(readFileSync(new URL('engine/xtb_wasm.wasm', root)));
 const library = JSON.parse(readFileSync(new URL('app/src/library.json', root))).molecules;
 let checks = 0;
 const ok = (cond, msg) => { assert.ok(cond, msg); checks++; console.log('  ok  ' + msg); };

@@ -1,17 +1,17 @@
 // Runs a scenario (format chemsim-scenario/1) in node and prints what happened: events,
 // triggered conditions, the actions applied, and answers to queries at the end.
 //
-//   node tools/scene.mjs scenario.json [name=value ...] [--ask '["distance","B1","N1"]' ...]
+//   node engine/cli/scene.mjs scenario.json [name=value ...] [--ask '["distance","B1","N1"]' ...]
 //                        [--study name] [--save-world out.json] [--journal out.json] [--quiet]
 //
 // name=value sets a parameter; --study runs a study of the scenario instead of one run.
-// An example: tools/scenes/bh3-nh3.json
+// An example: engine/examples/bh3-nh3.json
 import { readFileSync, writeFileSync } from 'node:fs';
-import { createXtbEngine } from '../app/src/engine/xtb.js';
-import { createEngine } from '../app/src/core/engine.js';
+import { createXtbEngine } from '../src/xtb.js';
+import { createEngine } from '../src/engine.js';
 
 const root = new URL('../', import.meta.url);
-const wasm = readFileSync(new URL('app/engine/xtb_wasm.wasm', root));
+const wasm = readFileSync(new URL('xtb_wasm.wasm', root));
 
 export const openEngine = () => createEngine({ calculator: () => createXtbEngine(wasm) });
 
@@ -122,7 +122,7 @@ if (process.argv[1]?.endsWith('scene.mjs')) {
   const asks = take('--ask').map((s) => JSON.parse(s)), [study] = take('--study'), [saveTo] = take('--save-world'), [journalTo] = take('--journal');
   const quiet = args.includes('--quiet') && args.splice(args.indexOf('--quiet'), 1);
   const file = args.find((a) => !a.includes('='));
-  if (!file) { console.error('usage: node tools/scene.mjs scenario.json [name=value ...] [--ask query] [--study name] [--save-world f] [--journal f] [--quiet]'); process.exit(2); }
+  if (!file) { console.error('usage: node engine/cli/scene.mjs scenario.json [name=value ...] [--ask query] [--study name] [--save-world f] [--journal f] [--quiet]'); process.exit(2); }
   const params = Object.fromEntries(args.filter((a) => a.includes('=')).map((a) => { const [k, v] = a.split('='); return [k, Number(v)]; }));
   const scenario = JSON.parse(readFileSync(file, 'utf8')), engine = openEngine(), t0 = performance.now();
   if (study) {

@@ -1,3 +1,7 @@
+// The reference integrator: the molecular dynamics the page ran before the engine core (it was
+// app/src/md.js). Nothing runs on it any more; the core's integrator is checked against it to
+// the bit (core.test.mjs), and the older screenings in tests/ still use it.
+//
 // Born–Oppenheimer molecular dynamics of the nuclei: classical nuclei on the forces of the
 // quantum engine. No DOM, no worker: usable in the browser worker and in node tests alike.
 //
@@ -12,7 +16,7 @@
 // happens, and energy can pile up in rotation. Langevin couples every atom to the bath
 // separately, samples the right distribution for any size, and stays stable up to 10 000 K.
 // Its price is a mild damping of coherent vibrations, set by the coupling time tau.
-import { FS, KB, AMU, MASS_AMU } from './units.js';
+import { FS, KB, AMU, MASS_AMU } from '../src/units.js';
 
 function mulberry32(seed) {
   let a = seed >>> 0;

@@ -8,10 +8,10 @@
 <p>The module <code>engine/xtb_wasm.wasm</code> is the axtb library, version 0.1.2, and a small wrapper with a flat C interface. Everything needed to build it again is here, including with a modified version of axtb.</p>
 <p>The wrapper is under the <a href="xtb-wasm/LICENSE">MIT license</a>. You may change it and rebuild the module, also with a modified version of axtb.</p>
 <h2>Files</h2>
-<ul><li><a href="xtb-binding.js">xtb-binding.js</a></li><li><a href="xtb-wasm/Cargo.lock">xtb-wasm/Cargo.lock</a></li><li><a href="xtb-wasm/Cargo.toml">xtb-wasm/Cargo.toml</a></li><li><a href="xtb-wasm/LICENSE">xtb-wasm/LICENSE</a></li><li><a href="xtb-wasm/src/bin/native.rs">xtb-wasm/src/bin/native.rs</a></li><li><a href="xtb-wasm/src/lib.rs">xtb-wasm/src/lib.rs</a></li></ul>
+<ul><li><a href="xtb-binding.js">xtb-binding.js</a></li><li><a href="xtb-wasm/Cargo.lock">xtb-wasm/Cargo.lock</a></li><li><a href="xtb-wasm/Cargo.toml">xtb-wasm/Cargo.toml</a></li><li><a href="xtb-wasm/LICENSE">xtb-wasm/LICENSE</a></li><li><a href="xtb-wasm/rust-toolchain.toml">xtb-wasm/rust-toolchain.toml</a></li><li><a href="xtb-wasm/src/bin/native.rs">xtb-wasm/src/bin/native.rs</a></li><li><a href="xtb-wasm/src/lib.rs">xtb-wasm/src/lib.rs</a></li></ul>
 <h2>Building</h2>
 <ol>
-<li>Install Rust 1.89 or later and the <code>wasm32-wasip1</code> target: <code>rustup target add wasm32-wasip1</code>.</li>
+<li>Install Rust with <a href="https://rustup.rs">rustup</a>. In the <code>xtb-wasm</code> directory it takes the version the module was built with from <code>rust-toolchain.toml</code>, with the <code>wasm32-wasip1</code> target; another recent version builds it too, with possibly other last bits in the arithmetic.</li>
 <li>Get axtb: <code>git clone https://github.com/atomsforhumanity/axtb</code>, commit <code>675f523e4eb3baf49ad0d90d5ccddf4de6b8677f</code> (or your own modified version).</li>
 <li>In <code>xtb-wasm/Cargo.toml</code>, set the path to the <code>crates/axtb</code> directory of that clone in the line <code>axtb = { path = "…" }</code>.</li>
 <li>In the <code>xtb-wasm</code> directory, run <code>cargo build --release --lib --target wasm32-wasip1</code>.</li>

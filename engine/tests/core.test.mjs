@@ -1,18 +1,18 @@
-// Checks of the engine core (app/src/core), in node:  node tests/core.test.mjs
+// Checks of the engine core (engine/src), in node:  node engine/tests/core.test.mjs
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { createXtbEngine } from '../app/src/engine/xtb.js';
-import { Dynamics } from '../app/src/md.js';
-import { maxwell } from '../app/src/core/integrate.js';
-import { massesOf } from '../app/src/core/world.js';
-import { stream } from '../app/src/core/rng.js';
-import { BOHR_ANGSTROM, NUMBERS } from '../app/src/units.js';
-import { openEngine } from '../tools/scene.mjs';
+import { createXtbEngine } from '../src/xtb.js';
+import { Dynamics } from './md-reference.js';
+import { maxwell } from '../src/integrate.js';
+import { massesOf } from '../src/world.js';
+import { stream } from '../src/rng.js';
+import { BOHR_ANGSTROM, NUMBERS } from '../src/units.js';
+import { openEngine } from '../cli/scene.mjs';
 
 const root = new URL('../', import.meta.url);
-const wasm = readFileSync(new URL('app/engine/xtb_wasm.wasm', root));
-const library = JSON.parse(readFileSync(new URL('app/src/library.json', root))).molecules;
-const example = JSON.parse(readFileSync(new URL('tools/scenes/bh3-nh3.json', root)));
+const wasm = readFileSync(new URL('xtb_wasm.wasm', root));
+const adduct = JSON.parse(readFileSync(new URL('tests/cases/bh3nh3.json', root)));
+const example = JSON.parse(readFileSync(new URL('examples/bh3-nh3.json', root)));
 let checks = 0;
 const ok = (cond, msg) => { assert.ok(cond, msg); checks++; console.log('  ok  ' + msg); };
 const sameBits = (a, b) => a.length === b.length && Array.prototype.every.call(a, (v, k) => Object.is(v, b[k]));
@@ -34,15 +34,15 @@ async function runTo(w, run, fs, live = () => []) {
   }
 }
 
-console.log('the integrator is md.js to the bit');
+console.log('the integrator is md-reference.js to the bit');
 {
-  const m = library.find((x) => x.key === 'bh3nh3'), numbers = m.elements.map((e) => NUMBERS[e]);
+  const m = adduct, numbers = m.elements.map((e) => NUMBERS[e]);
   const calc = await createXtbEngine(wasm);
   const md = new Dynamics({ numbers, positions: Float64Array.from(m.xyz, (v) => v / BOHR_ANGSTROM), seed: 7, wallRadius: 6,
     force: (x, o) => calc.compute({ numbers, positions: x, charge: 0, etemp: 300, unpaired: 0, forces: true, orbitals: o, accuracy: 0.1 }) });
   md.init(false); md.thermalize(300);
-  // md.js draws the velocities and then the thermostat's kicks from one stream: the world
-  // starts with those velocities and the stream where md.js left it
+  // md-reference.js draws the velocities and then the thermostat's kicks from one stream: the world
+  // starts with those velocities and the stream where md-reference.js left it
   const atoms = m.elements.map((el, i) => ({ id: `${el}${i + 1}`, element: el }));
   const r = stream(7), v = new Float64Array(3 * atoms.length);
   maxwell(v, massesOf({ atoms }), atoms.map((_, i) => i), 300, r);
@@ -52,7 +52,7 @@ console.log('the integrator is md.js to the bit');
   model.wall = { center_bohr: [0, 0, 0], radius_bohr: 6, k_Eh_per_bohr2: 0.1 };
   const w = await engine.make_world(scenario({ model, world: { time_fs: 0, charge: 0, unpaired: 0,
     atoms: atoms.map((a, i) => ({ ...a, position_bohr: [0, 1, 2].map((k) => m.xyz[3 * i + k] / BOHR_ANGSTROM), velocity_au: [0, 1, 2].map((k) => v[3 * i + k]) })) } }));
-  ok(sameBits(w.v, md.v), 'thermalize: the same velocities as md.js from the same seed');
+  ok(sameBits(w.v, md.v), 'thermalize: the same velocities as md-reference.js from the same seed');
   for (let s = 0; s < 300; s++) { md.step(false); await engine.step(w); }
   ok(sameBits(w.x, md.x) && sameBits(w.v, md.v), 'BH3NH3, wall and thermostat, 300 steps: positions and velocities equal to the bit');
 }

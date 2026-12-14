@@ -1,6 +1,6 @@
 // Energy against time during the dynamics: total and potential energy, in eV relative to
 // the potential energy at the start.
-import { HARTREE_EV } from './units.js';
+import { HARTREE_EV } from '../engine/src/units.js';
 
 const TOTAL = '#6aa9ff', POTENTIAL = '#b9bfcc', GRID = 'rgba(255,255,255,.10)', TEXT = '#9299a8';
 

@@ -9,7 +9,9 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-axtb = { path = "../../third_party/axtb/crates/axtb" }
+axtb = { path = "../third_party/axtb/crates/axtb" }
+
+[workspace]
 
 [profile.release]
 opt-level = 3

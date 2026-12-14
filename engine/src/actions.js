@@ -11,7 +11,7 @@
 // Then the world changes by applying the resolved form, and only by that: the journal keeps
 // the resolved form, so replaying it gives the same world to the bit, on any engine with
 // the same model, without asking the engine anything.
-import { BOHR_ANGSTROM, NUMBERS } from '../units.js';
+import { BOHR_ANGSTROM, NUMBERS } from './units.js';
 import { ScenarioError } from './params.js';
 import { checkModel, checkSpin, checkNames, emptyWorld, massesOf, electronsOf, ID } from './world.js';
 import { evaluate, step, maxwell, temperature } from './integrate.js';

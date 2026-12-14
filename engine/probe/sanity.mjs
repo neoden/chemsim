@@ -3,7 +3,7 @@
 import { readFileSync } from 'node:fs';
 import { loadXtb, parseXyz, unpack } from './xtb.mjs';
 const root = new URL('../', import.meta.url);
-const xtb = await loadXtb(readFileSync(new URL('xtb-wasm/target/wasm32-wasip1/release/xtb_wasm.wasm', root)));
+const xtb = await loadXtb(readFileSync(new URL('target/wasm32-wasip1/release/xtb_wasm.wasm', root)));
 const HARTREE_EV = 27.211386245988;
 for (const [name, nval] of [['h2o', 8], ['bh3_nh3', 14]]) {
   const mol = parseXyz(readFileSync(new URL(`cases/${name}.xyz`, root), 'utf8'));

@@ -8,7 +8,7 @@ license = "MIT"
 publish = false
 
 [dependencies]
-axtb = { path = "../../../third_party/axtb/crates/axtb" }
+axtb = { path = "../../third_party/axtb/crates/axtb" }
 
 [profile.release]
 opt-level = 3

@@ -2,13 +2,13 @@
 // by the GFN2-xTB engine itself.
 //   node tools/build-library.mjs
 import { readFileSync, writeFileSync } from 'node:fs';
-import { createXtbEngine } from '../app/src/engine/xtb.js';
-import { BOHR_ANGSTROM, NUMBERS } from '../app/src/units.js';
+import { createXtbEngine } from '../engine/src/xtb.js';
+import { BOHR_ANGSTROM, NUMBERS } from '../engine/src/units.js';
 import { pieces } from '../app/src/scene.js';
 import { minimize } from '../app/src/relax.js';
 
 const root = new URL('../', import.meta.url);
-const xtb = await createXtbEngine(readFileSync(new URL('app/engine/xtb_wasm.wasm', root)));
+const xtb = await createXtbEngine(readFileSync(new URL('engine/xtb_wasm.wasm', root)));
 const R = Math.PI / 180, cos = (a) => Math.cos(a * R), sin = (a) => Math.sin(a * R);
 
 // starting geometries in angstrom: [element, x, y, z]

@@ -81,7 +81,7 @@ Nothing in the model has a default; a missing field is an error.
 
 ## Charge and spin
 
-The charge of the whole world fixes the number of electrons: **electrons = Σ valence electrons − charge**, with the valence electrons of GFN2-xTB (`VALENCE` in `app/src/units.js`; the d metals count their d electrons, the lanthanides three). It cannot be read from the nuclei: the same five nuclei, N and 4 H, are NH₄⁺ with 8 valence electrons and the radical NH₄ with 9. So it is part of the world. So is `unpaired`, the number of unpaired electrons, which the dynamics conserves.
+The charge of the whole world fixes the number of electrons: **electrons = Σ valence electrons − charge**, with the valence electrons of GFN2-xTB (`VALENCE` in `engine/src/units.js`; the d metals count their d electrons, the lanthanides three). It cannot be read from the nuclei: the same five nuclei, N and 4 H, are NH₄⁺ with 8 valence electrons and the radical NH₄ with 9. So it is part of the world. So is `unpaired`, the number of unpaired electrons, which the dynamics conserves.
 
 `unpaired` must have the parity of the electron count and not exceed it.
 
@@ -200,7 +200,7 @@ A study goes through the space of parameters; it is not a separate list of value
 - `replicas: n`: for seeds, the seeds 1…n. `"together"`: the same replica numbers as the one other seed varied by replicas, rather than all combinations.
 - The points are all combinations of the varied parameters.
 
-`measure: { reached_mark, within_fs }`: whether the mark was set within that long after the start. The answer is, for each point of the non-seed parameters, the share of replicas with a 95 % interval (Wilson), what varied and how, and the criterion. Studies are run by a client (`tools/scene.mjs --study`), which starts the scenario once per point; the engine knows nothing of them.
+`measure: { reached_mark, within_fs }`: whether the mark was set within that long after the start. The answer is, for each point of the non-seed parameters, the share of replicas with a 95 % interval (Wilson), what varied and how, and the criterion. Studies are run by a client (`engine/cli/scene.mjs --study`), which starts the scenario once per point; the engine knows nothing of them.
 
 Which seed is varied says what is being asked: the velocities (`seed_velocities`) — does a reaction start from this arrangement; only the thermostat's noise (`seed_noise`, every copy starting with the same velocities) — how firm is this one start; the molecules' inner state (`shake` > 0, `seed_shake`, usually with the velocities `together`) — thermal molecules in this arrangement.
 

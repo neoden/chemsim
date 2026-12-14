@@ -7,8 +7,8 @@ const root = new URL('../', import.meta.url);
 const files = {
   '/': ['probe/bench.html', 'text/html'], '/bench-worker.mjs': ['probe/bench-worker.mjs', 'text/javascript'],
   '/xtb.mjs': ['probe/xtb.mjs', 'text/javascript'],
-  '/app/src/engine/xtb-binding.js': ['../app/src/engine/xtb-binding.js', 'text/javascript'],
-  '/xtb_wasm.wasm': ['xtb-wasm/target/wasm32-wasip1/release/xtb_wasm.wasm', 'application/wasm'],
+  '/src/xtb-binding.js': ['src/xtb-binding.js', 'text/javascript'],
+  '/xtb_wasm.wasm': ['target/wasm32-wasip1/release/xtb_wasm.wasm', 'application/wasm'],
 };
 for (const c of ['h2o', 'bh3_nh3', 'hexane']) files[`/cases/${c}.xyz`] = [`cases/${c}.xyz`, 'text/plain'];
 let browser;

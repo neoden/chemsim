@@ -1,6 +1,6 @@
 # The engine
 
-The engine is the host of one simulated world: it takes a world, steps it, answers questions about it and applies actions to it. It lives in `app/src/core/`, has no DOM, and runs the same in a browser worker and in Node. The format of what it reads and writes is in [`scenario-format.md`](scenario-format.md) and [`scenario.schema.json`](scenario.schema.json).
+The engine is the host of one simulated world: it takes a world, steps it, answers questions about it and applies actions to it. It lives in `engine/`, has no DOM, and runs the same in a browser worker and in Node. The format of what it reads and writes is in [`scenario-format.md`](scenario-format.md) and [`scenario.schema.json`](scenario.schema.json).
 
 ## Why
 
@@ -30,27 +30,33 @@ The shape of the observation interface follows from a test of how a language mod
 ## Pieces
 
 ```
-app/src/core/                       no DOM; node and the browser
-  engine.js     createEngine(): start, make_world, save_world, load_world, step, iterate,
-                observe, intervene, journal, frame; the program; the events
-  actions.js    the actions: interpretation into the resolved form, and applying it
-  queries.js    the queries: distances, axes, bonds, contacts, interaction, collision, charges...
-  select.js     selectors, points, axes
-  bonds.js      the bond graph with hysteresis, pieces, compositions, events
-  integrate.js  the step: velocity Verlet / BAOAB Langevin, the wall, Maxwell–Boltzmann
-  world.js      the world as data: checks of the model, charge and spin; to and from JSON
-  params.js     parameters: values, limits, $param substitution
-  rng.js        mulberry32 streams
-  geometry.js   vectors, rotations, eigenvectors, the best overlay
+engine/                             no DOM; node and the browser
+  src/
+    engine.js     createEngine(): start, make_world, save_world, load_world, step, iterate,
+                  observe, intervene, journal, frame; the program; the events
+    actions.js    the actions: interpretation into the resolved form, and applying it
+    queries.js    the queries: distances, axes, bonds, contacts, interaction, collision, charges...
+    select.js     selectors, points, axes
+    bonds.js      the bond graph with hysteresis, pieces, compositions, events
+    integrate.js  the step: velocity Verlet / BAOAB Langevin, the wall, Maxwell–Boltzmann
+    world.js      the world as data: checks of the model, charge and spin; to and from JSON
+    params.js     parameters: values, limits, $param substitution
+    rng.js        mulberry32 streams
+    geometry.js   vectors, rotations, eigenvectors, the best overlay
+    units.js      constants and the tables of the elements: masses, radii, valence electrons
+    xtb.js        the calculator: GFN2-xTB (axtb compiled to WebAssembly) behind compute()
+    xtb-binding.js  the module's interface and the WASI calls it needs
+  xtb_wasm.wasm   the module (engine/build.sh builds it from xtb-wasm/ and third_party/axtb,
+                  the same file anywhere; xtb_wasm.json records from what)
+  cli/scene.mjs   runs a scenario or a study in node and prints what happened
+  examples/       scenarios
+  tests/          core, schema, boundary (nothing imported from outside engine/, no DOM),
+                  module (the module is the one recorded, its sources unchanged since)
 
-app/src/engine/
-  xtb.js         the calculator: GFN2-xTB (axtb compiled to WebAssembly) behind compute()
+app/src/workers/                    the page, not the engine
   worker.js      the loop of a run in the page: around iterate(), at the page's pace
   view-worker.js the picture of a run: the orbitals of its frames, in a thread of its own
   client.js      the page's side of both workers
-
-tools/scene.mjs   runs a scenario or a study in node and prints what happened
-tests/core.test.mjs, tests/schema.test.mjs
 ```
 
 ### The calculator
@@ -64,7 +70,7 @@ result:  { ok, energy (Eh), forces (Eh/bohr), charges, ..., with orbitals: eps, 
          or { ok: false, converged, error }
 ```
 
-Behind it is GFN2-xTB from `axtb`, in WebAssembly (`app/src/engine/xtb.js`); a native build of the same code can stand behind the same interface when large systems or many runs need it (a step of 200 atoms takes 318 ms in WebAssembly, 64 ms natively on 8 threads). The orchestration in JavaScript — the world, actions, events, the program — costs microseconds a step against the milliseconds of the calculation, so it stays in JavaScript.
+Behind it is GFN2-xTB from `axtb`, in WebAssembly (`engine/src/xtb.js`); a native build of the same code can stand behind the same interface when large systems or many runs need it (a step of 200 atoms takes 318 ms in WebAssembly, 64 ms natively on 8 threads). The orchestration in JavaScript — the world, actions, events, the program — costs microseconds a step against the milliseconds of the calculation, so it stays in JavaScript.
 
 Each world has calculators of its own, used for different things, because a calculator starts each SCF from the electrons of its previous one and so carries a history:
 
@@ -77,7 +83,7 @@ The run never asks for orbitals. With them axtb diagonalizes in full rather than
 ## API
 
 ```js
-import { createEngine } from './app/src/core/engine.js';
+import { createEngine } from './engine/src/engine.js';
 const engine = createEngine({ calculator: () => createXtbEngine(wasm), build: 'axtb 0.1.2' });
 ```
 
@@ -163,7 +169,7 @@ A query is an array, `[kind, ...arguments]`; places are selectors, points and ax
 
 ## Reproducibility
 
-- Same scenario, parameters, live actions and build → the same run, to the bit (`tests/core.test.mjs`: two runs; a journal with live actions replayed; frames with orbitals taken between the steps changing nothing).
+- Same scenario, parameters, live actions and build → the same run, to the bit (`engine/tests/core.test.mjs`: two runs; a journal with live actions replayed; frames with orbitals taken between the steps changing nothing).
 - After `save_world` → `load_world` the run goes on within the SCF accuracy, not to the bit: the fresh calculator starts its SCF from scratch (10⁻⁷ Å over 50 fs). If that ever matters, the density can go into the saved world.
 - Another build or another machine: differences in the last bits, and trajectories part within picoseconds. The energy in `meta.check` shows it at the start. For a video this does not matter (the trajectory is recorded and rendered); to reproduce a failure elsewhere, save the world just before it.
 
@@ -178,12 +184,14 @@ The frames go from the dynamics worker to a second worker, through a channel bet
 ## In node
 
 ```sh
-node tools/scene.mjs tools/scenes/bh3-nh3.json                    # run the scenario; events, triggers and actions as they happen
-node tools/scene.mjs tools/scenes/bh3-nh3.json distance=2.8 --ask '["interaction","nh3","bh3"]'
-node tools/scene.mjs tools/scenes/bh3-nh3.json --journal j.json --save-world w.json
-node tools/scene.mjs tools/scenes/bh3-nh3.json --study "how often"   # 12 runs: the share that bonded, with its 95 % interval
-node tests/core.test.mjs                                          # the engine core
-node tests/schema.test.mjs                                        # the schema against the documents the engine reads and writes
+node engine/cli/scene.mjs engine/examples/bh3-nh3.json          # run the scenario; events, triggers and actions as they happen
+node engine/cli/scene.mjs engine/examples/bh3-nh3.json distance=2.8 --ask '["interaction","nh3","bh3"]'
+node engine/cli/scene.mjs engine/examples/bh3-nh3.json --journal j.json --save-world w.json
+node engine/cli/scene.mjs engine/examples/bh3-nh3.json --study "how often"   # 12 runs: the share that bonded, with its 95 % interval
+node engine/tests/core.test.mjs                                    # the engine core
+node engine/tests/schema.test.mjs                                  # the schema against the documents the engine reads and writes
+node engine/tests/boundary.test.mjs                                # nothing in engine/ imports from outside it; no DOM in its sources
+node engine/tests/module.test.mjs                                  # the module is the one built from the sources here
 ```
 
 The example, BH₃ + NH₃ with the lone pair turned to boron 3.2 Å away, runs 2 ps in 1.5 s; its study "how often" finds the B–N bond in 2 of 12 runs (95 % interval 0.05–0.45).

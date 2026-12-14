@@ -2,7 +2,7 @@
 // Verlet; BAOAB Langevin with the thermostat on), as functions over the world's plain data.
 // The thermostat's random numbers come from model.dynamics.thermostat.rng_state, which is
 // saved with the world, so a loaded world goes on with the same stream.
-import { FS, KB } from '../units.js';
+import { FS, KB } from './units.js';
 import { numbersOf, massesOf } from './world.js';
 import { gaussian } from './rng.js';
 

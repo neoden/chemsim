@@ -1,7 +1,7 @@
 // `node wasm-step.mjs <wasm> <molecule> <reps>`: the wasm side of run.mjs, the same
 // measurement as the native md-step (energy + gradient, accuracy 0.1, no orbitals).
 import { readFileSync } from 'node:fs';
-import { loadXtb } from '../../../app/src/engine/xtb-binding.js';
+import { loadXtb } from '../../src/xtb-binding.js';
 
 const [wasmPath, molPath, repsArg] = process.argv.slice(2), reps = +repsArg;
 const xtb = await loadXtb(readFileSync(wasmPath));

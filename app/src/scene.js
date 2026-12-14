@@ -1,7 +1,7 @@
 // A scene is one or two molecules of the library put side by side: elements, positions
 // (bohr, centred on the centroid) and, for every atom, the fragment it came from; parts: the
 // keys of the molecules, fragment by fragment.
-import { NUMBERS, VALENCE, COVALENT } from './units.js';
+import { NUMBERS, VALENCE, COVALENT } from '../engine/src/units.js';
 
 // bohr between the facing atoms of two fragments when the second is added. Measured for
 // BH3 + NH3 at 300 K: from 6 bohr they bind on their own within 0.1–3 ps, from 8 bohr they

@@ -4,6 +4,7 @@ target/
 /dist/
 # everything the checks save
 /tests/out/
+/engine/tests/out/
 node_modules/
 chem-sim-brief.zip
 # brainstorm space, kept out of the repository

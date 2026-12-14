@@ -1,4 +1,4 @@
-import { createEngineClient } from './engine/client.js';
+import { createEngineClient } from './workers/client.js';
 import { FogRenderer, project, cameraBasis, turnCamera } from './render/fog.js';
 import * as P from './plane.js';
 import { drawSlice } from './slice2d.js';
@@ -8,7 +8,7 @@ import { createEditMode, savedMolecules } from './editmode.js';
 import { EXPERIMENTS } from './experiments.js';
 import { fixSigns, frontier, firstShown, overlapMatrix, followOrbitals } from './orbitals.js';
 import { chargeSites, potentialScale, ESP_FIXED_SCALE } from './esp.js';
-import { BOHR_ANGSTROM, HARTREE_EV, NUMBERS, VALENCE } from './units.js';
+import { BOHR_ANGSTROM, HARTREE_EV, NUMBERS, VALENCE } from '../engine/src/units.js';
 
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);

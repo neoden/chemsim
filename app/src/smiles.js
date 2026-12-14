@@ -6,7 +6,7 @@
 //
 // What is not kept: the handedness marks (@, @@, / and \) and isotopes are read and dropped.
 // The geometry built from the text is one of the mirror forms, whichever comes out.
-import { NUMBERS } from './units.js';
+import { NUMBERS } from '../engine/src/units.js';
 import { fromGraph, neighbours, hydrogens, bondLength } from './editor.js';
 
 // the usual numbers of bonds of the elements written without brackets

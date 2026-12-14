@@ -1,5 +1,6 @@
-# Publishes app/ to GitHub Pages on every push to master.
-# app/ is the finished site: the module, licences and sources are committed.
+# Publishes the site to GitHub Pages on every push to master: app/ with what the page needs of
+# the engine (engine/src/ and the module), assembled in dist/ by tools/build-site.mjs.
+# The module, licences and sources are committed, so the job needs neither cargo nor axtb.
 # After a rebuild of the module, run tools/build-site.mjs and commit app/licenses/ and app/source/.
 name: Pages
 
@@ -26,9 +27,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: actions/configure-pages@v6
+      - run: node tools/build-site.mjs --dist-only
       - uses: actions/upload-pages-artifact@v5
         with:
-          path: app
+          path: dist
 
   deploy:
     needs: build

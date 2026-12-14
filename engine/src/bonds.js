@@ -7,7 +7,7 @@
 // For a fresh judgement (no previous graph) the middle: d < max(1.05 A, 1.3 r), as in ../scene.js.
 // B–N (r 1.55 A): forms at 1.86 A, breaks at 2.25 A; the adduct has 1.66 A. H–H: forms at
 // 1.0 A, breaks at 1.25 A (H2 has 0.74 A and stretches past 0.81 A when it vibrates).
-import { NUMBERS, COVALENT, BOHR_ANGSTROM } from '../units.js';
+import { NUMBERS, COVALENT, BOHR_ANGSTROM } from './units.js';
 
 const key = (i, j) => (i < j ? `${i}-${j}` : `${j}-${i}`);
 const FRESH = [1.05, 1.3], FORM = [1.0, 1.2], BREAK = [1.25, 1.45];

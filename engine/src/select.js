@@ -14,7 +14,7 @@
 // Axes: 'nh3.lp' (lone pair: the most bonded atom of the fragment, the direction away from
 // its bonds), 'bh3.normal' (normal of a planar fragment, either sign), or { from, to }
 // (from a point towards another).
-import { BOHR_ANGSTROM } from '../units.js';
+import { BOHR_ANGSTROM } from './units.js';
 import { atom, centroid, sub, add, scale, norm, unit, eigenSym3 } from './geometry.js';
 import { bondsOf, neighbours, piecesOf } from './bonds.js';
 

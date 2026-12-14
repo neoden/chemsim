@@ -1,10 +1,10 @@
 // Exploration for stage 3: energy drift against SCF accuracy and time step.
 import { readFileSync } from 'node:fs';
-import { createXtbEngine } from '../app/src/engine/xtb.js';
-import { Dynamics } from '../app/src/md.js';
-import { BOHR_ANGSTROM, NUMBERS } from '../app/src/units.js';
+import { createXtbEngine } from '../engine/src/xtb.js';
+import { Dynamics } from '../engine/tests/md-reference.js';
+import { BOHR_ANGSTROM, NUMBERS } from '../engine/src/units.js';
 const root = new URL('../', import.meta.url);
-const xtb = await createXtbEngine(readFileSync(new URL('app/engine/xtb_wasm.wasm', root)));
+const xtb = await createXtbEngine(readFileSync(new URL('engine/xtb_wasm.wasm', root)));
 const library = JSON.parse(readFileSync(new URL('app/src/library.json', root))).molecules;
 export function setup(key, { accuracy = 1, etemp = 300, seed = 1, wallRadius = Infinity } = {}) {
   const m = library.find((x) => x.key === key), numbers = m.elements.map((el) => NUMBERS[el]);

@@ -4,12 +4,12 @@
 //  2. the xTB frontier orbitals have the expected character on the library geometries.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { createXtbEngine } from '../app/src/engine/xtb.js';
+import { createXtbEngine } from '../engine/src/xtb.js';
 import { fixSigns, frontier, describe, shellValues, overlapMatrix } from '../app/src/orbitals.js';
-import { BOHR_ANGSTROM, HARTREE_EV, NUMBERS } from '../app/src/units.js';
+import { BOHR_ANGSTROM, HARTREE_EV, NUMBERS } from '../engine/src/units.js';
 
 const root = new URL('../', import.meta.url);
-const xtb = await createXtbEngine(readFileSync(new URL('app/engine/xtb_wasm.wasm', root)));
+const xtb = await createXtbEngine(readFileSync(new URL('engine/xtb_wasm.wasm', root)));
 const library = JSON.parse(readFileSync(new URL('app/src/library.json', root))).molecules;
 const mol = (key) => {
   const m = library.find((x) => x.key === key);
@@ -150,7 +150,7 @@ console.log(`${checks} checks passed`);
   // every element of the table, H to Rn: the engine takes the atom with the number of valence
   // electrons the table gives it and refuses the other parity; its orbitals are orthonormal
   // under the overlap matrix the page computes from the shells
-  const { SYMBOLS, VALENCE, MASS_AMU, COVALENT } = await import('../app/src/units.js');
+  const { SYMBOLS, VALENCE, MASS_AMU, COVALENT } = await import('../engine/src/units.js');
   const wrong = [];
   let count = 0, worstNorm = 0;
   for (let z = 1; z in SYMBOLS; z++, count++) {

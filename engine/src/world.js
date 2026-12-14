@@ -7,7 +7,7 @@
 // Atom ids are given by whoever adds the atoms (the scenario says them explicitly); the
 // engine only refuses an id that is already in use or was used before in this run. A
 // fragment is a historical set: the atoms one `add` brought, under the name it gave.
-import { NUMBERS, VALENCE, MASS_AMU, AMU } from '../units.js';
+import { NUMBERS, VALENCE, MASS_AMU, AMU } from './units.js';
 import { ALGORITHM } from './rng.js';
 import { ScenarioError } from './params.js';
 

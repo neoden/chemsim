@@ -1,4 +1,4 @@
-// Helpers for the stage-0 probes; the binding itself lives in app/src/engine/xtb-binding.js.
+// Helpers for the stage-0 probes; the binding itself lives in engine/src/xtb-binding.js.
 export const BOHR = 0.529177210903;
 const Z = { H: 1, B: 5, C: 6, N: 7, O: 8 };
 
@@ -14,7 +14,7 @@ export function parseXyz(text) {
   return { numbers, pos: Float64Array.from(pos) };
 }
 
-export { loadXtb, unpack } from '../../app/src/engine/xtb-binding.js';
+export { loadXtb, unpack } from '../src/xtb-binding.js';
 
 export function jitter(pos, step) {
   const q = Float64Array.from(pos);

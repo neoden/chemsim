@@ -1,6 +1,6 @@
 // The flat 2D plot of the cut: the same field as on the plane in the 3D view, with the
 // nuclei, a scale bar and a caption.
-import { BOHR_ANGSTROM } from './units.js';
+import { BOHR_ANGSTROM } from '../engine/src/units.js';
 import { dot, sub, planeCentre, planeUp, planeOffset } from './plane.js';
 
 const NEAR = 0.3; // bohr: nuclei closer than this to the plane are drawn as lying in it

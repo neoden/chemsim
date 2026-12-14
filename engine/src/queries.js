@@ -6,7 +6,7 @@
 // Queries that need the calculator (interaction, charges, part, energy at moved positions)
 // use the side calculator, starting each time from a fresh SCF guess: the run's calculator
 // keeps its own history, and the answers do not depend on what was asked before.
-import { BOHR_ANGSTROM, KB } from '../units.js';
+import { BOHR_ANGSTROM, KB } from './units.js';
 import { massesOf, electronsOf } from './world.js';
 import { request, wallTerm, ekin, temperature } from './integrate.js';
 import { bondPairs, composition, formula, bondKey, RULE as BOND_RULE } from './bonds.js';

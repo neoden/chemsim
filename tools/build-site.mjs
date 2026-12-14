@@ -1,21 +1,28 @@
-// Builds the site for showing:  node tools/build-site.mjs
+// Builds the site for showing:  node tools/build-site.mjs [--dist-only]
 //   1. app/licenses/  licence texts that must travel with the WebAssembly module: GPL and
 //      LGPL with axtb's NOTICE, and the notices of every Rust crate linked into it;
 //   2. app/source/    the source of the wrapper and how to rebuild the module, so that anyone
 //      can relink it with a changed axtb (LGPL-3.0, section 4);
-//   3. dist/          a clean copy of app/: plain static files, relative links only, no
-//      server-side requirements. Upload its contents anywhere, into any subfolder.
+//   3. dist/          app/ with what the page needs of the engine in dist/engine/ (its sources
+//      and the module; in the repository app/engine is a link to engine/): plain static
+//      files, relative links only, no server-side requirements. Upload its contents anywhere,
+//      into any subfolder.
+// --dist-only builds dist/ alone, from the licences and sources already committed: no cargo
+// and no axtb checkout needed (that is what the Pages workflow runs).
 import { execFileSync } from 'node:child_process';
 import { cpSync, rmSync, mkdirSync, readdirSync, writeFileSync, readFileSync, statSync, existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-const app = join(root, 'app'), axtb = join(root, 'third_party/axtb'), wrapper = join(root, 'engine/xtb-wasm');
+const app = join(root, 'app'), axtb = join(root, 'engine/third_party/axtb'), wrapper = join(root, 'engine/xtb-wasm');
+const distOnly = process.argv.includes('--dist-only');
+const list = (dir, base = '') => readdirSync(join(dir, base)).flatMap((f) => (statSync(join(dir, base, f)).isDirectory() ? list(dir, join(base, f)) : [join(base, f)]));
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;');
 const page = (title, body) => `<!doctype html>\n<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">\n<title>${esc(title)}</title>\n` +
   `<style>body{font:15px/1.5 system-ui,sans-serif;max-width:820px;margin:32px auto;padding:0 16px;background:#0d0f15;color:#e7e9ee}a{color:#6aa9ff}td,th{padding:3px 14px 3px 0;text-align:left;vertical-align:top}th{color:#9299a8;font-weight:500}code{background:#1b1f2b;padding:1px 5px;border-radius:4px}h1{font-size:22px}h2{font-size:17px;margin-top:28px}</style>\n</head><body>\n${body}\n</body></html>\n`;
 
+if (!distOnly) {
 // ---- which crates are in the module
 const meta = JSON.parse(execFileSync('cargo', ['metadata', '--format-version', '1', '--filter-platform', 'wasm32-wasip1'], { cwd: wrapper, maxBuffer: 1 << 28 }));
 const linked = new Set(meta.resolve.nodes.map((n) => n.id));
@@ -93,10 +100,15 @@ ${rows.join('\n')}
 const src = join(app, 'source');
 rmSync(src, { recursive: true, force: true });
 mkdirSync(join(src, 'xtb-wasm'), { recursive: true });
-for (const f of ['Cargo.toml', 'Cargo.lock', 'src']) cpSync(join(wrapper, f), join(src, 'xtb-wasm', f), { recursive: true });
+// In the repository the wrapper is a member of the engine's cargo workspace, which holds the
+// release profile, the lock file and the pinned toolchain; published, it is a workspace of its own.
+const workspace = readFileSync(join(root, 'engine/Cargo.toml'), 'utf8'), profile = workspace.slice(workspace.indexOf('[profile.release]'));
+const manifest = readFileSync(join(wrapper, 'Cargo.toml'), 'utf8').replace(/\n# The release profile is the workspace's.*\n/, '\n');
+writeFileSync(join(src, 'xtb-wasm', 'Cargo.toml'), `${manifest.trimEnd()}\n\n[workspace]\n\n${profile}`);
+cpSync(join(wrapper, 'src'), join(src, 'xtb-wasm', 'src'), { recursive: true });
+for (const f of ['Cargo.lock', 'rust-toolchain.toml']) cpSync(join(root, 'engine', f), join(src, 'xtb-wasm', f));
 cpSync(join(root, 'LICENSE'), join(src, 'xtb-wasm', 'LICENSE'));
-cpSync(join(app, 'src/engine/xtb-binding.js'), join(src, 'xtb-binding.js'));
-const list = (dir, base = '') => readdirSync(join(dir, base)).flatMap((f) => (statSync(join(dir, base, f)).isDirectory() ? list(dir, join(base, f)) : [join(base, f)]));
+cpSync(join(root, 'engine/src/xtb-binding.js'), join(src, 'xtb-binding.js'));
 writeFileSync(join(src, 'index.html'), page('chemsim: source code of the calculation module', `<h1>Source code of the calculation module</h1>
 <p><a href="../index.html">← back to the app</a> · <a href="../licenses/index.html">licenses</a></p>
 <p>The module <code>engine/xtb_wasm.wasm</code> is the axtb library, version ${esc(axtbVersion)}, and a small wrapper with a flat C interface. Everything needed to build it again is here, including with a modified version of axtb.</p>
@@ -105,7 +117,7 @@ writeFileSync(join(src, 'index.html'), page('chemsim: source code of the calcula
 <ul>${list(src).filter((f) => f !== 'index.html').map((f) => `<li><a href="${esc(f)}">${esc(f)}</a></li>`).join('')}</ul>
 <h2>Building</h2>
 <ol>
-<li>Install Rust 1.89 or later and the <code>wasm32-wasip1</code> target: <code>rustup target add wasm32-wasip1</code>.</li>
+<li>Install Rust with <a href="https://rustup.rs">rustup</a>. In the <code>xtb-wasm</code> directory it takes the version the module was built with from <code>rust-toolchain.toml</code>, with the <code>wasm32-wasip1</code> target; another recent version builds it too, with possibly other last bits in the arithmetic.</li>
 <li>Get axtb: <code>git clone https://github.com/atomsforhumanity/axtb</code>, commit <code>${axtbCommit}</code> (or your own modified version).</li>
 <li>In <code>xtb-wasm/Cargo.toml</code>, set the path to the <code>crates/axtb</code> directory of that clone in the line <code>axtb = { path = "…" }</code>.</li>
 <li>In the <code>xtb-wasm</code> directory, run <code>cargo build --release --lib --target wasm32-wasip1</code>.</li>
@@ -113,13 +125,17 @@ writeFileSync(join(src, 'index.html'), page('chemsim: source code of the calcula
 </ol>
 <p>The module calls six WASI functions; their implementation and a description of its interface are in <a href="xtb-binding.js">xtb-binding.js</a>.</p>`));
 
-// ---- dist
-const dist = join(root, 'dist');
+console.log(`crates in the module: ${crates.length}; licence text written from the manifest for ${written.length} MIT crates (${written.join(', ')}); still without a text: ${missing.length ? missing.join(', ') : 'none'}`);
+}
+
+// ---- dist: the page, and of the engine what the page loads
+const dist = join(root, 'dist'), engine = join(root, 'engine');
 rmSync(dist, { recursive: true, force: true });
-cpSync(app, dist, { recursive: true });
-if (!existsSync(join(dist, 'engine/xtb_wasm.wasm'))) throw new Error('app/engine/xtb_wasm.wasm is missing: run tools/build-engine.sh first');
+cpSync(app, dist, { recursive: true, filter: (from) => from !== join(app, 'engine') });
+if (!existsSync(join(engine, 'xtb_wasm.wasm'))) throw new Error('engine/xtb_wasm.wasm is missing: run engine/build.sh first');
+cpSync(join(engine, 'src'), join(dist, 'engine/src'), { recursive: true });
+cpSync(join(engine, 'xtb_wasm.wasm'), join(dist, 'engine/xtb_wasm.wasm'));
 const files = list(dist), bytes = files.reduce((s, f) => s + statSync(join(dist, f)).size, 0);
 const absolute = files.filter((f) => /\.(html|js|css)$/.test(f) && !f.startsWith('source/')).filter((f) => /(src|href)="\/|fetch\('\/|from '\//.test(readFileSync(join(dist, f), 'utf8')));
 console.log(`dist/: ${files.length} files, ${(bytes / 1e6).toFixed(2)} MB (module ${(statSync(join(dist, 'engine/xtb_wasm.wasm')).size / 1e6).toFixed(2)} MB)`);
-console.log(`crates in the module: ${crates.length}; licence text written from the manifest for ${written.length} MIT crates (${written.join(', ')}); still without a text: ${missing.length ? missing.join(', ') : 'none'}`);
 console.log(`files with absolute links: ${absolute.length ? absolute.join(', ') : 'none'}`);

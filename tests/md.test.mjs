@@ -1,8 +1,8 @@
 // Stage 3 acceptance checks of the dynamics, in node:  node tests/md.test.mjs
 import assert from 'node:assert/strict';
 import { setup, slope } from './md-explore.mjs';
-import { Dynamics } from '../app/src/md.js';
-import { BOHR_ANGSTROM } from '../app/src/units.js';
+import { Dynamics } from '../engine/tests/md-reference.js';
+import { BOHR_ANGSTROM } from '../engine/src/units.js';
 
 const dist = (x, i, j) => Math.hypot(x[3 * i] - x[3 * j], x[3 * i + 1] - x[3 * j + 1], x[3 * i + 2] - x[3 * j + 2]) * BOHR_ANGSTROM;
 const ACC = 0.1; // SCF accuracy used by the app during dynamics
@@ -80,10 +80,10 @@ console.log('a failed electronic step stops the dynamics and leaves the state un
 console.log('the hand: a held nucleus leads its whole molecule to a nucleus of another one');
 {
   const { readFileSync } = await import('node:fs');
-  const { createXtbEngine } = await import('../app/src/engine/xtb.js');
+  const { createXtbEngine } = await import('../engine/src/xtb.js');
   const { buildScene, composition } = await import('../app/src/scene.js');
-  const { COVALENT } = await import('../app/src/units.js');
-  const xtb = await createXtbEngine(readFileSync(new URL('../app/engine/xtb_wasm.wasm', import.meta.url)));
+  const { COVALENT } = await import('../engine/src/units.js');
+  const xtb = await createXtbEngine(readFileSync(new URL('../engine/xtb_wasm.wasm', import.meta.url)));
   const library = JSON.parse(readFileSync(new URL('../app/src/library.json', import.meta.url))).molecules
     .map((m) => ({ ...m, bohr: Float64Array.from(m.xyz, (v) => v / BOHR_ANGSTROM) }));
   // seconds: [first, second, held element of the second, target element of the first, unpaired, what must come out]

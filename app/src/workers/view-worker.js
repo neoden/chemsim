@@ -8,7 +8,7 @@
 // `result`: the orbitals, or null if they could not be computed. While it computes, the
 // frames that arrive pile up and only the newest is drawn: the picture skips frames when the
 // orbitals take longer than the steps, the run does not wait for it.
-import { createXtbEngine } from './xtb.js';
+import { createXtbEngine } from '../../engine/src/xtb.js';
 
 const calculator = fetch(new URL('../../engine/xtb_wasm.wasm', import.meta.url))
   .then((r) => { if (!r.ok) throw new Error(`xtb_wasm.wasm: HTTP ${r.status}`); return r.arrayBuffer(); })

@@ -12,7 +12,7 @@
 // Hydrogens are counted by difference: an operation adds or takes as many as it changes the
 // number of bonds by. Nothing here decides how many hydrogens an atom "should" have, so a
 // molecule that came from elsewhere (the library, an XYZ file) can be edited from any point.
-import { NUMBERS, VALENCE, COVALENT, BOHR_ANGSTROM } from './units.js';
+import { NUMBERS, VALENCE, COVALENT, BOHR_ANGSTROM } from '../engine/src/units.js';
 
 // the usual number of bonds of an element: how many hydrogens a new atom arrives with.
 // Elements that are not listed arrive bare, and nothing is added to or taken from them.

@@ -1,20 +1,20 @@
 // The scenario schema (docs/scenario.schema.json) against the documents the engine reads and
 // writes: the example scenario, a saved world, a journal with live actions in it, and
-// documents that must be refused. node tests/schema.test.mjs
+// documents that must be refused. node engine/tests/schema.test.mjs
 //
 // The validation is done by Python's jsonschema (draft 2020-12), the one tool for it at hand
 // without a node dependency; without it the check is skipped.
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { openEngine } from '../tools/scene.mjs';
+import { openEngine } from '../cli/scene.mjs';
 
 const root = new URL('../', import.meta.url);
 const schemaPath = new URL('docs/scenario.schema.json', root).pathname;
-const example = JSON.parse(readFileSync(new URL('tools/scenes/bh3-nh3.json', root)));
+const example = JSON.parse(readFileSync(new URL('examples/bh3-nh3.json', root)));
 const engine = openEngine();
 
 // documents the engine makes
-const docs = [{ name: 'the example scenario (tools/scenes/bh3-nh3.json)', doc: example, valid: true }];
+const docs = [{ name: 'the example scenario (examples/bh3-nh3.json)', doc: example, valid: true }];
 {
   const { world_state: w, run_state: run } = await engine.start(example);
   for await (const b of engine.iterate(w, run)) {

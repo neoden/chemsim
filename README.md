@@ -2,9 +2,9 @@
 
 A browser-based chemistry simulator at the level of atoms.
 
-Status: stage 0 (engine probe), stage 1 (static viewer on the new engine), stage 2 (cutting plane), stage 3 (dynamics), stage 4 (hands-on interaction) and stage 5 (build for demonstration) are complete. The first version is ready. Since then the dynamics runs on an engine core that takes scenarios and keeps a journal of every action applied to the world, so that a run can be replayed exactly, by a person, an AI or a script (see `docs/engine.md`). The hand that pulled a nucleus on a spring is gone; the experiments that relied on it still describe it and are to be rewritten.
+Status: stage 0 (engine probe), stage 1 (static viewer on the new engine), stage 2 (cutting plane), stage 3 (dynamics), stage 4 (hands-on interaction) and stage 5 (build for demonstration) are complete. The first version is ready. Since then the dynamics runs on an engine core that takes scenarios and keeps a journal of every action applied to the world, so that a run can be replayed exactly, by a person, an AI or a script (see `engine/docs/engine.md`). The hand that pulled a nucleus on a spring is gone; the experiments that relied on it still describe it and are to be rewritten.
 
-Elements: all that GFN2-xTB has parameters for, the first 86, H to Rn. It describes them with s, p and d functions (d for most elements from Ne on), and the renderer draws all three kinds. For the main-group elements the d functions only add flexibility; for the d metals they are the valence orbitals themselves. The method has no f functions: the 4f electrons of the lanthanides are counted with the core, so each lanthanide is a metal with three valence electrons. The tables of masses, radii and valence electrons are in `app/src/units.js`; the valence counts are the engine's own (an atom with the wrong parity of unpaired electrons is refused by it).
+Elements: all that GFN2-xTB has parameters for, the first 86, H to Rn. It describes them with s, p and d functions (d for most elements from Ne on), and the renderer draws all three kinds. For the main-group elements the d functions only add flexibility; for the d metals they are the valence orbitals themselves. The method has no f functions: the 4f electrons of the lanthanides are counted with the core, so each lanthanide is a metal with three valence electrons. The tables of masses, radii and valence electrons are in `engine/src/units.js`; the valence counts are the engine's own (an atom with the wrong parity of unpaired electrons is refused by it).
 
 Unpaired electrons: the engine is given their number (two for O₂, one for radicals). The scene sets it, and it can be changed under "Settings" in the dynamics panel. Spin only decides how electrons are distributed over the orbitals; GFN2-xTB knows no energy difference between "up" and "down".
 
@@ -26,23 +26,34 @@ Molecules from elsewhere: "Find…" takes a compound from [PubChem](https://pubc
 node tools/serve.mjs 8080      # then open http://127.0.0.1:8080/app/
 ```
 
-The `app/` folder is the site: static files, ES modules, no bundler and no dependencies. It can be put on any static hosting as is. The calculations run off the page's thread, in two workers: one for single calculations, geometry optimization and the dynamics, one for the orbitals of the frames being drawn. Each is single-threaded; `SharedArrayBuffer` and the COOP/COEP headers are not needed.
+The `app/` folder is the page: static files, ES modules, no bundler and no dependencies. What it needs of the engine it takes from `app/engine`, a link to `engine/`; the site to publish is assembled from both by `tools/build-site.mjs` (below). The calculations run off the page's thread, in two workers: one for single calculations, geometry optimization and the dynamics, one for the orbitals of the frames being drawn. Each is single-threaded; `SharedArrayBuffer` and the COOP/COEP headers are not needed.
 
 ## Deployment
 
 ```sh
 node tools/build-site.mjs      # builds dist/
+node tools/build-site.mjs --dist-only   # dist/ alone, from the committed licences and sources (no cargo, no axtb)
 ```
 
-The contents of `dist/` are the finished site: plain static files with relative links. It can be placed on any static hosting, at the root or in a subfolder. No server side, bundler or special headers are needed. The script also adds what the LGPL requires: `licenses/` (the GPL and LGPL texts, the `NOTICE` from `axtb`, and the notices of every Rust package that went into the module) and `source/` (the wrapper source and instructions for rebuilding the module with your own version of `axtb`). Both pages are linked from the "About the model" window.
+The contents of `dist/` are the finished site: `app/` with the engine's sources and module in `engine/`, plain static files with relative links. It can be placed on any static hosting, at the root or in a subfolder. No server side, bundler or special headers are needed. The script also adds what the LGPL requires: `licenses/` (the GPL and LGPL texts, the `NOTICE` from `axtb`, and the notices of every Rust package that went into the module) and `source/` (the wrapper source and instructions for rebuilding the module with your own version of `axtb`). Both pages are linked from the "About the model" window.
 
 ## Layout
 
-- `app/` — the application.
-  - `src/core/` — the engine that hosts the world of a run: scenarios, actions, queries, events, the journal, the step itself. No DOM: it runs in the page's worker and in Node. See `docs/engine.md`.
-  - `src/engine/` — the calculator `xtb.js` (GFN2-xTB in WebAssembly) behind the interface described in `worker.js`. `worker.js` runs single calculations (stale requests are dropped), geometry optimization, and the loop of a run around the engine of `src/core/`; `view-worker.js` computes the orbitals of the run's frames in a thread of its own.
+The repository has two parts with a boundary between them: the engine, which knows nothing of the page, and the page with everything around it. `engine/tests/boundary.test.mjs` checks that nothing in `engine/` imports from outside it and that its sources touch no DOM.
+
+- `engine/` — the engine: it hosts the world of a run (scenarios, actions, queries, events, the journal, the step itself), with GFN2-xTB behind it. No DOM: it runs in the page's worker and in Node. See `engine/README.md`.
+  - `src/` — the core (`engine.js` and what it is made of), `units.js` (masses, radii, valence electrons), and the calculator `xtb.js` with `xtb-binding.js`, the WebAssembly module's interface and the six WASI calls it needs.
+  - `xtb_wasm.wasm` — the built module, committed. `engine/build.sh` builds it, the same file in any directory, and records in `xtb_wasm.json` what from (the toolchain, the axtb commit, a hash of the wrapper's sources); `tests/module.test.mjs` fails when the module or its sources no longer match the record.
+  - `xtb-wasm/` — a Rust wrapper around the `axtb` crate with a flat C interface. It builds into a WebAssembly module and into a native program for cross-checking. `Cargo.toml` next to it is the cargo workspace, with the release profile and the lock file; `rust-toolchain.toml` pins the Rust version the module is built with.
+  - `third_party/axtb/` — https://github.com/atomsforhumanity/axtb at tag `v0.1.2`, unmodified, as a git submodule (clone with `--recurse-submodules`).
+  - `cli/scene.mjs` — runs a scenario or a study in Node; an example in `examples/`.
+  - `docs/` — the engine (`engine.md`: why, the principles, the pieces, the API), the scenario format (`scenario-format.md`) and its JSON Schema (`scenario.schema.json`), the session protocol (`session.md`, proposed).
+  - `tests/` — the engine's checks; `md-reference.js` is the earlier molecular dynamics of the page, kept as the reference the core's integrator is checked against to the bit (the screenings in `tests/` still run on it).
+  - `cases/`, `probe/` — geometries and measurements from stage 0 and of the speed of a dynamics step.
+- `app/` — the page.
+  - `engine` — a link to `../engine`, so that the page loads the engine by relative paths both here and in the built site.
+  - `src/workers/` — the page's workers: `worker.js` runs single calculations (stale requests are dropped), geometry optimization, and the loop of a run around the engine; `view-worker.js` computes the orbitals of the run's frames in a thread of its own; `client.js` is the page's side of both.
   - `src/render/fog.js` — the renderer: ray marching in WebGL2, with the basis and coefficients in data textures; the plane cut lives here too, and the surface coloured by the potential (summed over the charge sites on a 3D texture of its own). While the picture changes, the selected orbital is read from a 3D texture filled once per geometry and orbital; a picture that stands still is drawn once more with the orbital evaluated exactly at every ray step.
-  - `src/md.js` — the earlier molecular dynamics (integrator, thermostat, wall, the spring of the hand). The page no longer uses it; the engine's integrator is checked against it to the bit, and the screenings in `tests/` still run on it.
   - `src/esp.js` — the electrostatic potential: the charge sites (nuclei and bond midpoints with their charge, dipole and quadrupole, from the density matrix), the correction for the size of the clouds, the scale of the colours. No DOM.
   - `src/orbitals.js` — the basis functions of a shell (s, p, d) and their order, signs, the overlap matrix, matching orbitals between frames.
   - `src/experiments.js` — the list of ready-made experiments: molecules, settings, a hint and the expected products. Those with a `pull` were checked with the spring the page no longer has, and their hints still ask for it.
@@ -55,38 +66,37 @@ The contents of `dist/` are the finished site: plain static files with relative 
   - `src/chart.js` — the plot of energy over time.
   - `src/plane.js`, `src/slice2d.js` — the geometry of the cutting plane and the flat 2D plot of the cut.
   - `src/library.json` — the molecule library, generated by `tools/build-library.mjs`.
-  - `engine/xtb_wasm.wasm` — the built module, generated by `tools/build-engine.sh`.
-- `docs/` — the engine (`engine.md`: why, the principles, the pieces, the API), the scenario format (`scenario-format.md`) and its JSON Schema (`scenario.schema.json`).
-- `engine/xtb-wasm/` — a Rust wrapper around the `axtb` crate with a flat C interface. It builds into a WebAssembly module and into a native program for cross-checking.
-- `engine/cases/`, `engine/probe/` — geometries and checks from stage 0.
-- `third_party/axtb/` — https://github.com/atomsforhumanity/axtb at tag `v0.1.2`, unmodified, as a git submodule (clone with `--recurse-submodules`).
-- `tools/` — the engine build, the library build, the local server, `scene.mjs` (runs a scenario or a study in Node; an example in `tools/scenes/`).
-- `tests/` — the checks; everything they save goes to `tests/out/`.
+  - `licenses/`, `source/` — what the LGPL requires to travel with the module, generated by `tools/build-site.mjs`.
+- `tools/` — the local server, the library build, the site build.
+- `tests/` — the checks of the page; everything they save goes to `tests/out/`.
 
 ## Building the engine and the library
 
-Requires Rust 1.89+ with the `wasm32-wasip1` target (`rustup target add wasm32-wasip1`) and Node.
+Requires [rustup](https://rustup.rs) and Node. In `engine/` rustup takes the Rust version from `engine/rust-toolchain.toml` (1.99.1, with the `wasm32-wasip1` target) and installs it if needed: the module is built with exactly that version, because another one may give other last bits in the arithmetic, and runs would no longer repeat the ones recorded with it. The module is committed, so the page, the tests and the CLI need no Rust at all; rebuild it only after changing the wrapper, its dependencies, the toolchain or axtb, and commit it with `engine/xtb_wasm.json`.
 
 ```sh
-tools/build-engine.sh          # the WebAssembly module in app/engine/ and the native reference build
+engine/build.sh                # the WebAssembly module engine/xtb_wasm.wasm and the native reference build
 node tools/build-library.mjs   # optimizes geometries with the xTB engine, writes app/src/library.json
                                # new molecule: add a line to the `molecules` list in this file (coordinates or a z-matrix), then run it
 ```
 
-The module is built for `wasm32-wasip1` rather than `wasm32-unknown-unknown`: `axtb` times the phases of a calculation with `std::time::Instant`, and under `unknown-unknown` that call aborts the module. Under WASI the clock works; the six WASI calls the module needs are implemented in `app/src/engine/xtb-binding.js`. The `axtb` sources are left unmodified.
+The module is built for `wasm32-wasip1` rather than `wasm32-unknown-unknown`: `axtb` times the phases of a calculation with `std::time::Instant`, and under `unknown-unknown` that call aborts the module. Under WASI the clock works; the six WASI calls the module needs are implemented in `engine/src/xtb-binding.js`. The `axtb` sources are left unmodified.
 
 ## Checks
 
 ```sh
-node tests/engines.test.mjs                 # the engine: the basis with its d functions, the character of xTB orbitals
-node tests/core.test.mjs                    # the engine core: the integrator against md.js to the bit, selectors, actions, the program, runs and journals that repeat to the bit, save and load
-node tests/schema.test.mjs                  # docs/scenario.schema.json against the documents the engine reads and writes, and ones it must refuse (needs python3 with jsonschema)
-node tests/md.test.mjs                      # md.js, the earlier dynamics: energy conservation, water for 10 ps at 300 K, BH3NH3 dissociation, the wall, the spring that leads a molecule
+node engine/tests/core.test.mjs             # the engine core: the integrator against md-reference.js to the bit, selectors, actions, the program, runs and journals that repeat to the bit, save and load
+node engine/tests/schema.test.mjs           # engine/docs/scenario.schema.json against the documents the engine reads and writes, and ones it must refuse (needs python3 with jsonschema)
+node engine/tests/boundary.test.mjs         # nothing in engine/ imports from outside it; the engine's sources touch no DOM
+node engine/tests/module.test.mjs           # the committed module is the one recorded in engine/xtb_wasm.json, and its sources have not changed since
+node engine/cli/scene.mjs engine/examples/bh3-nh3.json   # a scenario run in Node: events, triggers, actions (see engine/README.md)
+node tests/engines.test.mjs                 # the calculator through the page's orbital code: the basis with its d functions, the character of xTB orbitals
+node tests/md.test.mjs                      # md-reference.js, the earlier dynamics: energy conservation, water for 10 ps at 300 K, BH3NH3 dissociation, the wall, the spring that leads a molecule
 node tests/editor.test.mjs                  # the editor's model: building by hydrogens, bonds, erasing, closing a ring; what it builds relaxes to the library's energies
 node tests/smiles.test.mjs                  # SMILES in and out, the geometries built from it (rings, cages) and their relaxation, PubChem records and answers (played back, nothing is asked)
 node tests/esp.test.mjs                     # electrostatic potential: the charge sites against the engine's atomic multipoles, the potential on the surface against the one integrated from the density, its signs
-node tests/adduct.test.mjs                  # md.js: BH3 + NH3, brought together by the spring, form the adduct
-node tests/experiments-screen.mjs           # md.js: experiment screening, some fifty pairs brought together by the spring or heated, and what they yield
+node tests/adduct.test.mjs                  # md-reference.js: BH3 + NH3, brought together by the spring, form the adduct
+node tests/experiments-screen.mjs           # md-reference.js: experiment screening, some fifty pairs brought together by the spring or heated, and what they yield
 node tests/md-dissociation.mjs              # at what temperature and after how long B–N breaks (8 runs per temperature)
 node engine/probe/compare.mjs               # WebAssembly against the native build: energy, forces, orbitals
 node tests/run-browser.mjs render-check.html   # rendering in headless Chromium: frames drawn from the orbital grid and the body grid against the exact evaluation, the exact frame of a still picture, screenshots, frame time

@@ -2,13 +2,13 @@
 // mouse does it (a spring on one nucleus), or simply left alone or heated, and reports what
 // the scene consists of afterwards.   node tests/experiments-screen.mjs [filter]
 import { readFileSync } from 'node:fs';
-import { createXtbEngine } from '../app/src/engine/xtb.js';
+import { createXtbEngine } from '../engine/src/xtb.js';
 import { buildScene, composition } from '../app/src/scene.js';
-import { Dynamics } from '../app/src/md.js';
-import { BOHR_ANGSTROM as A, HARTREE_EV } from '../app/src/units.js';
+import { Dynamics } from '../engine/tests/md-reference.js';
+import { BOHR_ANGSTROM as A, HARTREE_EV } from '../engine/src/units.js';
 
 const root = new URL('../', import.meta.url);
-const xtb = await createXtbEngine(readFileSync(new URL('app/engine/xtb_wasm.wasm', root)));
+const xtb = await createXtbEngine(readFileSync(new URL('engine/xtb_wasm.wasm', root)));
 const lib = JSON.parse(readFileSync(new URL('app/src/library.json', root))).molecules.map((m) => ({ ...m, bohr: Float64Array.from(m.xyz, (v) => v / A) }));
 const L = (k) => { const m = lib.find((x) => x.key === k); if (!m) throw new Error('no molecule ' + k); return m; };
 

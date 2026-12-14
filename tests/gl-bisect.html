@@ -6,7 +6,7 @@ const report = (name, body) => fetch('/__report/' + name, { method: 'POST', body
 const out = { ok: true, stages: [] };
 try {
   const { FogRenderer } = await import('/app/src/render/fog.js');
-  const { createXtbEngine } = await import('/app/src/engine/xtb.js');
+  const { createXtbEngine } = await import('/app/engine/src/xtb.js');
   const lib = await (await fetch('/app/src/library.json')).json();
   const m = lib.molecules[0], pos = Float64Array.from(m.xyz, (v) => v / 0.529177210903);
   const xtb = await createXtbEngine(await (await fetch('/app/engine/xtb_wasm.wasm')).arrayBuffer());
