@@ -1,0 +1,191 @@
+<!doctype html><meta charset="utf-8"><title>agent API check</title>
+<style>body{margin:0;background:#222}iframe{border:0;display:block}</style>
+<iframe id="app" width="1400" height="900"></iframe>
+<script type="module">
+// The page's API for agents (window.chemsim): what an agent driving the page through
+// JavaScript sees and can do. BH3 + NH3: the world, questions, actions journalled as 'ai',
+// settings the page takes over, a run until a bond forms, the clock, the errors.
+const report = (name, body) => fetch('/__report/' + name, { method: 'POST', body });
+const frame = document.getElementById('app');
+const out = { ok: true, checks: [] };
+const note = (text, good) => { out.checks.push(`${good ? 'ok   ' : 'WRONG'} ${text}`); if (!good) out.ok = false; };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function openApp(query) {
+  const done = new Promise((r) => frame.addEventListener('load', r, { once: true }));
+  frame.src = '/app/index.html?wobble=0&' + query;
+  await done;
+  const w = frame.contentWindow;
+  while (!w.chemsim) await sleep(20);
+  await w.chemsim.ready;
+  return w;
+}
+// what an agent gets back must survive JSON, as through evaluate_script
+const json = (v) => JSON.parse(JSON.stringify(v));
+const until = async (cond, ms = 30000) => { const t = performance.now(); while (!cond()) { if (performance.now() - t > ms) return false; await sleep(20); } return true; };
+try {
+  const w = await openApp('mol=bh3&second=nh3&seed=1&speed=0&temp=300'), c = w.chemsim, s = c.state, d = w.document;
+  note('help() describes the API', typeof c.help() === 'string' && /observe/.test(c.help()) && /intervene/.test(c.help()));
+
+  const st = json(await c.status());
+  note(`status: ${st.composition}, atoms ${st.atoms?.join(' ')}, fragments ${st.fragments?.map((f) => f.name).join(', ')}`,
+    st.atoms?.includes('B1') && st.atoms?.includes('N1') && st.fragments?.some((f) => f.name === 'nh3') && st.running === false);
+  note('asking starts a paused run in the page', !!s.md && !s.md.running);
+
+  const one = json(await c.observe(['distance', 'N1', 'B1'])), many = json(await c.observe([['composition'], ['interaction', 'nh3', 'bh3']]));
+  note(`one query: N1–B1 ${one.answer?.toFixed?.(2)} Å`, typeof one.answer === 'number' && one.at?.step === 0);
+  note(`several queries: ${many.answers?.[0]?.answer}; interaction ${many.answers?.[1]?.answer?.energy_kcal_mol?.toFixed?.(2)} kcal/mol`, many.answers?.length === 2 && !many.answers.some((a) => a.error));
+
+  const bad = json(await c.observe(['distance', 'X9', 'B1']));
+  note(`an unknown atom is an error: "${bad.error}"`, !!bad.error);
+
+  const before = Array.from(s.molecule.positions), frames0 = s.frames, t0 = performance.now();
+  const placed = json(await c.intervene([
+    { op: 'orient', what: 'nh3', axis: 'nh3.lp', toward: 'B1' },
+    { op: 'place', what: 'bh3', anchor: 'B1', at: { from: 'N1', along: 'nh3.lp', distance_A: 2.4 } },
+  ]));
+  const took = performance.now() - t0, shown = s.frames - frames0;
+  note(`watching, each action is shown as a movement: ${shown} frames in ${(took / 1000).toFixed(1)} s`, shown > 20 && took > 2000);
+  note(`orient + place applied: ${placed.applied} actions, ${placed.results?.map((r) => r.resolved?.map((x) => x.op).join('+')).join(', ')}`, placed.applied === 2 && !placed.error);
+  const dist = json(await c.observe(['distance', 'N1', 'B1']));
+  note(`B1 now ${dist.answer?.toFixed(2)} Å from N1`, Math.abs(dist.answer - 2.4) < 1e-6);
+  await new Promise((r) => { const t = setInterval(() => { if (s.molecule.positions.some((v, i) => Math.abs(v - before[i]) > 1e-6)) { clearInterval(t); r(); } }, 20); setTimeout(() => { clearInterval(t); r(); }, 5000); });
+  note('the page draws the moved molecules', s.molecule.positions.some((v, i) => Math.abs(v - before[i]) > 1e-6));
+  const feedText = () => [...d.querySelectorAll('#agent-feed li')].map((li) => li.textContent);
+  note(`the feed says what the agent did: ${feedText().join(' | ')}`, feedText().some((t) => /^turn nh3 so that nh3\.lp points at B1/.test(t)) && feedText().some((t) => /^move bh3: B1 2\.4 Å from N1/.test(t)) && feedText().some((t) => /^distance N1 B1 → /.test(t)));
+  note(`the caption over the scene too: "${d.getElementById('agent-caption').textContent}"`, /^Agent: move bh3/.test(d.getElementById('agent-caption').textContent) && !d.getElementById('agent-caption').hidden);
+  note('the panel with the pace is shown, "Normal" pressed', !d.getElementById('agent-panel').hidden && d.querySelector('#agent-pace [data-v="normal"]').getAttribute('aria-pressed') === 'true');
+
+  const wrong = json(await c.intervene({ op: 'place', what: 'nowhere', at: { position_A: [0, 0, 0] } }));
+  note(`a failing action is an error and changes nothing: "${wrong.error}"`, !!wrong.error && wrong.applied === 0);
+  const add = json(await c.intervene({ op: 'remove', what: 'H from bh3' }));
+  note(`remove is refused for now: "${add.error}"`, !!add.error && add.applied === 0);
+
+  const set = json(await c.intervene({ op: 'set', thermostat: { temperature_K: 450 } }));
+  note(`set: the page takes the thermostat over (${s.settings.temperature} K, slider ${d.getElementById('md-temp').value})`, !set.error && s.settings.temperature === 450 && d.getElementById('md-temp').value === '450');
+
+  const stepped = json(await c.step(3));
+  note(`step(3): step ${stepped.at?.step}, running ${stepped.running}`, stepped.at?.step === 3 && stepped.running === false);
+
+  const ran = json(await c.run({ for_fs: 20 }));
+  note(`run({ for_fs: 20 }) stops at ${ran.at?.time_fs?.toFixed(2)} fs (${ran.stopped?.why})`, ran.stopped?.why === 'for_fs' && Math.abs(ran.at.time_fs - 21.5) < 1e-6 && !ran.running);
+  note('the page shows the run paused again', !s.md.running && d.getElementById('md-run').textContent.includes('Start'));
+
+  const bonded = json(await c.run({ until_event: { type: 'bond-formed', atoms: ['B1', 'N1'] }, for_fs: 2000, wait_s: 120 }));
+  const formed = bonded.events_on_the_way?.find((e) => e.type === 'bond-formed');
+  note(`watching, the agent's run went at ${s.settings.speed} fs/s, not at full speed`, s.settings.speed === 20);
+  note(`the feed tells what was found: ${feedText().slice(-2).join(' | ')}`, feedText().some((t) => /^bond B1–N1 formed at/.test(t)));
+  note(`run until B1–N1 bonds: ${bonded.stopped?.why} at ${bonded.at?.time_fs?.toFixed(1)} fs, ${bonded.composition}`, bonded.stopped?.why === 'event' && !!formed);
+
+  const ev = json(await c.events(0));
+  note(`events(0): ${ev.events?.map((e) => e.type).join(', ')}; next ${ev.next}`, ev.events?.some((e) => e.type === 'bond-formed') && ev.next === ev.events.length);
+
+  const started = json(await c.run({}));
+  note('run() without a limit answers at once, running', started.running === true && s.md.running);
+  await sleep(300);
+  const paused = json(await c.pause());
+  note(`pause(): running ${paused.running}`, paused.running === false && !s.md.running);
+
+  const j = json(await c.journal());
+  const by = j.program?.steps?.map((x) => `${x.by}:${x.do.op}`) ?? [];
+  note(`journal: ${by.join(' ')}`, by.includes('ai:rotate') && by.includes('ai:translate') && by.includes('ai:set') && by.some((x) => x.startsWith('user:')));
+
+  const saved = json(await c.save_world());
+  note(`save_world: ${saved.format}, ${saved.world?.atoms?.length} atoms`, saved.format === 'chemsim-scenario/1' && saved.world?.atoms?.length === 8);
+
+  // fast: the actions are not shown as movements
+  d.querySelector('#agent-pace [data-v="fast"]').click();
+  const f0 = s.frames, t1 = performance.now();
+  json(await c.intervene({ op: 'orient', what: 'nh3', axis: 'nh3.lp', toward: 'B1' }));
+  note(`fast: an action takes ${(performance.now() - t1).toFixed(0)} ms, ${s.frames - f0} frames`, performance.now() - t1 < 1000 && s.frames - f0 <= 3);
+  note('status tells the agent the pace', json(await c.status()).pace === 'fast');
+  const tooLong = json(await c.run({ for_fs: 3000, speed: 50, wait_s: 1 }));
+  note(`a run that has not stopped in wait_s answers still_running; wait() waits on`, tooLong.still_running === true && s.md.running);
+  const waited = json(await c.wait({ wait_s: 120 }));
+  note(`wait(): stopped (${waited.stopped?.why}) at ${waited.at?.time_fs?.toFixed(0)} fs`, waited.stopped?.why === 'for_fs' && !waited.running);
+
+  // ask first: what changes the world waits for the person
+  const ask = d.getElementById('agent-ask'), button = (v) => ask.querySelector(`button[data-v="${v}"]`);
+  const press = async (v) => { const ok = await until(() => !ask.hidden && button(v), 10000); if (ok) button(v).click(); return ok; };
+  const journalLength = async () => json(await c.journal()).program.steps.length;
+  d.getElementById('agent-ask-first').click();
+  note('status tells the agent it has to ask', json(await c.status()).ask_first === true);
+  const orient = { op: 'orient', what: 'nh3', axis: 'nh3.lp', toward: 'B1' };
+  let n0 = await journalLength(), pending = c.intervene(orient);
+  await until(() => !ask.hidden);
+  note(`the card says what the agent wants: "${ask.querySelector('.title').textContent}: ${ask.querySelector('li')?.textContent}"`, /turn nh3 so that nh3\.lp points at B1/.test(ask.textContent) && button('all')?.textContent === 'Allow' && !!button('refuse') && !button('step'));
+  await press('refuse');
+  const no = json(await pending);
+  note(`refused: "${no.error}", nothing journalled, the card gone`, no.refused === true && (await journalLength()) === n0 && ask.hidden);
+  pending = c.intervene(orient);
+  await press('all');
+  const yes = json(await pending);
+  note(`allowed: done and journalled: ${JSON.stringify(yes).slice(0, 300)}`, yes.applied === 1 && (await journalLength()) === n0 + 1);
+  pending = c.intervene(orient, { wait_s: 0.5 });
+  const later = json(await pending);
+  note('not decided within wait_s: awaiting_approval', later.awaiting_approval === true && !ask.hidden);
+  const busy = json(await c.run({ for_fs: 10 }));
+  note(`another request meanwhile is told to wait: "${busy.error}"`, /wait\(\)/.test(busy.error ?? ''));
+  await press('all');
+  const decided = json(await c.wait());
+  note(`wait() gives the answer once allowed: ${JSON.stringify(decided).slice(0, 300)}`, decided.applied === 1);
+  n0 = await journalLength();
+  const s0 = json(await c.status()).at.step;
+  pending = c.batch([
+    { do: 'observe', query: ['distance', 'N1', 'B1'] },
+    { do: 'intervene', action: { op: 'place', what: 'bh3', anchor: 'B1', at: { from: 'N1', along: 'nh3.lp', distance_A: 2.8 } } },
+    { do: 'step', n: 2 },
+    { do: 'intervene', action: orient },
+  ], { name: 'Closer, then a look' });
+  await until(() => !ask.hidden);
+  note(`a named batch: "${ask.querySelector('.title').textContent}", ${ask.querySelectorAll('li').length} steps, the look marked`, /Closer, then a look/.test(ask.querySelector('.title').textContent) && ask.querySelectorAll('li').length === 4 && ask.querySelector('li').classList.contains('look') && button('all')?.textContent === 'Run all' && !!button('step'));
+  await press('step');
+  await press('allow');           // the place
+  await press('allow');           // the steps
+  await press('stop');            // not the last turn
+  const stepwise = json(await pending);
+  const st3 = json(await c.status());
+  note(`step by step: ${stepwise.answers.map((a) => (a.skipped ? 'skipped' : a.error ? 'error' : 'done')).join(', ')}; "${stepwise.error}"`,
+    stepwise.refused && !stepwise.answers[0].error && stepwise.answers[1].applied === 1 && !stepwise.answers[2].error && stepwise.answers[3].skipped && st3.at.step === s0 + 2 && (await journalLength()) === n0 + 1);
+  pending = c.batch([{ do: 'intervene', action: orient }, { do: 'run', for_fs: 5 }], { name: 'Whole' });
+  await press('all');
+  const whole = json(await pending);
+  note(`a batch allowed whole runs through: ${JSON.stringify(whole).slice(0, 300)}`, !whole.error && whole.answers[1].stopped?.why === 'for_fs');
+  d.getElementById('agent-ask-first').click();
+  const free = json(await c.intervene(orient));
+  note(`without ask first nothing waits: ${JSON.stringify(free).slice(0, 300)}`, free.applied === 1 && ask.hidden);
+  d.querySelector('#agent-pace [data-v="slow"]').click();
+  note('three paces, slow pressed now', d.querySelectorAll('#agent-pace button').length === 3 && d.querySelector('#agent-pace [data-v="slow"]').getAttribute('aria-pressed') === 'true' && json(await c.status()).pace === 'slow');
+  d.querySelector('#agent-pace [data-v="normal"]').click();
+
+  // a whole experiment in one call: each request sees what the ones before it did
+  const b = json(await c.batch([
+    { do: 'intervene', actions: [{ op: 'thermalize', temperature_K: 100, seed: 3 }, { op: 'set', thermostat: { temperature_K: 100 } }] },
+    { do: 'step', n: 2 },
+    { do: 'observe', queries: [['distance', 'N1', 'B1'], ['composition']] },
+    { do: 'observe', query: ['temperature'] },
+    { do: 'status' },
+  ]));
+  const steps = b.answers?.map((a) => a.do).join(', ');
+  note(`batch: ${steps}; step ${b.answers?.[4]?.at?.step}, ${b.answers?.[2]?.answers?.[1]?.answer}, T ${b.answers?.[3]?.answer?.toFixed?.(0)} K`,
+    !b.error && b.answers?.length === 5 && b.answers[1].at.step === b.answers[4].at.step && b.answers[2].answers.length === 2 && typeof b.answers[3].answer === 'number' && s.settings.temperature === 100);
+  const at0 = b.answers?.[4]?.at?.step;
+  const bad2 = json(await c.batch([{ do: 'observe', query: ['energy'] }, { do: 'intervene', action: { op: 'place', what: 'nowhere', at: { position_A: [0, 0, 0] } } }, { do: 'step', n: 5 }]));
+  const st2 = json(await c.status());
+  note(`a failure ends the batch: "${bad2.error}"; the step after it skipped`, !!bad2.error && !bad2.answers[0].error && bad2.answers[1].error && bad2.answers[2].skipped && st2.at.step === at0);
+  const on = json(await c.batch([{ do: 'frobnicate' }, { do: 'observe', query: ['energy'] }], { keep_going: true }));
+  note(`keep_going goes past an unknown request: "${on.answers?.[0]?.error}"`, on.answers?.[0]?.error && !on.answers?.[1]?.error && on.answers?.[1]?.answer);
+  note('batch of something other than a list is an error', !!json(await c.batch({ do: 'status' })).error);
+
+  // the person changes the scene while an agent waits for its run
+  const waiting = c.run({ for_fs: 100000, speed: 5 });
+  await sleep(300);
+  d.getElementById('md-reset').click();
+  const cut = json(await waiting);
+  note(`a reset while the agent waits answers it: "${cut.error}"`, !!cut.error);
+
+  await report('agent-check.png', c.snapshot());
+} catch (e) {
+  note(`exception: ${e.stack || e}`, false);
+}
+await report('done.json', JSON.stringify(out, null, 1));
+</script>

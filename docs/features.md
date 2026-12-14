@@ -44,3 +44,13 @@ The toolbar has H, C, N, O, F, P, S and Cl; **…** opens the periodic table, an
 The search is the only request the page makes outside its own folder, and nothing is sent until the button is pressed.
 
 SMILES support: stereo marks (`@`, `/`, `\`) and isotopes are ignored, so one of two mirror images comes out, either one. Output uses explicit bond orders (benzene is `C1=CC=CC=C1`), and the charge of an ion goes on the atom its bonds point to.
+
+## Agents
+
+The page has an API for AI agents in `window.chemsim`. Any agent that can run JavaScript in the page can use it: Claude in Chrome, or a coding agent (Claude Code, Codex, Gemini CLI, Cursor) with [chrome-devtools-mcp](https://github.com/ChromeDevTools/chrome-devtools-mcp) or Playwright MCP. There is no server and no account: the agent works in the page the person opened, on the same world, and the calculation runs in that tab. `chemsim.help()` describes the API to the agent itself.
+
+- `status()`, `observe(query | queries)`, `events(since)`, `journal()`, `save_world()`: what is in the world, the engine's queries (distances, axes, interaction energies, contacts, charges…), what it noticed (bonds formed and broken), what was done and by whom.
+- `intervene(action | actions)`: the actions of the scenario format (`place`, `orient`, `push`, `thermalize`, `shake`, `set`…), applied at the next step boundary and journalled as `ai`. The status line says what the agent did, and settings it changed (`set`) show in the controls. `add` and `remove` are refused for now: the page cannot yet follow a change in which atoms there are.
+- `run({ for_fs, until_event, speed, wait_s })`, `pause()`, `step(n)`: the clock. A run with a limit answers when it stops, with the events on the way; one without answers at once.
+
+The first question starts a paused run if there is none, as **Start** would. Every answer is JSON; a failure is `{ error }` and leaves the world as it was.

@@ -147,3 +147,26 @@ aside { overflow-y: auto; }
 .legend .scale b { font-weight: 500; color: var(--text); font-variant-numeric: tabular-nums; }
 /* the colours of the potential in fog.js */
 .legend .scale i { width: 170px; height: 9px; border-radius: 5px; margin: 0; background: linear-gradient(90deg, #db2b26, #f2f0eb, #295ce6); }
+
+/* what an agent does: a caption over the scene while it does it, and a feed of its steps */
+#agent-caption { position: absolute; left: 50%; top: 42px; transform: translateX(-50%); max-width: 70%; margin: 0; padding: 6px 14px; font-size: 14px; color: var(--text); background: rgba(27, 42, 68, .92); border: 1px solid #2f4a78; border-radius: 16px; pointer-events: none; text-align: center; }
+#agent-feed { list-style: none; margin: 0; padding: 0; max-height: 220px; overflow-y: auto; font-size: 12.5px; line-height: 1.35; display: flex; flex-direction: column; gap: 3px; }
+#agent-feed li { color: var(--muted); padding-left: 14px; text-indent: -14px; }
+#agent-feed li::before { content: '· '; }
+#agent-feed li.act { color: var(--text); }
+#agent-feed li.act::before { content: '▸ '; color: var(--accent); }
+#agent-feed li.found { color: #9fe0b0; }
+#agent-feed li.error { color: var(--danger); }
+#agent-feed li.now { color: var(--accent); }
+#agent-ask { position: absolute; left: 50%; top: 86px; transform: translateX(-50%); width: min(480px, 80%); padding: 10px 14px 12px; background: rgba(20, 23, 32, .95); border: 1px solid #2f4a78; border-radius: 12px; font-size: 13px; }
+#agent-ask .title { margin: 0 0 6px; font-weight: 600; }
+#agent-ask ol { margin: 0 0 10px; padding-left: 22px; max-height: 40vh; overflow-y: auto; line-height: 1.4; }
+#agent-ask li.look { color: var(--muted); }
+#agent-ask li.now { color: var(--accent); }
+#agent-ask li.done { color: var(--muted); }
+#agent-ask li.done::marker { content: '✓ '; }
+#agent-ask li.failed, #agent-ask li.refused { color: var(--danger); }
+#agent-ask li.skipped { color: var(--muted); text-decoration: line-through; }
+#agent-ask .buttons { display: flex; gap: 8px; justify-content: flex-end; }
+#agent-ask .buttons:empty { display: none; }
+#agent-ask button.yes { background: var(--accent-bg); color: var(--accent); border-color: #2f4a78; }

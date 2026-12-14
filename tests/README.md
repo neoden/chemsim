@@ -30,6 +30,7 @@ node tests/run-browser.mjs render-check.html       # grid-sampled frames against
 node tests/run-browser.mjs plane-check.html        # cutting plane: field accuracy, snapping, mouse control
 node tests/run-browser.mjs esp-check.html          # potential: shader against CPU, colours, both scales, equipotentials
 node tests/run-browser.mjs md-check.html           # dynamics: start, pause, step, reset, speed, no orbital flicker, the wall
+node tests/run-browser.mjs agent-check.html        # the API for agents (window.chemsim): questions, actions journalled as ai, run until a bond forms, the clock, errors
 node tests/run-browser.mjs hands-check.html        # second molecule: moving, rotating, clock stops while held, BH3 + NH3 adduct
 node tests/run-browser.mjs editor-check.html       # editor by mouse: build, undo, relax, save, reload, delete, SMILES, PubChem
 node tests/run-browser.mjs large-check.html        # large molecules: build, draw, relax, run, cost per step

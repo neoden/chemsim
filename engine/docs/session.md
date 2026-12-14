@@ -1,6 +1,6 @@
 # The session protocol
 
-Status: proposed, not implemented. The page still talks to its worker in messages of its own (`md init/run/set/shift/turn/drop`, `md-frame`; see [`engine.md`](engine.md), "In the page").
+Status: proposed, partly implemented. The page still talks to its worker in messages of its own (`md init/run/set/shift/turn/drop`, `md-frame`; see [`engine.md`](engine.md), "In the page"). Its first client in these terms is an agent in the page itself: `window.chemsim` offers `observe`, `intervene`, `run` (with `for_fs` and an event to stop on, in place of `until`), `pause`, `step`, `status`, `events` (in place of `catch_up`), `journal` and `save_world`, as functions rather than messages (see `docs/features.md`, "Agents").
 
 A **session** is one world being simulated and the run around it, kept by a **host**, with any number of **clients** connected to it: the page a person watches, an AI, a video pipeline. The session protocol is the set of messages between a client and the host. It is the API of the engine ([`engine.md`](engine.md)) carried across a process boundary, plus what that API does not have: requests and their answers, who did what, the loop that sets the pace, and a stream of what happens.
 
@@ -34,7 +34,7 @@ The page and an AI are clients of the same protocol, with the same requests. Wha
 
 - **The host** owns the world and the run. It is the only place where the world changes. The world exists for as long as the session does: a molecule shown at rest is a run that is paused, not a calculation on the side.
 - **Clients** hold no world. A viewer holds its view (camera, the point it looks at, what it draws, the selected atom) and draws the frames it receives. Views are not part of the session; a change of view is not an action.
-- **Transports** carry the same JSON messages: `postMessage` between the page and its worker, WebSocket between a bridge in `tools/serve.mjs` and an AI's command line tool or MCP server. A transport adds nothing but the connection's identity.
+- **Transports** carry the same JSON messages: `postMessage` between the page and its worker; for an AI, the page's own JavaScript API (`window.chemsim`), reached by whatever browser the AI drives. There is no server of ours in between: the page is a static site (see `ideas/02-scenes.md`, 2g). A transport adds nothing but the connection's identity.
 
 ## Messages
 

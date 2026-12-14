@@ -19,7 +19,10 @@
 //   { type: 'md', cmd: 'init', session, numbers, positions, charge, unpaired, fragments, names, params, etemp, speed, wall, seed }
 //        fragments: for every atom the number of the molecule it came from, names: their names;
 //        params: { dt, thermostat, temperature, tau }; wall: { center, radius } (bohr) or null
-//   { type: 'md', cmd: 'run' | 'pause' | 'step', seq }       seq: the number of the command, echoed in the frames
+//   { type: 'md', cmd: 'run' | 'pause' | 'step', seq, stop?, n? }   seq: the number of the command, echoed in the frames;
+//        stop (run): { for_fs?, events? } stops the run after this much simulated time or on the first
+//        event that matches one of `events` ({ type, atoms? }); the frame that answers carries `stopped`;
+//        n (step): how many steps
 //   { type: 'md', cmd: 'stop' }
 //   { type: 'md', cmd: 'set', params?, etemp?, speed?, unpaired?, wall? }
 //   { type: 'md', cmd: 'shift', atoms, by }                     a molecule moved by hand: the atoms (indices), by a vector (bohr)
@@ -28,6 +31,9 @@
 //   { type: 'relax', cmd: 'start', session, numbers, positions, charge, etemp, unpaired }   geometry optimization
 //   { type: 'relax', cmd: 'stop' }
 //   { type: 'port', port }                one end of a channel to the picture's worker (view-worker.js)
+//   { type: 'api', id, session, do, ... }  a request of an agent through window.chemsim (main.js):
+//        observe { queries }, intervene { actions }, status, events { since }, journal, save_world;
+//        answered with { type: 'api', id, ... }. What an agent does is journalled as 'ai'.
 // Messages out: compute results (with the request's id) and { type: 'relax-frame', session,
 // done, converged, error?, positions, energy, gmax, steps, result }. The frames of the dynamics
 // go to the picture's worker, which adds the orbitals and hands them to the page as
@@ -37,6 +43,7 @@ import { minimize, modelGuess } from '../relax.js';
 import { createEngine } from '../../engine/src/engine.js';
 import { request } from '../../engine/src/integrate.js';
 import { SYMBOLS } from '../../engine/src/units.js';
+import { rotate } from '../../engine/src/geometry.js';
 
 // the module is compiled once; every calculator is an instance of it
 let module = null;
@@ -152,8 +159,18 @@ async function stepOnce() {
     const failed = b.events.find((e) => e.type === 'engine-failed');
     if (failed) { md.it = null; return { error: failed.error, converged: failed.converged }; }
     // the first boundary of an iterator is the one the run stands at: no step yet
-    if (b.at.step !== md.lastStep) { md.lastStep = b.at.step; return {}; }
+    if (b.at.step !== md.lastStep) { md.lastStep = b.at.step; return { at: b.at, events: b.events }; }
   }
+}
+
+// whether a run asked to stop (`stop` of 'run') has got there on this step: why, or null
+const matches = (e, want) => e.type === want.type && (!want.atoms || want.atoms.every((a) => e.atoms?.includes(a)));
+function reached(stop, r) {
+  if (!stop) return null;
+  const e = stop.events && r.events.find((x) => stop.events.some((want) => matches(x, want)));
+  if (e) return { why: 'event', event: e };
+  if (stop.time_fs !== undefined && r.at.time_fs >= stop.time_fs - 1e-9) return { why: 'for_fs' };
+  return null;
 }
 
 async function mdLoop() {
@@ -166,11 +183,12 @@ async function mdLoop() {
     carry = m.speed > 0 ? Math.min(carry + m.speed / m.w.model.dynamics.dt_fs * Math.min(0.1, (start - last) / 1000), 1e4) : Infinity;
     last = start;
     const want = Math.floor(carry);
-    let done = 0, failed = null;
+    let done = 0, failed = null, stopped = null;
     while (done < want) {
       const r = await stepOnce();
       if (r.error) { failed = r; break; }
       done++;
+      if ((stopped = reached(m.stop, r))) break;
       if (performance.now() - start > TICK - 4) break;
     }
     if (md !== m) break;
@@ -178,6 +196,7 @@ async function mdLoop() {
     count += done;
     if (start - since > 500) { m.rate = count / (performance.now() - since) * 1000; count = 0; since = performance.now(); }
     if (failed) { fail(failed.error, failed.converged); break; }
+    if (stopped) { m.running = false; m.stop = null; await frame({ stopped }); break; }
     if (done) await frame();
     await sleep(Math.max(0, TICK - (performance.now() - start)));
   }
@@ -235,17 +254,118 @@ async function drop(msg) {
   await frame({ kept: msg.keep, charge: msg.charge, unpaired: msg.unpaired });
 }
 
+// ---- requests of an agent (window.chemsim in main.js)
+const AI = 'ai';
+// actions that change which atoms there are: the page's picture of the scene cannot follow them yet
+const NOT_YET = ['add', 'remove'];
+// JSON for the answer: typed arrays as plain ones
+const plain = (v) => JSON.parse(JSON.stringify(v, (k, x) => (ArrayBuffer.isView(x) ? Array.from(x) : x)));
+const message = (err) => String(err?.message ?? err);
+// what the page must take over after an agent changed the model or the spin
+const worldOf = (w) => ({ model: w.model, charge: w.charge, unpaired: w.unpaired });
+
+async function status() {
+  const w = md.w, c = await core.observe(w, ['composition']);
+  return {
+    at: c.at, running: md.running, speed_fs_per_s: md.speed, composition: c.answer,
+    charge: w.charge, unpaired: w.unpaired,
+    atoms: w.atoms.map((a) => a.id), fragments: w.fragments.map((f) => ({ name: f.name, atoms: f.atoms })),
+    model: w.model, events: md.run.events.length,
+  };
+}
+
+async function observeAll(queries) {
+  const one = async (q) => { try { return await core.observe(md.w, q); } catch (err) { return { error: message(err) }; } };
+  const out = [];
+  for (const q of queries) out.push(await one(q));
+  return { answers: out };
+}
+
+// What an action did, shown as a movement: frames for the picture alone, from where the nuclei
+// were (x0) to where they are, one resolved operation after another, each over `ms`. The world
+// has changed already; these frames only let a person see how. Velocities do not move anything.
+async function glide(x0, ops, ms) {
+  const m = md, w = m.w, at = new Map(w.atoms.map((a, i) => [a.id, i]));
+  const moves = ops.filter((op) => op.op === 'translate' || op.op === 'rotate' || (op.op === 'set_state' && op.position_bohr));
+  if (!moves.length || !ms) return;
+  const e = (await core.observe(w, ['energy'])).answer, t = (await core.observe(w, ['temperature'])).answer;
+  const x = Float64Array.from(x0);
+  for (const op of moves) {
+    const base = x.slice(), idx = op.atoms.map((id) => at.get(id)), t0 = performance.now();
+    for (;;) {
+      const f = Math.min(1, (performance.now() - t0) / ms), k = 0.5 - 0.5 * Math.cos(Math.PI * f); // eased
+      x.set(base);
+      idx.forEach((i, n) => {
+        const p = [x[3 * i], x[3 * i + 1], x[3 * i + 2]];
+        const q = op.op === 'translate' ? p.map((v, c) => v + k * op.by_bohr[c])
+          : op.op === 'rotate' ? rotate(p.map((v, c) => v - op.center_bohr[c]), op.axis, k * op.angle_rad).map((v, c) => v + op.center_bohr[c])
+          : p.map((v, c) => v + k * (op.position_bohr[n][c] - v));
+        for (let c = 0; c < 3; c++) x[3 * i + c] = q[c];
+      });
+      if (md !== m) return;
+      toView({
+        type: 'md-frame', session: m.session, seq: m.seq, running: false, time: w.time_fs, steps: w.step ?? 0,
+        epot: e.potential_Eh, ekin: e.kinetic_Eh, etot: e.total_Eh, temperature: t, positions: x.slice(), rate: m.rate, glide: true,
+      }, { ...request(w, { x: x.slice(), orbitals: true }), forces: false });
+      if (f >= 1) break;
+      await sleep(TICK);
+    }
+  }
+}
+
+// the actions one after another, each at the current boundary; the first that fails stops the
+// rest. glide_ms: show each one as a movement first (only while the run stands)
+async function interveneAll(actions, glide_ms = 0) {
+  const results = [];
+  let failed = false;
+  for (const a of actions) {
+    if (NOT_YET.includes(a?.op)) { results.push({ error: `"${a.op}" changes which atoms there are; the page cannot follow that yet` }); failed = true; break; }
+    try {
+      const x0 = md.w.x.slice();
+      const r = await core.intervene(md.w, a, AI, { run: md.run, report: true });
+      results.push({ at: r.at, resolved: r.resolved, report: r.report });
+      if (glide_ms && !md.running) await glide(x0, r.resolved, glide_ms);
+    } catch (err) {
+      results.push({ error: message(err), ...(err.candidates ? { candidates: err.candidates } : {}) });
+      failed = true;
+      break;
+    }
+  }
+  const applied = results.filter((r) => !r.error).length;
+  if (applied && !md.running) await frame();
+  return { results, ...(failed ? { error: results[results.length - 1].error } : {}), applied, world: worldOf(md.w) };
+}
+
+async function onApi(msg) {
+  await initializing;
+  if (!md || msg.session !== md.session) return { error: 'no run: the scene was changed or reset meanwhile' };
+  switch (msg.do) {
+    case 'status': return status();
+    case 'observe': return observeAll(msg.queries);
+    case 'intervene': return interveneAll(msg.actions, msg.glide_ms);
+    case 'events': return { events: md.run.events.slice(msg.since ?? 0), next: md.run.events.length };
+    case 'journal': return core.journal(md.run, md.w);
+    case 'save_world': return core.save_world(md.w);
+    default: return { error: `unknown request "${msg.do}"` };
+  }
+}
+
 let initializing = Promise.resolve();
 async function onMd(msg) {
   if (msg.cmd === 'init') { md = null; initializing = mdInit(msg); return initializing; }
   await initializing; // commands sent right after 'init' wait for it
   if (!md || msg.session !== md.session) return;
   if (msg.seq !== undefined) md.seq = msg.seq; // the run, pause or step the next frames answer
-  if (msg.cmd === 'run') { md.running = true; mdLoop(); }
-  else if (msg.cmd === 'pause') { md.running = false; await frame(); }
+  if (msg.cmd === 'run') {
+    const s = msg.stop;
+    md.stop = s ? { time_fs: s.for_fs !== undefined ? md.w.time_fs + s.for_fs : undefined, events: s.events } : null;
+    md.running = true;
+    mdLoop();
+  } else if (msg.cmd === 'pause') { md.running = false; md.stop = null; await frame(); }
   else if (msg.cmd === 'step') {
-    md.running = false;
-    const r = await stepOnce();
+    md.running = false; md.stop = null;
+    let r = {};
+    for (let k = 0; k < (msg.n ?? 1) && !r.error; k++) r = await stepOnce();
     if (r.error) fail(r.error, r.converged); else await frame();
   } else if (msg.cmd === 'stop') { md.running = false; md = null; }
   else if (msg.cmd === 'set') await set(msg);
@@ -287,5 +407,9 @@ onmessage = (e) => {
   if (e.data.type === 'relax') onRelax(e.data).catch((err) => postMessage({ type: 'relax-frame', session: e.data.session, done: true, converged: false, error: String(err?.message ?? err) }));
   else if (e.data.type === 'md') onMd(e.data).catch((err) => toView({ type: 'md-frame', session: e.data.session, running: false, error: String(err?.message ?? err), converged: true }));
   else if (e.data.type === 'port') view = e.data.port;
+  else if (e.data.type === 'api') {
+    const { id } = e.data;
+    onApi(e.data).then((r) => postMessage({ type: 'api', id, ...plain(r) }), (err) => postMessage({ type: 'api', id, error: message(err) }));
+  }
   else { pending = e.data; drain(); }
 };
