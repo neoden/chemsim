@@ -1,16 +1,20 @@
 import { createEngineClient } from './workers/client.js';
 import { FogRenderer, project, cameraBasis, turnCamera } from './render/fog.js';
 import * as P from './plane.js';
-import { drawEnergy } from './chart.js';
 import { buildScene, translated, rotated, pieces, composition } from './scene.js';
 import { createEditMode, savedMolecules } from './editmode.js';
-import { createView, viewFromUrl } from './view.js';
+import { createView, viewFromUrl, espFull } from './view.js';
 import { EXPERIMENTS } from './experiments.js';
 import { fixSigns, frontier, firstShown, overlapMatrix, followOrbitals } from './orbitals.js';
-import { chargeSites, potentialScale, ESP_FIXED_SCALE } from './esp.js';
+import { chargeSites, potentialScale } from './esp.js';
 import { BOHR_ANGSTROM, HARTREE_EV, NUMBERS, VALENCE } from '../engine/src/units.js';
 import { createAgent } from './agent.js';
 import { createCanvasInput, local, unproject, atomAt } from './canvas-input.js';
+import { createLevels } from './ui/levels.js';
+import { createInfo } from './ui/info.js';
+import { createDisplay } from './ui/display.js';
+import { createCutPanel } from './ui/cut.js';
+import { createDynamicsPanel } from './ui/dynamics.js';
 
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
@@ -168,13 +172,12 @@ async function recompute() {
   if (scene.key !== lastMolKey) { lastMolKey = scene.key; state.settings.wallRadius = null; } // a wall set by hand was for the other scene
   for (const el of document.querySelectorAll('.two-only')) el.hidden = scene.nFragments < 2;
   buildLabels();
-  buildLevels();
+  levels.build(state.result);
   buildInfo();
-  refreshView();
   setStatus(sceneNote());
   dirty = true;
   setCut({}); // the cut stays inside the disc of the new scene
-  refreshCut();
+  cutPanel.refresh();
   refreshMd();
   resolveReady();
 }
@@ -192,7 +195,7 @@ function showMoved(positions, res) {
   renderer.select(orbital);
   setView({ orbital });
   refreshPotential();
-  updateLevels();
+  levels.update(state.result);
   buildInfo();
   dirty = true;
   window.chemsim?.onShown?.(); // lets the checks look at every frame
@@ -210,86 +213,10 @@ async function recomputeMoved(positions) {
   showMoved(positions, res);
 }
 
-const fmt = (v, d) => v.toFixed(d).replace('-', '−');
-
-function buildInfo() {
-  const r = state.result, md = state.md;
-  const { homo, lumo } = r ? frontier(r) : { homo: -1, lumo: -1 };
-  const rows = !r ? [['Method', 'GFN2-xTB'], ['Total energy', '—']] : md ? [
-    ['Time', `${md.time.toFixed(md.time < 100 ? 1 : 0)} fs`],
-    ['Temperature', `${md.temperature.toFixed(0)} K`],
-    ['E potential', `${fmt(md.epot, 5)} Eh`],
-    ['E kinetic', `${fmt(md.ekin, 5)} Eh`],
-    ['E total', `${fmt(md.etot, 5)} Eh`],
-    ['Steps per second', md.running && md.rate ? md.rate.toFixed(0) : '—'],
-  ] : [
-    ['Method', 'GFN2-xTB'],
-    ['Total energy', `${fmt(r.energy, 5)} Eh`],
-  ];
-  if (homo >= 0 && lumo >= 0) rows.push(['HOMO–LUMO gap', `${fmt((r.eps[lumo] - r.eps[homo]) * HARTREE_EV, 2)} eV`]);
-  if (!md && r) {
-    rows.push(['Basis functions', String(r.nao)]);
-    rows.push(['Calculation time', `${r.ms < 10 ? r.ms.toFixed(1) : r.ms.toFixed(0)} ms`]);
-  }
-  rows.push(['Now in the scene', pretty(composition(state.molecule))]);
-  if (state.unpaired) rows.push(['Unpaired e⁻', String(state.unpaired)]);
-  const info = $('info');
-  info.textContent = '';
-  for (const [k, v] of rows) {
-    const dt = document.createElement('dt'), dd = document.createElement('dd');
-    dt.textContent = k; dd.textContent = v;
-    info.append(dt, dd);
-  }
-}
-
-// alpha: occupation by spin-up electrons alone, when the engine reports it
-function occupationMark(occ, alpha) {
-  if (occ > 1.999) return '●●';
-  if (occ < 0.001) return '○○';
-  if (Math.abs(occ - 1) < 0.005 && alpha > 0.995) return '↑○'; // one electron, unpaired
-  return occ.toFixed(2); // fractional occupations are shown as they are
-}
-
-function buildLevels() {
-  const r = state.result, { homo, lumo } = frontier(r), box = $('levels');
-  box.textContent = '';
-  for (let m = r.nmo - 1; m >= 0; m--) {
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.dataset.orbital = m;
-    const e = document.createElement('span'), t = document.createElement('span');
-    e.textContent = `${fmt(r.eps[m] * HARTREE_EV, 2)} eV`;
-    t.className = 'tag';
-    t.textContent = (m === homo ? 'HOMO ' : m === lumo ? 'LUMO ' : '') + occupationMark(r.occ[m], r.occAlpha?.[m]);
-    b.append(e, t);
-    b.addEventListener('click', () => selectOrbital(m));
-    box.appendChild(b);
-  }
-  markLevels();
-  box.querySelector('[aria-pressed="true"]')?.scrollIntoView({ block: 'center' });
-}
-
-// the same list with new numbers, without rebuilding it (every frame of the dynamics)
-function updateLevels() {
-  const r = state.result, box = $('levels');
-  if (box.children.length !== r.nmo) return buildLevels();
-  const { homo, lumo } = frontier(r);
-  for (const b of box.children) {
-    const m = +b.dataset.orbital;
-    b.firstChild.textContent = `${fmt(r.eps[m] * HARTREE_EV, 2)} eV`;
-    b.lastChild.textContent = (m === homo ? 'HOMO ' : m === lumo ? 'LUMO ' : '') + occupationMark(r.occ[m], r.occAlpha?.[m]);
-  }
-  markLevels();
-}
-
-function markLevels() {
-  for (const b of $('levels').children) b.setAttribute('aria-pressed', String(+b.dataset.orbital === view.orbital));
-}
-
+// the summary over the panels (ui/info.js), for the world as it is now
+const buildInfo = () => info.show({ result: state.result, md: state.md, formula: pretty(composition(state.molecule)), unpaired: state.unpaired });
 const selectOrbital = (m) => setView({ orbital: m });
 
-// the potential at which the colours are full now
-const espFull = () => (view.espRange === 'own' ? view.espScale : ESP_FIXED_SCALE);
 // the camera distance that frames what is drawn
 const framing = () => renderer.scene[{ esp: 'espDistance', equi: 'equiDistance' }[view.mode] ?? 'distance'];
 
@@ -304,29 +231,6 @@ function refreshPotential(rescale = false) {
   dirty = true;
 }
 
-// pushes what is drawn (orbital or potential) to its switch and to the legend
-function refreshView() {
-  const esp = view.mode === 'esp', equi = view.mode === 'equi';
-  for (const b of $('view-mode').children) b.setAttribute('aria-pressed', String(b.dataset.v === view.mode));
-  $('body').disabled = esp || equi; // the surface of the cloud is drawn in place of the body
-  $('legend-orbital').hidden = esp || equi;
-  $('legend-esp').hidden = !esp;
-  $('legend-equi').hidden = !equi;
-  $('equi-field').hidden = !equi;
-  // the slider runs from 0.1 to 10 V, evenly in the logarithm
-  const ev = view.equiVolts, shown = ev.toFixed(ev < 1 ? 2 : 1);
-  $('equi-value').value = Math.round(50 * Math.log10(ev / 0.1));
-  $('equi-out').textContent = `±${shown} V`;
-  $('equi-neg').textContent = `−${shown} V`;
-  $('equi-pos').textContent = `+${shown} V`;
-  $('esp-range-field').hidden = !esp;
-  for (const b of $('esp-range').children) b.setAttribute('aria-pressed', String(b.dataset.v === view.espRange));
-  const volts = espFull() * HARTREE_EV;
-  $('esp-min').textContent = `−${volts.toFixed(volts < 1 ? 2 : 1)} V`;
-  $('esp-max').textContent = `+${volts.toFixed(volts < 1 ? 2 : 1)} V`;
-  dirty = true;
-}
-
 // ---- the cut
 const atomPosition = (k) => Array.from(state.molecule.positions.subarray(3 * k, 3 * k + 3));
 const cutLimit = () => (renderer.scene ? renderer.scene.planeRadius - 0.5 : 5);
@@ -336,19 +240,6 @@ const cutLimit = () => (renderer.scene ? renderer.scene.planeRadius - 0.5 : 5);
 function cutPlane(camera) {
   const normal = cameraBasis(camera).fw.map((v) => -v), t = camera.target ?? [0, 0, 0];
   return { normal, d: P.dot(normal, t) + view.cut.depth, field: view.cut.field };
-}
-
-// pushes the cut to its controls (its depth is shown against the disc of the scene); the
-// renderer gets it with every frame (see render)
-function refreshCut() {
-  const c = view.cut, limit = cutLimit();
-  $('cut-on').checked = c.on;
-  $('cut-controls').hidden = !c.on;
-  $('cut-depth').value = String(Math.round(c.depth / limit * 80));
-  const a = c.depth * BOHR_ANGSTROM;
-  $('cut-depth-out').textContent = `${Math.abs(a) < 0.05 ? '0.0' : (a > 0 ? '+' : '−') + Math.abs(a).toFixed(1)} Å`;
-  for (const b of $('cut-field').children) b.setAttribute('aria-pressed', String(b.dataset.v === c.field));
-  dirty = true;
 }
 
 // the cut stays inside the disc it is drawn on
@@ -386,7 +277,7 @@ function render(ts, exact = false) {
   const wob = view.wobble && !hands.drag && !edit.active;
   const camera = wob ? turnCamera(view.camera, 0.22 * Math.sin(ts * 0.0008), 0) : { ...view.camera };
   renderer.setPlane(view.cut.on && !edit.active ? cutPlane(camera) : null);
-  if (state.result && !(edit.active && !edit.cloud)) renderer.draw(camera, { body: view.body, exact, view: view.mode, espScale: view.mode === 'equi' ? view.equiVolts / HARTREE_EV : espFull() }); else renderer.clear();
+  if (state.result && !(edit.active && !edit.cloud)) renderer.draw(camera, { body: view.body, exact, view: view.mode, espScale: view.mode === 'equi' ? view.equiVolts / HARTREE_EV : espFull(view) }); else renderer.clear();
   placeLabels(camera);
   shownCamera = camera;
   if (edit.active) edit.draw(camera);
@@ -394,7 +285,7 @@ function render(ts, exact = false) {
   // for it to act in, or while its setting is in sight. Before a run it stands about the
   // centre of the scene; in a run, where it is in the world.
   {
-    const md = state.md, R = state.settings.wall && state.result && !edit.active && (md || $('md-settings').open) ? (md ? md.wallRadius : wallFor(state.molecule.positions)) : 0;
+    const md = state.md, R = state.settings.wall && state.result && !edit.active && (md || dynamics.settingsOpen()) ? (md ? md.wallRadius : wallFor(state.molecule.positions)) : 0;
     const at = wallInView(), ro = cameraBasis(camera).ro;
     const D = Math.hypot(at[0] - ro[0], at[1] - ro[1], at[2] - ro[2]), w = canvas.clientWidth, h = canvas.clientHeight, c = $('wall-ring').firstElementChild;
     const [x, y] = project(at, camera, w, h);
@@ -435,33 +326,11 @@ function frame(ts) {
 }
 
 // ---- dynamics
-const speedFromSlider = (v) => (v >= 100 ? 0 : Math.round(2 * 10 ** (3 * v / 100))); // 2 … 2000 fs/s, then "max"
-const sliderFromSpeed = (fs) => (fs <= 0 ? 100 : Math.round(100 * Math.log10(fs / 2) / 3));
 const mdParams = () => ({ dt: state.settings.dt, thermostat: state.settings.thermostat, temperature: state.settings.temperature, tau: state.settings.tau });
 let sessions = 0;
 
-// pushes the dynamics state to its controls
-function refreshMd() {
-  const st = state.settings, md = state.md;
-  $('md-run').textContent = md?.running ? '⏸ Pause' : '▶ Start';
-  $('md-run').setAttribute('aria-pressed', String(!!md?.running));
-  $('md-reset').disabled = !md;
-  $('md-chart').hidden = !md;
-  $('md-temp').value = st.temperature;
-  $('md-temp-out').textContent = `${st.temperature} K`;
-  $('md-speed').value = sliderFromSpeed(st.speed);
-  $('md-speed-out').textContent = st.speed > 0 ? `${st.speed} fs/s` : 'max';
-  $('md-thermo').checked = st.thermostat;
-  $('md-dt').value = st.dt; $('md-tau').value = st.tau; $('md-etemp').value = st.etemp;
-  $('md-wall').checked = st.wall;
-  $('md-wall-r').disabled = !st.wall;
-  if (state.molecule) $('md-wall-r').value = ((md ? md.wallRadius : wallFor(state.molecule.positions)) * BOHR_ANGSTROM).toFixed(1);
-  // unpaired electrons: only the values of the right parity make sense
-  const pick = $('unpaired'), n = state.molecule?.electrons ?? 0;
-  pick.textContent = '';
-  for (let u = n % 2; u <= Math.min(n, 6); u += 2) pick.add(new Option(u === 0 ? '0 — all paired' : String(u), u));
-  pick.value = state.unpaired;
-}
+// the panel of the dynamics (ui/dynamics.js) shows the run and its settings as they are now
+const refreshMd = () => dynamics.refresh();
 
 // how far from a point the farthest nucleus is, bohr (positions and point as the view has them)
 function farthest(p, c = [0, 0, 0]) {
@@ -656,7 +525,7 @@ engine.onFrame = (f) => {
     hist.t.push(f.time); hist.etot.push(f.etot); hist.epot.push(f.epot);
     if (hist.t.length > 1500) for (const k of ['t', 'etot', 'epot']) hist[k] = hist[k].filter((_, i) => i % 2 === 0); // keep it light
   }
-  drawEnergy($('md-chart'), hist);
+  dynamics.chart(hist);
   if (!state.settings.wall) followPieces(f);
   if (f.result?.coeff) { f.result.ms = 0; showMoved(f.positions, f.result); }
   if (f.kept || f.scene) { selectOrbital(firstShown(state.result)); refreshMd(); }
@@ -667,11 +536,8 @@ engine.onFrame = (f) => {
 };
 
 // ---- what follows a change of the view
-onView(['orbital'], () => { renderer.select(view.orbital); markLevels(); });
+onView(['orbital'], () => renderer.select(view.orbital));
 onView(['mode'], () => refreshPotential());
-onView(['mode', 'equiVolts', 'espRange', 'espScale'], refreshView);
-onView(['cut'], refreshCut);
-onView(['body', 'wobble'], () => { $('body').checked = view.body; $('wobble').checked = view.wobble; });
 onView(null, () => { dirty = true; });
 
 // ---- controls
@@ -698,75 +564,60 @@ function startExperiment(key) {
   return recompute();
 }
 $('experiment').addEventListener('change', (e) => startExperiment(e.target.value));
-$('body').checked = view.body;
-$('wobble').checked = view.wobble;
-$('body').addEventListener('change', (e) => setView({ body: e.target.checked }));
-$('wobble').addEventListener('change', (e) => setView({ wobble: e.target.checked }));
-// the camera stays where it is when the mode changes: the modes are compared at one zoom
-for (const b of $('view-mode').children) b.addEventListener('click', () => setView({ mode: b.dataset.v }));
-$('equi-value').addEventListener('input', (e) => setView({ equiVolts: 0.1 * 10 ** (+e.target.value / 50) }));
-for (const b of $('esp-range').children) b.addEventListener('click', () => setView({ espRange: b.dataset.v }));
 $('about-open').addEventListener('click', () => $('about').showModal());
 
-$('md-run').addEventListener('click', () => mdCommand(state.md?.running ? 'pause' : 'run'));
-$('md-step').addEventListener('click', () => mdCommand('step'));
-$('md-reset').addEventListener('click', () => { mdStop(); recompute(); });
-const setting = (id, key, read, apply) => $(id).addEventListener('input', (e) => {
-  const v = read(e.target);
-  if (typeof v === 'number' && !Number.isFinite(v)) return;
-  state.settings[key] = v;
-  refreshMd();
-  apply?.();
-});
+// What the controls of the dynamics do to the run (the panel is ui/dynamics.js)
 const sendParams = () => { if (state.md) engine.md('set', { session: state.md.session, params: mdParams() }); };
-setting('md-temp', 'temperature', (t) => +t.value, sendParams);
-setting('md-thermo', 'thermostat', (t) => t.checked, sendParams);
-setting('md-speed', 'speed', (t) => speedFromSlider(+t.value), () => { if (state.md) engine.md('set', { session: state.md.session, speed: state.settings.speed }); });
-for (const [id, key, lo, hi] of [['md-dt', 'dt', 0.05, 2], ['md-tau', 'tau', 5, 5000], ['md-etemp', 'etemp', 0, 30000]]) {
-  $(id).addEventListener('change', (e) => {
-    const v = Math.max(lo, Math.min(hi, +e.target.value || state.settings[key]));
+const runControls = {
+  toggle: () => mdCommand(state.md?.running ? 'pause' : 'run'),
+  step: () => mdCommand('step'),
+  reset: () => { mdStop(); recompute(); },
+  set(key, v) {
     state.settings[key] = v;
     refreshMd();
+    if (key === 'speed') { if (state.md) engine.md('set', { session: state.md.session, speed: v }); return; }
     if (key !== 'etemp') return sendParams();
     // the electronic temperature also changes the static picture
     if (state.md) engine.md('set', { session: state.md.session, etemp: v }); else recompute();
-  });
-}
+  },
+  wall(on) {
+    state.settings.wall = on;
+    // put back about where the view looks, around pieces that have gone far: the wall must not
+    // slam them inwards
+    if (state.md && on) {
+      state.md.wallCenter = [...state.md.origin];
+      state.md.wallRadius = Math.max(state.md.wallRadius, farthest(state.molecule.positions) + 2.5);
+    }
+    wallChanged();
+  },
+  // angstrom, or null when what was typed is not a radius
+  wallRadius(r) {
+    if (r !== null) {
+      state.settings.wallRadius = r;
+      if (state.md) state.md.wallRadius = wallFor(state.molecule.positions);
+      // a wall asked for is a wall to be seen: the camera backs away until its circle is in the picture
+      const R = state.md ? state.md.wallRadius : wallFor(state.molecule.positions);
+      view.camera.distance = Math.max(view.camera.distance, 2.6 * R);
+    }
+    wallChanged();
+  },
+  wallRadiusNow: () => (state.md ? state.md.wallRadius : wallFor(state.molecule.positions)),
+  wallShown: () => { dirty = true; }, // the wall is shown while the settings are open
+  unpaired(n) {
+    state.unpaired = n;
+    // the running session goes on with the new spin state, from the same nuclei
+    if (state.md) engine.md('set', { session: state.md.session, unpaired: n });
+    else recomputeMoved(state.molecule.positions);
+    buildInfo();
+  },
+};
 
-$('md-wall').addEventListener('change', (e) => {
-  state.settings.wall = e.target.checked;
-  // put back about where the view looks, around pieces that have gone far: the wall must not
-  // slam them inwards
-  if (state.md && state.settings.wall) {
-    state.md.wallCenter = [...state.md.origin];
-    state.md.wallRadius = Math.max(state.md.wallRadius, farthest(state.molecule.positions) + 2.5);
-  }
-  wallChanged();
-});
-$('md-wall-r').addEventListener('change', (e) => {
-  const v = +e.target.value;
-  if (Number.isFinite(v) && v > 0) {
-    state.settings.wallRadius = Math.min(30, v);
-    if (state.md) state.md.wallRadius = wallFor(state.molecule.positions);
-    // a wall asked for is a wall to be seen: the camera backs away until its circle is in the picture
-    const R = state.md ? state.md.wallRadius : wallFor(state.molecule.positions);
-    view.camera.distance = Math.max(view.camera.distance, 2.6 * R);
-  }
-  wallChanged();
-});
-$('md-settings').addEventListener('toggle', () => { dirty = true; }); // the wall is shown while the settings are open
-
-$('unpaired').addEventListener('change', (e) => {
-  state.unpaired = +e.target.value;
-  // the running session goes on with the new spin state, from the same nuclei
-  if (state.md) engine.md('set', { session: state.md.session, unpaired: state.unpaired });
-  else recomputeMoved(state.molecule.positions);
-  buildInfo();
-});
-
-$('cut-on').addEventListener('change', (e) => setCut({ on: e.target.checked }));
-$('cut-depth').addEventListener('input', (e) => setCut({ depth: +e.target.value / 80 * cutLimit() }));
-for (const b of $('cut-field').children) b.addEventListener('click', () => setCut({ field: b.dataset.v }));
+// ---- the panels (ui/)
+const info = createInfo($('info'));
+const levels = createLevels($('levels'), { view, onView, select: selectOrbital });
+createDisplay({ view, set: setView, onView });
+const cutPanel = createCutPanel({ view, onView, setCut, limit: cutLimit });
+const dynamics = createDynamicsPanel({ state, run: runControls });
 
 // ---- the molecule editor (editmode.js): what it needs from the page
 let shows = 0;
@@ -786,7 +637,7 @@ async function showEdited(scene, { result, follow } = {}) {
     if (!res || seq !== shows) return false; // a newer state is on its way
     if (!res.ok) {
       state.result = null;
-      $('levels').textContent = '';
+      levels.clear();
       buildInfo();
       refreshMd();
       setStatus(`${failure(res)}. The cloud is hidden until the structure can be calculated; the structure itself can still be edited.`, true);
@@ -803,7 +654,6 @@ async function showEdited(scene, { result, follow } = {}) {
     renderer.setScene(Float32Array.from(scene.positions), res);
     // a molecule being built gets its scale anew whenever its atoms change, not while they only move
     refreshPotential(!same);
-    if (!same) refreshView();
     if (framing() > view.camera.distance) view.camera.distance = framing();
   } catch (e) {
     setStatus(e.message, true);
@@ -811,7 +661,7 @@ async function showEdited(scene, { result, follow } = {}) {
   }
   renderer.select(orbital);
   setView({ orbital });
-  if (same) updateLevels(); else buildLevels();
+  if (same) levels.update(state.result); else levels.build(state.result);
   buildInfo();
   refreshMd();
   dirty = true;
@@ -968,14 +818,6 @@ function wheel(e) {
 
 const input = createCanvasInput(canvas, { wheel });
 input.use(hands);
-
-window.addEventListener('keydown', (e) => {
-  if (!state.result || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') || !$('levels').contains(document.activeElement)) return;
-  e.preventDefault();
-  const m = Math.max(0, Math.min(state.result.nmo - 1, view.orbital + (e.key === 'ArrowUp' ? 1 : -1)));
-  selectOrbital(m);
-  $('levels').querySelector(`[data-orbital="${m}"]`)?.focus();
-});
 
 // ---- agents (agent.js)
 const agent = createAgent({

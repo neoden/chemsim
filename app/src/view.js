@@ -9,6 +9,7 @@
 // shots) and is drawn every frame anyway, so it is changed in place and nobody is told.
 
 import { BOHR_ANGSTROM } from '../engine/src/units.js';
+import { ESP_FIXED_SCALE } from './esp.js';
 
 // The view an address asks for (see tests/README.md, "URL parameters").
 export function viewFromUrl(params, { reduceMotion = false } = {}) {
@@ -47,3 +48,6 @@ export function createView(initial) {
   const on = (fields, fn) => listeners.push({ fields, fn });
   return { view, set, on };
 }
+
+// the potential, Eh per unit charge, at which the colours of the potential are full now
+export const espFull = (view) => (view.espRange === 'own' ? view.espScale : ESP_FIXED_SCALE);

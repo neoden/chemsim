@@ -1,0 +1,68 @@
+// The panel of the dynamics: start, pause, a step, reset; the thermostat's temperature and the
+// speed; the settings (time step, coupling, electronic temperature, the wall, the unpaired
+// electrons); the plot of the energies. It shows the run and its settings and hands what the
+// person changes to the page, which knows what that means for the run.
+import { drawEnergy } from '../chart.js';
+import { BOHR_ANGSTROM } from '../../engine/src/units.js';
+
+const speedFromSlider = (v) => (v >= 100 ? 0 : Math.round(2 * 10 ** (3 * v / 100))); // 2 … 2000 fs/s, then "max"
+const sliderFromSpeed = (fs) => (fs <= 0 ? 100 : Math.round(100 * Math.log10(fs / 2) / 3));
+
+// state: the world as the page has it (settings, md, molecule, unpaired). run: what the
+// controls do: toggle() (start or pause), step(), reset(), set(key, value) for a setting of
+// state.settings, wall(on), wallRadius(angstrom), unpaired(n), wallShown() (the settings were
+// opened or closed, and with them the circle of the wall), wallRadiusNow() (bohr, for the field).
+// refresh() after the run or its settings change; chart(history) with every frame.
+export function createDynamicsPanel({ state, run }) {
+  const $ = (id) => document.getElementById(id);
+  function refresh() {
+    const st = state.settings, md = state.md;
+    $('md-run').textContent = md?.running ? '⏸ Pause' : '▶ Start';
+    $('md-run').setAttribute('aria-pressed', String(!!md?.running));
+    $('md-reset').disabled = !md;
+    $('md-chart').hidden = !md;
+    $('md-temp').value = st.temperature;
+    $('md-temp-out').textContent = `${st.temperature} K`;
+    $('md-speed').value = sliderFromSpeed(st.speed);
+    $('md-speed-out').textContent = st.speed > 0 ? `${st.speed} fs/s` : 'max';
+    $('md-thermo').checked = st.thermostat;
+    $('md-dt').value = st.dt; $('md-tau').value = st.tau; $('md-etemp').value = st.etemp;
+    $('md-wall').checked = st.wall;
+    $('md-wall-r').disabled = !st.wall;
+    if (state.molecule) $('md-wall-r').value = (run.wallRadiusNow() * BOHR_ANGSTROM).toFixed(1);
+    // unpaired electrons: only the values of the right parity make sense
+    const pick = $('unpaired'), n = state.molecule?.electrons ?? 0;
+    pick.textContent = '';
+    for (let u = n % 2; u <= Math.min(n, 6); u += 2) pick.add(new Option(u === 0 ? '0 — all paired' : String(u), u));
+    pick.value = state.unpaired;
+  }
+
+  $('md-run').addEventListener('click', () => run.toggle());
+  $('md-step').addEventListener('click', () => run.step());
+  $('md-reset').addEventListener('click', () => run.reset());
+  // while a slider moves
+  for (const [id, key, read] of [['md-temp', 'temperature', (t) => +t.value], ['md-thermo', 'thermostat', (t) => t.checked], ['md-speed', 'speed', (t) => speedFromSlider(+t.value)]]) {
+    $(id).addEventListener('input', (e) => {
+      const v = read(e.target);
+      if (typeof v === 'number' && !Number.isFinite(v)) return;
+      run.set(key, v);
+    });
+  }
+  // once a number is typed in, kept within its limits
+  for (const [id, key, lo, hi] of [['md-dt', 'dt', 0.05, 2], ['md-tau', 'tau', 5, 5000], ['md-etemp', 'etemp', 0, 30000]]) {
+    $(id).addEventListener('change', (e) => run.set(key, Math.max(lo, Math.min(hi, +e.target.value || state.settings[key]))));
+  }
+  $('md-wall').addEventListener('change', (e) => run.wall(e.target.checked));
+  $('md-wall-r').addEventListener('change', (e) => {
+    const v = +e.target.value;
+    run.wallRadius(Number.isFinite(v) && v > 0 ? Math.min(30, v) : null);
+  });
+  $('md-settings').addEventListener('toggle', () => run.wallShown());
+  $('unpaired').addEventListener('change', (e) => run.unpaired(+e.target.value));
+
+  return {
+    refresh,
+    chart: (history) => drawEnergy($('md-chart'), history),
+    settingsOpen: () => $('md-settings').open,
+  };
+}
