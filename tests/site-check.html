@@ -30,7 +30,7 @@ try {
   const links = [...w.document.querySelectorAll('#about a')].map((a) => a.getAttribute('href')).filter((h) => !h.startsWith('http'));
   const pages = {};
   for (const h of links) { const r = await fetch('/dist/' + h); pages[h] = r.ok ? await r.text() : null; }
-  note(`the "about" dialog links to ${links.join(' and ')}, both present`, links.length === 2 && Object.values(pages).every(Boolean));
+  note(`the "about" dialog links to ${links.join(', ')}, all present`, ['licenses/index.html', 'source/index.html'].every((h) => links.includes(h)) && Object.values(pages).every(Boolean));
   const inner = (html, base) => [...html.matchAll(/href="([^"#]+)"/g)].map((m) => m[1]).filter((h) => !h.startsWith('http')).map((h) => new URL(h, location.origin + '/dist/' + base).pathname);
   const targets = [...new Set([...inner(pages['licenses/index.html'], 'licenses/index.html'), ...inner(pages['source/index.html'], 'source/index.html')])];
   let broken = [];
