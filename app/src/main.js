@@ -10,6 +10,7 @@ import { fixSigns, frontier, firstShown, overlapMatrix, followOrbitals } from '.
 import { chargeSites, potentialScale, ESP_FIXED_SCALE } from './esp.js';
 import { BOHR_ANGSTROM, HARTREE_EV, NUMBERS, VALENCE } from '../engine/src/units.js';
 import { createAgent } from './agent.js';
+import { createCanvasInput, local, unproject, atomAt } from './canvas-input.js';
 
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
@@ -47,7 +48,7 @@ const { view, set: setView, on: onView } = createView(viewFromUrl(params, { redu
 let shownCamera = view.camera; // the camera of the last drawn frame, wobble included
 
 let freshScene = false; // set when an experiment is chosen: its spin setting applies even if the molecules stay the same
-let renderer, library, dirty = true, overlay = false, drag = null, last = 0, slow = 0, lastMolKey = null;
+let renderer, library, dirty = true, overlay = false, last = 0, slow = 0, lastMolKey = null;
 // The cloud is drawn from the orbital grid while the picture changes. Once it has stood still
 // for STILL_MS it is drawn once more, exactly: `refined` says that this has been done.
 const STILL_MS = 200;
@@ -357,17 +358,6 @@ function setCut(patch) {
   if (c.on !== was.on || c.depth !== was.depth || c.field !== was.field) setView({ cut: c });
 }
 
-// nearest nucleus to a point of the canvas (CSS pixels), within `radius` px
-function atomAt(x, y, radius = 28) {
-  const w = canvas.clientWidth, h = canvas.clientHeight;
-  let best = -1, bestD = radius;
-  for (let k = 0; k < state.molecule.elements.length; k++) {
-    const [px, py] = project(atomPosition(k), shownCamera, w, h), d = Math.hypot(px - x, py - y);
-    if (d < bestD) { bestD = d; best = k; }
-  }
-  return best;
-}
-
 function buildLabels() {
   labels.textContent = '';
   for (const el of state.molecule.elements) {
@@ -393,7 +383,7 @@ function resize() {
 
 // exact: the orbital evaluated at every ray step rather than read from its grid (see fog.js)
 function render(ts, exact = false) {
-  const wob = view.wobble && !drag && !edit.active;
+  const wob = view.wobble && !hands.drag && !edit.active;
   const camera = wob ? turnCamera(view.camera, 0.22 * Math.sin(ts * 0.0008), 0) : { ...view.camera };
   renderer.setPlane(view.cut.on && !edit.active ? cutPlane(camera) : null);
   if (state.result && !(edit.active && !edit.cloud)) renderer.draw(camera, { body: view.body, exact, view: view.mode, espScale: view.mode === 'equi' ? view.equiVolts / HARTREE_EV : espFull() }); else renderer.clear();
@@ -417,9 +407,9 @@ function render(ts, exact = false) {
 function frame(ts) {
   resize();
   if (agent.cameraTick(ts)) dirty = true;
-  const wob = view.wobble && !drag && !edit.active;
+  const wob = view.wobble && !hands.drag && !edit.active;
   // frames that follow one another: the wobble, the view being turned by hand, the editor at work
-  const live = wob || (dirty && (drag || edit.active));
+  const live = wob || (dirty && (hands.drag || edit.active));
   if ((state.result || edit.active) && (dirty || wob)) {
     // if continuous rendering is too slow (under some 28 frames a second), lower the resolution
     if (live && last) { slow = ts - last > 36 ? slow + 1 : 0; if (slow > 6 && scale > 0.55) { scale *= 0.8; slow = 0; resize(); } }
@@ -429,7 +419,7 @@ function frame(ts) {
     overlay = false;
     drawnAt = ts;
     refined = !renderer.orbGrid || view.mode !== 'orbital'; // without the grid the frame is exact already; the potential has no exact frame
-  } else if (!refined && !drag && !state.md?.running && ts - drawnAt > STILL_MS) {
+  } else if (!refined && !hands.drag && !state.md?.running && ts - drawnAt > STILL_MS) {
     // nothing has changed for a while: the same frame once more, exactly
     last = 0;
     render(ts, true);
@@ -562,7 +552,7 @@ function applyDrop(f) {
   agent.atomsRenumbered();
   state.result = null; // the orbitals of the smaller scene are new ones
   for (const k of ['t', 'etot', 'epot']) md.history[k] = []; // its energy is another energy
-  drag = null;
+  hands.drop();
   buildLabels();
   for (const el of document.querySelectorAll('.two-only')) el.hidden = !two;
   setStatus(`${md.dropping} has flown 10 Å away from the rest and is taken out of the scene. “Reset” brings everything back.`);
@@ -587,7 +577,7 @@ function applyScene(f) {
   agent.atomsRenumbered();
   state.result = null; // the orbitals of another set of atoms are new ones
   for (const k of ['t', 'etot', 'epot']) md.history[k] = []; // its energy is another energy
-  drag = null;
+  hands.drop();
   buildLabels();
   for (const el of document.querySelectorAll('.two-only')) el.hidden = !two;
   md.extent = Math.max(md.extent, 1.3 * (farthest(f.positions) + 1));
@@ -617,7 +607,7 @@ function mdStart() {
 // where it is.
 function viewOf(world) {
   const md = state.md, n = world.length / 3, target = [0, 0, 0];
-  if (drag?.mode === 'move' || drag?.mode === 'turn') return Float64Array.from(world, (v, k) => v - md.origin[k % 3]);
+  if (hands.drag?.mode === 'move' || hands.drag?.mode === 'turn') return Float64Array.from(world, (v, k) => v - md.origin[k % 3]);
   for (let k = 0; k < world.length; k++) target[k % 3] += world[k] / n;
   md.origin = md.origin.map((v, k) => (Math.abs(target[k] - v) < 1e-3 ? target[k] : v + 0.08 * (target[k] - v)));
   return Float64Array.from(world, (v, k) => v - md.origin[k % 3]);
@@ -835,7 +825,7 @@ const edit = createEditMode({
   camera: () => shownCamera,
   // everything, or (cloud: false) only the skeleton over a cloud that has not changed
   redraw: ({ cloud = true } = {}) => { if (cloud) dirty = true; else overlay = true; },
-  unproject: (x, y, depth) => unproject(x, y, depth),
+  unproject: (x, y, depth) => unproject(canvas, shownCamera, x, y, depth),
   library: () => library,
   name: (scene) => pretty(composition(scene)),
   barHeight: (h) => { statusEl.style.top = h ? `${h + 20}px` : ''; },
@@ -843,6 +833,7 @@ const edit = createEditMode({
   enter() {
     mdStop();
     leaveExperiment();
+    input.use(edit.pointer);
     for (const el of document.querySelectorAll(EDIT_LOCKS)) el.inert = true;
     for (const el of document.querySelectorAll('.two-only')) el.hidden = true;
     $('stage').classList.add('editing');
@@ -850,6 +841,7 @@ const edit = createEditMode({
   // back to an ordinary scene: the molecule with this key, or the one that was there before
   leave(key) {
     $('stage').classList.remove('editing');
+    input.use(hands);
     shows++;
     if (key) { state.mol = key; state.second = ''; }
     if (!library.some((m) => m.key === state.mol)) state.mol = library[0].key;
@@ -875,20 +867,13 @@ const edit = createEditMode({
   },
 });
 
-// ---- mouse on the canvas: rotate the view, and move or turn a molecule by one of its nuclei
-const local = (e) => { const r = canvas.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+// ---- the canvas: the page's hands, the editor's tool (canvas-input.js), the wheel
 
 // dragging by (dx, dy) pixels turns the view about the axes of the screen, without end
 function turnView(dx, dy) {
   Object.assign(view.camera, turnCamera(view.camera, -dx * 0.008, -dy * 0.008));
   agent.personTook();
   dirty = true;
-}
-
-// the point under the cursor at distance `depth` in front of the camera
-function unproject(x, y, depth) {
-  const cam = cameraBasis(shownCamera), h = canvas.clientHeight, u = (x - canvas.clientWidth / 2) / (h / 2), v = -(y - h / 2) / (h / 2);
-  return [0, 1, 2].map((c) => cam.ro[c] + (cam.fw[c] * 2.3 + cam.rt[c] * u + cam.up[c] * v) * depth / 2.3);
 }
 
 // A molecule put somewhere else by hand: positions are where its nuclei go as the page sees
@@ -906,70 +891,69 @@ function placeNuclei(positions, change) {
   dirty = true;
 }
 const membersOf = (member) => state.molecule.elements.map((_, k) => k).filter(member);
+const nucleusAt = (x, y) => (state.result ? atomAt(canvas, shownCamera, state.molecule.positions, x, y, 18) : -1);
 
-canvas.addEventListener('pointerdown', (e) => {
-  if (edit.active) return edit.pointerdown(e);
-  const [x, y] = local(e);
-  drag = { x: e.clientX, y: e.clientY, moved: 0, mode: 'view' };
-  try { canvas.setPointerCapture(e.pointerId); } catch {} // synthetic events in the checks have no real pointer
-  const k = !state.result ? -1 : atomAt(x, y, 18);
-  // what is moved by hand is the piece the nucleus is bonded into right now, not the
-  // molecule it once belonged to; with a single piece there is nothing to rearrange
-  const parts = k >= 0 ? pieces(state.molecule) : null;
-  if (k >= 0 && parts.count > 1) {
-    drag.atom = k;
-    drag.depth = project(atomPosition(k), shownCamera, canvas.clientWidth, canvas.clientHeight)[2];
-    drag.mode = e.shiftKey ? 'turn' : 'move';
-    drag.member = (a) => parts.piece[a] === parts.piece[k];
-    // A molecule is put somewhere else with the clock stopped, and the run goes on when it is
-    // let go: moved while time runs, it would be thrown into the others at every movement of
-    // the mouse.
-    if (state.md?.running) { drag.resume = true; mdCommand('pause'); }
-  }
-  canvas.style.cursor = 'grabbing';
-});
-canvas.addEventListener('pointermove', (e) => {
-  if (edit.active) return edit.pointermove(e);
-  const [x, y] = local(e);
-  if (!drag) {
-    // show that a nucleus can be taken hold of
-    const can = state.result && atomAt(x, y, 18) >= 0 && pieces(state.molecule).count > 1;
-    canvas.style.cursor = can ? 'pointer' : '';
-    return;
-  }
-  const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
-  drag.x = e.clientX; drag.y = e.clientY; drag.moved += Math.abs(dx) + Math.abs(dy);
-  const cam = cameraBasis(shownCamera);
-  if (drag.mode === 'move') {
-    const perPixel = drag.depth / (2.3 * canvas.clientHeight / 2);
-    const by = [0, 1, 2].map((c) => (cam.rt[c] * dx - cam.up[c] * dy) * perPixel);
-    placeNuclei(translated(state.molecule, drag.member, by), { cmd: 'shift', atoms: membersOf(drag.member), by });
-    return;
-  }
-  if (drag.mode === 'turn') {
-    placeNuclei(rotated(state.molecule, drag.member, cam.up, dx * 0.01, cam.rt, dy * 0.01), { cmd: 'turn', atoms: membersOf(drag.member), turns: [[cam.up, dx * 0.01], [cam.rt, dy * 0.01]] });
-    return;
-  }
-  turnView(dx, dy);
-});
-const endDrag = (e) => {
-  if (edit.active) return edit.pointerup(e);
-  if (drag?.resume && state.md) mdCommand('run');
-  drag = null;
-  canvas.style.cursor = '';
-  dirty = true;
+// The page's hands: dragging empty space turns the view; dragging a nucleus moves the piece it
+// is bonded into, and with Shift turns it about its centre. drag: what they hold while the
+// button is down, null otherwise.
+const hands = {
+  drag: null,
+  down(e) {
+    const [x, y] = local(canvas, e), k = nucleusAt(x, y), drag = hands.drag = { x: e.clientX, y: e.clientY, moved: 0, mode: 'view' };
+    // what is moved by hand is the piece the nucleus is bonded into right now, not the
+    // molecule it once belonged to; with a single piece there is nothing to rearrange
+    const parts = k >= 0 ? pieces(state.molecule) : null;
+    if (k >= 0 && parts.count > 1) {
+      drag.atom = k;
+      drag.depth = project(atomPosition(k), shownCamera, canvas.clientWidth, canvas.clientHeight)[2];
+      drag.mode = e.shiftKey ? 'turn' : 'move';
+      drag.member = (a) => parts.piece[a] === parts.piece[k];
+      // A molecule is put somewhere else with the clock stopped, and the run goes on when it is
+      // let go: moved while time runs, it would be thrown into the others at every movement of
+      // the mouse.
+      if (state.md?.running) { drag.resume = true; mdCommand('pause'); }
+    }
+    canvas.style.cursor = 'grabbing';
+  },
+  move(e) {
+    const drag = hands.drag;
+    if (!drag) {
+      // show that a nucleus can be taken hold of
+      const [x, y] = local(canvas, e);
+      canvas.style.cursor = nucleusAt(x, y) >= 0 && pieces(state.molecule).count > 1 ? 'pointer' : '';
+      return;
+    }
+    const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+    drag.x = e.clientX; drag.y = e.clientY; drag.moved += Math.abs(dx) + Math.abs(dy);
+    const cam = cameraBasis(shownCamera);
+    if (drag.mode === 'move') {
+      const perPixel = drag.depth / (2.3 * canvas.clientHeight / 2);
+      const by = [0, 1, 2].map((c) => (cam.rt[c] * dx - cam.up[c] * dy) * perPixel);
+      placeNuclei(translated(state.molecule, drag.member, by), { cmd: 'shift', atoms: membersOf(drag.member), by });
+    } else if (drag.mode === 'turn') {
+      placeNuclei(rotated(state.molecule, drag.member, cam.up, dx * 0.01, cam.rt, dy * 0.01), { cmd: 'turn', atoms: membersOf(drag.member), turns: [[cam.up, dx * 0.01], [cam.rt, dy * 0.01]] });
+    } else turnView(dx, dy);
+  },
+  up() {
+    if (hands.drag?.resume && state.md) mdCommand('run');
+    hands.drag = null;
+    canvas.style.cursor = '';
+    dirty = true;
+  },
+  // the atoms were numbered anew (a piece left the scene, an agent changed it): let go, and
+  // the run is not started again
+  drop() { hands.drag = null; },
 };
-canvas.addEventListener('pointerup', endDrag);
-canvas.addEventListener('pointercancel', endDrag);
-canvas.addEventListener('wheel', (e) => {
-  e.preventDefault();
-  // with Ctrl, among the surfaces of equal potential: the wheel changes their value (up: higher)
+
+// the wheel: zoom; with Ctrl among the surfaces of equal potential, their value; with Shift
+// while the cloud is cut open, the depth of the cut
+function wheel(e) {
+  // up: a higher value
   if (e.ctrlKey && view.mode === 'equi') {
     setView({ equiVolts: Math.max(0.1, Math.min(10, view.equiVolts * Math.exp(-e.deltaY * 0.001))) });
     return;
   }
-  // with Shift, while the cloud is cut open: the wheel moves the cut (up: deeper in). Some
-  // browsers turn a shifted wheel into a sideways one.
+  // up: deeper in. Some browsers turn a shifted wheel into a sideways one.
   if (e.shiftKey && view.cut.on) {
     setCut({ depth: view.cut.depth + (e.deltaY || e.deltaX) * 0.0005 * view.camera.distance });
     return;
@@ -980,7 +964,11 @@ canvas.addEventListener('wheel', (e) => {
   view.camera.distance = Math.max(0.5 * base, Math.min(out, view.camera.distance * Math.exp(e.deltaY * 0.001)));
   agent.personTook();
   dirty = true;
-}, { passive: false });
+}
+
+const input = createCanvasInput(canvas, { wheel });
+input.use(hands);
+
 window.addEventListener('keydown', (e) => {
   if (!state.result || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') || !$('levels').contains(document.activeElement)) return;
   e.preventDefault();

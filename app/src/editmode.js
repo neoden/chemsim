@@ -5,6 +5,7 @@
 import * as E from './editor.js';
 import { project, cameraBasis } from './render/fog.js';
 import { looseScene } from './scene.js';
+import { local as localIn } from './canvas-input.js';
 import { BOHR_ANGSTROM, SYMBOLS, NUMBERS } from '../engine/src/units.js';
 import { fromSMILES, toSMILES, isSMILES } from './smiles.js';
 import { findCompound } from './pubchem.js';
@@ -238,8 +239,9 @@ export function createEditMode(app) {
     svg.innerHTML = parts.join('');
   }
 
-  // ---- the mouse
-  const local = (e) => { const r = canvas.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+  // ---- the mouse: the editor's tool on the canvas (canvas-input.js), which the page hands
+  // the pointer to while the editor is open
+  const local = (e) => localIn(canvas, e);
   const projected = () => mol.elements.map((_, k) => project(at(k), app.camera(), canvas.clientWidth, canvas.clientHeight));
   // the atom under the cursor: within 13 px, the nearer to the viewer of those almost equally close
   function hitAtom(x, y, except = -1) {
@@ -284,10 +286,9 @@ export function createEditMode(app) {
     return false;
   }
 
-  edit.pointerdown = (e) => {
+  const down = (e) => {
     const [x, y] = local(e), hit = busy ? { atom: -1, bond: -1 } : target(x, y);
     drag = { x: e.clientX, y: e.clientY, moved: 0, mode: 'view', ...hit, to: -1 };
-    try { canvas.setPointerCapture(e.pointerId); } catch {} // synthetic events in the checks have no real pointer
     if (hit.atom >= 0 && tool === 'move') {
       drag.mode = 'move';
       drag.before = mol;
@@ -295,7 +296,7 @@ export function createEditMode(app) {
     } else if (hit.atom >= 0 && tool === 'draw') drag.mode = 'bond';
     app.redraw({ cloud: false });
   };
-  edit.pointermove = (e) => {
+  const move = (e) => {
     const [x, y] = local(e);
     if (!drag) {
       const now = busy ? { atom: -1, bond: -1 } : target(x, y);
@@ -318,7 +319,7 @@ export function createEditMode(app) {
     }
     app.redraw({ cloud: drag.mode === 'view' });
   };
-  edit.pointerup = (e) => {
+  const up = (e) => {
     const d = drag;
     drag = null;
     canvas.style.cursor = '';
@@ -336,6 +337,7 @@ export function createEditMode(app) {
       }
     }
   };
+  edit.pointer = { down, move, up };
   edit.draw = draw;
 
   // ---- the toolbar
