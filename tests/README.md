@@ -1,0 +1,75 @@
+# Checks
+
+Everything the checks save goes to `tests/out/`. The engine's own checks are in `engine/tests/` (see `engine/README.md`).
+
+## Node
+
+```sh
+node tests/engines.test.mjs        # the calculator through the page's orbital code: d functions, the character of xTB orbitals
+node tests/editor.test.mjs         # editor model: building by hydrogens, bonds, erasing, ring closure; relaxed energies match the library
+node tests/smiles.test.mjs         # SMILES in and out, geometries built from it, PubChem answers (played back, no network)
+node tests/esp.test.mjs            # potential: charge sites against the engine's multipoles, surface potential against the integrated density
+node engine/probe/compare.mjs      # WebAssembly against the native build: energy, forces, orbitals
+```
+
+These run on `engine/tests/md-reference.js`, the page's earlier dynamics, and some of them still use the spring the page no longer has:
+
+```sh
+node tests/md.test.mjs             # energy conservation, water 10 ps at 300 K, BH3NH3 dissociation, the wall, the spring
+node tests/adduct.test.mjs         # BH3 + NH3 brought together by the spring form the adduct
+node tests/experiments-screen.mjs  # ~50 pairs brought together or heated, and what they yield
+node tests/md-dissociation.mjs     # at what temperature and after how long B–N breaks
+```
+
+## Browser
+
+Headless Chromium, on the machine's GPU:
+
+```sh
+node tests/run-browser.mjs render-check.html       # grid-sampled frames against exact evaluation, still frames, frame time
+node tests/run-browser.mjs plane-check.html        # cutting plane: field accuracy, snapping, mouse control
+node tests/run-browser.mjs esp-check.html          # potential: shader against CPU, colours, both scales, equipotentials
+node tests/run-browser.mjs md-check.html           # dynamics: start, pause, step, reset, speed, no orbital flicker, the wall
+node tests/run-browser.mjs hands-check.html        # second molecule: moving, rotating, clock stops while held, BH3 + NH3 adduct
+node tests/run-browser.mjs editor-check.html       # editor by mouse: build, undo, relax, save, reload, delete, SMILES, PubChem
+node tests/run-browser.mjs large-check.html        # large molecules: build, draw, relax, run, cost per step
+node tests/run-browser.mjs library-check.html      # every library molecule opens and runs
+node tests/run-browser.mjs experiments-check.html  # every experiment loads; hands-free ones give the promised products
+node tests/run-browser.mjs speed-check.html        # frame time per molecule
+node tests/run-browser.mjs site-check.html         # the built dist/: works from a subfolder, no external requests, licences in place
+node tests/screenshot.mjs "mol=bh3nh3&wobble=0" tests/out/app.png
+```
+
+Flags for `run-browser.mjs`:
+
+- `--angle=vulkan` — Vulkan instead of the default ANGLE/OpenGL. Worth running both: a driver bug that crashed the GPU process showed up only on OpenGL.
+- `--scale=1.875` — display scale.
+- `--log` — browser and GPU process log in `tests/out/browser.log`.
+- `--software` — software renderer (very slow).
+
+For a lost WebGL context:
+
+```sh
+node tests/run-browser.mjs context-check.html --scale=1.875   # the context survives a large canvas
+node tests/run-browser.mjs gl-bisect.html --log               # after which GL call the context is lost
+```
+
+## URL parameters
+
+The page reads these, which is how the checks set it up:
+
+| Parameter | Values |
+|---|---|
+| `mol`, `second` | molecule key; `second` adds a second molecule |
+| `experiment` | experiment key |
+| `orb` | `homo`, `lumo`, or an orbital number |
+| `body`, `wobble`, `yaw`, `pitch` | view |
+| `canvas` | `WxH` |
+| `bodygrid=0`, `orbgrid=0` | evaluate the body / the orbital exactly at every ray step instead of from the grid |
+| `plane` | `view`, `three:0,1,2`, `along:0,1`, `across:0,1` (atom indices) |
+| `pmode` | `knife`, `sheet` |
+| `pfield` | `psi`, `rho` |
+| `poffset` | plane offset, Å |
+| `edit` | `1` (editor on the scene), `new` (editor on a new molecule) |
+| `md=run` | start the dynamics |
+| `temp`, `thermostat=0`, `speed`, `dt`, `seed` | dynamics: K, thermostat off, fs/s (0 = max), fs, RNG seed |
