@@ -249,18 +249,18 @@ try {
     const t0 = performance.now();
     const side = json(await c.look({ at: 'mid N1 B1', side: ['N1', 'B1'], fit: ['nh3', 'bh3'] }));
     const took = performance.now() - t0, nb = at(iB).map((v, k) => v - at(iN)[k]), nbl = Math.hypot(...nb), mid = at(iN).map((v, k) => (v + at(iB)[k]) / 2);
-    const tg = s.camera.target, off = Math.hypot(...tg.map((v, k) => v - mid[k]));
+    const tg = c.pageView.camera.target, off = Math.hypot(...tg.map((v, k) => v - mid[k]));
     note(`look at mid N1 B1 from the side: ${(took / 1000).toFixed(1)} s of movement, direction·bond ${(side.direction.reduce((t, v, k) => t + v * nb[k], 0) / nbl).toExponential(1)}, aimed ${off.toExponential(1)} bohr off, following ${side.looking_at?.following}`,
       took > 500 && Math.abs(side.direction.reduce((t, v, k) => t + v * nb[k], 0) / nbl) < 1e-6 && off < 1e-3 && side.looking_at?.following === 'mid N1 B1');
     const cv = d.getElementById('view'), W = cv.clientWidth, H = cv.clientHeight;
-    const inside = Array.from({ length: pos().length / 3 }, (_, i) => project(at(i), s.camera, W, H)).every(([x, y]) => x > 0 && x < W && y > 0 && y < H);
+    const inside = Array.from({ length: pos().length / 3 }, (_, i) => project(at(i), c.pageView.camera, W, H)).every(([x, y]) => x > 0 && x < W && y > 0 && y < H);
     note(`fit: every nucleus of nh3 and bh3 in the picture (${(side.visible_height_A).toFixed(1)} Å high)`, inside);
     note('the panel says what the camera follows', !d.getElementById('agent-focus').hidden && d.getElementById('agent-focus-what').textContent === 'mid N1 B1');
     d.querySelector('#agent-pace [data-v="fast"]').click();
     json(await c.intervene({ op: 'push', what: 'nh3', toward: 'bh3', energy_kcal_mol: 3 }));
     json(await c.run({ for_fs: 40, speed: 0 }));
     await sleep(800);
-    const mid2 = at(iN).map((v, k) => (v + at(iB)[k]) / 2), off2 = Math.hypot(...s.camera.target.map((v, k) => v - mid2[k]));
+    const mid2 = at(iN).map((v, k) => (v + at(iB)[k]) / 2), off2 = Math.hypot(...c.pageView.camera.target.map((v, k) => v - mid2[k]));
     note(`while the run goes the view follows the middle of N1–B1: ${off2.toExponential(1)} bohr off after it`, off2 < 0.05);
     const yp = json(await c.look({ yaw_deg: 30, pitch_deg: 10, distance_A: 12 }));
     note(`yaw, pitch, distance: ${yp.yaw_deg?.toFixed(3)}°, ${yp.pitch_deg?.toFixed(3)}°, ${yp.distance_A?.toFixed(3)} Å`, Math.abs(yp.yaw_deg - 30) < 1e-6 && Math.abs(yp.pitch_deg - 10) < 1e-6 && Math.abs(yp.distance_A - 12) < 1e-6);
@@ -282,8 +282,8 @@ try {
     note(`"Agent may move the camera" off: "${no.error}"`, !!no.error && json(await c.view()).agent_may_move === false);
     d.getElementById('agent-camera').click();
     d.getElementById('agent-release').click();
-    await until(() => Math.hypot(...s.camera.target) < 1e-3, 5000);
-    note('Release: the view glides back to the middle of the scene', d.getElementById('agent-focus').hidden && Math.hypot(...s.camera.target) < 1e-3);
+    await until(() => Math.hypot(...c.pageView.camera.target) < 1e-3, 5000);
+    note('Release: the view glides back to the middle of the scene', d.getElementById('agent-focus').hidden && Math.hypot(...c.pageView.camera.target) < 1e-3);
   }
 
   // the person changes the scene while an agent waits for its run
@@ -292,7 +292,7 @@ try {
   d.getElementById('md-reset').click();
   const cut = json(await waiting);
   note(`a reset while the agent waits answers it: "${cut.error}"`, !!cut.error);
-  note('Reset puts the view back on the middle of the scene', (s.camera.target ?? [0, 0, 0]).every((v) => v === 0));
+  note('Reset puts the view back on the middle of the scene', (c.pageView.camera.target ?? [0, 0, 0]).every((v) => v === 0));
 
   await report('agent-check.png', c.snapshot());
 } catch (e) {

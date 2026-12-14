@@ -88,7 +88,7 @@ try {
   for (const [mol, orb] of [['h2o', 'homo'], ['bh3', 'lumo'], ['c2h4', 'homo'], ['c2h4', 'lumo'], ['bh3nh3', 'homo'], ['c6h6', 'homo'], ['b2h6', 'homo'], ['h2s', 'lumo'], ['sf6', 'homo'], ['ticl4', 'lumo'], ['nico4', 'homo'], ['feco5', 'homo'], ['crco6', 'homo'], ['ferrocene', 'homo']]) {
     const w = await openApp(`mol=${mol}&orb=${orb}&wobble=0`);
     await report(`xtb-${mol}-${orb}.png`, w.chemsim.snapshot());
-    out.xtb.push({ mol, orb, eV: +(w.chemsim.state.result.eps[w.chemsim.state.selected] * 27.211386).toFixed(3) });
+    out.xtb.push({ mol, orb, eV: +(w.chemsim.state.result.eps[w.chemsim.pageView.orbital] * 27.211386).toFixed(3) });
     if (orb === 'homo') {
       const b = w.chemsim.benchmark(10);
       out.speed.push({ mol, atoms: w.chemsim.state.molecule.elements.length, ...b, ms: +b.ms.toFixed(1), gridMs: +b.gridMs.toFixed(1) });

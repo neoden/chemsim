@@ -4,6 +4,7 @@ import * as P from './plane.js';
 import { drawEnergy } from './chart.js';
 import { buildScene, translated, rotated, pieces, composition } from './scene.js';
 import { createEditMode, savedMolecules } from './editmode.js';
+import { createView, viewFromUrl } from './view.js';
 import { EXPERIMENTS } from './experiments.js';
 import { fixSigns, frontier, firstShown, overlapMatrix, followOrbitals } from './orbitals.js';
 import { chargeSites, potentialScale, ESP_FIXED_SCALE } from './esp.js';
@@ -23,22 +24,8 @@ const state = {
   second: params.get('second') || '', // key of the second molecule in the scene, or ''
   unpaired: 0, // number of unpaired electrons in the scene (set from the scene, changeable in the settings)
   experiment: null, // the chosen entry of EXPERIMENTS, until the molecules are changed by hand
-  body: params.get('body') !== '0',
-  // what is drawn: the selected orbital; 'esp', the electrostatic potential on the density
-  // surface; 'equi', the surfaces where the potential is plus and minus equiVolts
-  view: ['esp', 'equi'].includes(params.get('view')) ? params.get('view') : 'orbital',
-  equiVolts: Math.max(0.1, Math.min(10, +params.get('ev') || 1)),
-  espRange: params.get('scale') === 'own' ? 'own' : 'fixed', // the colours of the potential: on the scale that is the same for every molecule, or stretched to the scene's own
-  espScale: 0.08, // Eh per unit charge at which the colours are full when stretched to the scene; set for every new scene
-  wobble: params.has('wobble') ? params.get('wobble') === '1' : !reduceMotion,
-  selected: -1,
   result: null,
   molecule: null, // the scene: see scene.js
-  camera: { yaw: +(params.get('yaw') ?? 0.6), pitch: +(params.get('pitch') ?? 0.3), distance: 10 },
-  // the cut: a plane that faces the camera and takes away the near half of the cloud; depth:
-  // its distance from the point the view looks at, bohr, towards the camera; field: what its
-  // face shows, the selected orbital ('psi') or the density ('rho')
-  cut: { on: params.get('cut') === '1', depth: (+params.get('cutdepth') || 0) / BOHR_ANGSTROM, field: params.get('cutfield') === 'rho' ? 'rho' : 'psi' },
   // dynamics: settings, and the running session (null while the molecule is static)
   settings: {
     temperature: +(params.get('temp') ?? 300), // K, target of the thermostat
@@ -56,7 +43,9 @@ const state = {
   md: null, // { session, running, wallRadius, wallCenter, origin, extent, planeRadius, time, steps, epot, ekin, etot, temperature, rate }
   frames: 0, // dynamics frames shown so far
 };
-let shownCamera = state.camera; // the camera of the last drawn frame, wobble included
+// how the page looks at the world (view.js): what is drawn, the orbital, the cut, the camera
+const { view, set: setView, on: onView } = createView(viewFromUrl(params, { reduceMotion }));
+let shownCamera = view.camera; // the camera of the last drawn frame, wobble included
 
 let freshScene = false; // set when an experiment is chosen: its spin setting applies even if the molecules stay the same
 let renderer, library, dirty = true, overlay = false, drag = null, last = 0, slow = 0, lastMolKey = null;
@@ -166,15 +155,16 @@ async function recompute() {
   try {
     renderer.setScene(Float32Array.from(scene.positions), res, { fragments: scene.fragments });
     refreshPotential(true);
-    state.camera.distance = framing();
+    view.camera.distance = framing();
   } catch (e) {
     setStatus(e.message, true);
     return;
   }
   const { lumo } = frontier(res);
   const want = params.get('orb');
-  state.selected = want === 'lumo' && lumo >= 0 ? lumo : want && !/^(homo|lumo)$/.test(want) ? Math.min(res.nmo - 1, Math.max(0, +want)) : firstShown(res);
-  renderer.select(state.selected);
+  const orbital = want === 'lumo' && lumo >= 0 ? lumo : want && !/^(homo|lumo)$/.test(want) ? Math.min(res.nmo - 1, Math.max(0, +want)) : firstShown(res);
+  renderer.select(orbital); // the renderer has a new scene: it is told the orbital even if its number stays
+  setView({ orbital });
   if (scene.key !== lastMolKey) { lastMolKey = scene.key; state.settings.wallRadius = null; } // a wall set by hand was for the other scene
   for (const el of document.querySelectorAll('.two-only')) el.hidden = scene.nFragments < 2;
   buildLabels();
@@ -183,6 +173,7 @@ async function recompute() {
   refreshView();
   setStatus(sceneNote());
   dirty = true;
+  setCut({}); // the cut stays inside the disc of the new scene
   refreshCut();
   refreshMd();
   resolveReady();
@@ -191,14 +182,15 @@ async function recompute() {
 // the same scene with the nuclei somewhere else (dynamics, or moved by hand): orbitals keep
 // their identity and sign, the camera stays where it is
 function showMoved(positions, res) {
-  state.selected = followOrbitals(state.result, res, overlapMatrix(res.shells, positions), state.selected);
+  const orbital = followOrbitals(state.result, res, overlapMatrix(res.shells, positions), view.orbital);
   state.result = res;
   state.molecule = { ...state.molecule, positions };
   const md = state.md;
   renderer.setScene(Float32Array.from(positions), res, {
     fragments: state.molecule.fragments, planeRadius: md ? md.planeRadius : renderer.scene.planeRadius, extent: md?.extent,
   });
-  renderer.select(state.selected);
+  renderer.select(orbital);
+  setView({ orbital });
   refreshPotential();
   updateLevels();
   buildInfo();
@@ -291,49 +283,44 @@ function updateLevels() {
 }
 
 function markLevels() {
-  for (const b of $('levels').children) b.setAttribute('aria-pressed', String(+b.dataset.orbital === state.selected));
+  for (const b of $('levels').children) b.setAttribute('aria-pressed', String(+b.dataset.orbital === view.orbital));
 }
 
-function selectOrbital(m) {
-  state.selected = m;
-  renderer.select(m);
-  markLevels();
-  dirty = true;
-}
+const selectOrbital = (m) => setView({ orbital: m });
 
 // the potential at which the colours are full now
-const espFull = () => (state.espRange === 'own' ? state.espScale : ESP_FIXED_SCALE);
+const espFull = () => (view.espRange === 'own' ? view.espScale : ESP_FIXED_SCALE);
 // the camera distance that frames what is drawn
-const framing = () => renderer.scene[{ esp: 'espDistance', equi: 'equiDistance' }[state.view] ?? 'distance'];
+const framing = () => renderer.scene[{ esp: 'espDistance', equi: 'equiDistance' }[view.mode] ?? 'distance'];
 
 // The charges the potential is drawn from, for what is in the scene now: worked out when the
 // potential is on the screen, or (rescale) for a new scene, which also sets the scale of the
 // colours. The scale then stays while the nuclei of the scene move.
 function refreshPotential(rescale = false) {
-  if (!state.result || (!rescale && state.view === 'orbital')) return;
+  if (!state.result || (!rescale && view.mode === 'orbital')) return;
   const m = state.molecule, sites = chargeSites(m.numbers, m.positions, state.result);
-  if (rescale) state.espScale = potentialScale(m.numbers, m.positions, sites);
+  if (rescale) setView({ espScale: potentialScale(m.numbers, m.positions, sites) });
   renderer.setPotential(sites);
   dirty = true;
 }
 
 // pushes what is drawn (orbital or potential) to its switch and to the legend
 function refreshView() {
-  const esp = state.view === 'esp', equi = state.view === 'equi';
-  for (const b of $('view-mode').children) b.setAttribute('aria-pressed', String(b.dataset.v === state.view));
+  const esp = view.mode === 'esp', equi = view.mode === 'equi';
+  for (const b of $('view-mode').children) b.setAttribute('aria-pressed', String(b.dataset.v === view.mode));
   $('body').disabled = esp || equi; // the surface of the cloud is drawn in place of the body
   $('legend-orbital').hidden = esp || equi;
   $('legend-esp').hidden = !esp;
   $('legend-equi').hidden = !equi;
   $('equi-field').hidden = !equi;
   // the slider runs from 0.1 to 10 V, evenly in the logarithm
-  const ev = state.equiVolts, shown = ev.toFixed(ev < 1 ? 2 : 1);
+  const ev = view.equiVolts, shown = ev.toFixed(ev < 1 ? 2 : 1);
   $('equi-value').value = Math.round(50 * Math.log10(ev / 0.1));
   $('equi-out').textContent = `±${shown} V`;
   $('equi-neg').textContent = `−${shown} V`;
   $('equi-pos').textContent = `+${shown} V`;
   $('esp-range-field').hidden = !esp;
-  for (const b of $('esp-range').children) b.setAttribute('aria-pressed', String(b.dataset.v === state.espRange));
+  for (const b of $('esp-range').children) b.setAttribute('aria-pressed', String(b.dataset.v === view.espRange));
   const volts = espFull() * HARTREE_EV;
   $('esp-min').textContent = `−${volts.toFixed(volts < 1 ? 2 : 1)} V`;
   $('esp-max').textContent = `+${volts.toFixed(volts < 1 ? 2 : 1)} V`;
@@ -342,20 +329,19 @@ function refreshView() {
 
 // ---- the cut
 const atomPosition = (k) => Array.from(state.molecule.positions.subarray(3 * k, 3 * k + 3));
-// the cut stays inside the disc it is drawn on
 const cutLimit = () => (renderer.scene ? renderer.scene.planeRadius - 0.5 : 5);
 
 // the plane of the cut as seen from a camera: facing it, through the point it looks at,
-// state.cut.depth towards it. The near side is taken away.
+// view.cut.depth towards it. The near side is taken away.
 function cutPlane(camera) {
   const normal = cameraBasis(camera).fw.map((v) => -v), t = camera.target ?? [0, 0, 0];
-  return { normal, d: P.dot(normal, t) + state.cut.depth, field: state.cut.field };
+  return { normal, d: P.dot(normal, t) + view.cut.depth, field: view.cut.field };
 }
 
-// pushes the cut to its controls; the renderer gets it with every frame (see render)
+// pushes the cut to its controls (its depth is shown against the disc of the scene); the
+// renderer gets it with every frame (see render)
 function refreshCut() {
-  const c = state.cut, limit = cutLimit();
-  c.depth = Math.max(-limit, Math.min(limit, c.depth));
+  const c = view.cut, limit = cutLimit();
   $('cut-on').checked = c.on;
   $('cut-controls').hidden = !c.on;
   $('cut-depth').value = String(Math.round(c.depth / limit * 80));
@@ -365,9 +351,11 @@ function refreshCut() {
   dirty = true;
 }
 
+// the cut stays inside the disc it is drawn on
 function setCut(patch) {
-  Object.assign(state.cut, patch);
-  refreshCut();
+  const c = { ...view.cut, ...patch }, limit = cutLimit(), was = view.cut;
+  c.depth = Math.max(-limit, Math.min(limit, c.depth));
+  if (c.on !== was.on || c.depth !== was.depth || c.field !== was.field) setView({ cut: c });
 }
 
 // nearest nucleus to a point of the canvas (CSS pixels), within `radius` px
@@ -406,10 +394,10 @@ function resize() {
 
 // exact: the orbital evaluated at every ray step rather than read from its grid (see fog.js)
 function render(ts, exact = false) {
-  const wob = state.wobble && !drag && !edit.active;
-  const camera = wob ? turnCamera(state.camera, 0.22 * Math.sin(ts * 0.0008), 0) : { ...state.camera };
-  renderer.setPlane(state.cut.on && !edit.active ? cutPlane(camera) : null);
-  if (state.result && !(edit.active && !edit.cloud)) renderer.draw(camera, { body: state.body, exact, view: state.view, espScale: state.view === 'equi' ? state.equiVolts / HARTREE_EV : espFull() }); else renderer.clear();
+  const wob = view.wobble && !drag && !edit.active;
+  const camera = wob ? turnCamera(view.camera, 0.22 * Math.sin(ts * 0.0008), 0) : { ...view.camera };
+  renderer.setPlane(view.cut.on && !edit.active ? cutPlane(camera) : null);
+  if (state.result && !(edit.active && !edit.cloud)) renderer.draw(camera, { body: view.body, exact, view: view.mode, espScale: view.mode === 'equi' ? view.equiVolts / HARTREE_EV : espFull() }); else renderer.clear();
   placeLabels(camera);
   shownCamera = camera;
   if (edit.active) edit.draw(camera);
@@ -430,7 +418,7 @@ function render(ts, exact = false) {
 function frame(ts) {
   resize();
   if (cameraTick(ts)) dirty = true;
-  const wob = state.wobble && !drag && !edit.active;
+  const wob = view.wobble && !drag && !edit.active;
   // frames that follow one another: the wobble, the view being turned by hand, the editor at work
   const live = wob || (dirty && (drag || edit.active));
   if ((state.result || edit.active) && (dirty || wob)) {
@@ -441,7 +429,7 @@ function frame(ts) {
     dirty = false;
     overlay = false;
     drawnAt = ts;
-    refined = !renderer.orbGrid || state.view !== 'orbital'; // without the grid the frame is exact already; the potential has no exact frame
+    refined = !renderer.orbGrid || view.mode !== 'orbital'; // without the grid the frame is exact already; the potential has no exact frame
   } else if (!refined && !drag && !state.md?.running && ts - drawnAt > STILL_MS) {
     // nothing has changed for a while: the same frame once more, exactly
     last = 0;
@@ -689,6 +677,14 @@ engine.onFrame = (f) => {
   dirty = true;
 };
 
+// ---- what follows a change of the view
+onView(['orbital'], () => { renderer.select(view.orbital); markLevels(); });
+onView(['mode'], () => refreshPotential());
+onView(['mode', 'equiVolts', 'espRange', 'espScale'], refreshView);
+onView(['cut'], refreshCut);
+onView(['body', 'wobble'], () => { $('body').checked = view.body; $('wobble').checked = view.wobble; });
+onView(null, () => { dirty = true; });
+
 // ---- controls
 const leaveExperiment = () => {
   // settings an experiment asked for do not outlive it
@@ -713,18 +709,14 @@ function startExperiment(key) {
   return recompute();
 }
 $('experiment').addEventListener('change', (e) => startExperiment(e.target.value));
-$('body').checked = state.body;
-$('wobble').checked = state.wobble;
-$('body').addEventListener('change', (e) => { state.body = e.target.checked; dirty = true; });
-$('wobble').addEventListener('change', (e) => { state.wobble = e.target.checked; dirty = true; });
-for (const b of $('view-mode').children) b.addEventListener('click', () => {
-  if (b.dataset.v === state.view) return;
-  state.view = b.dataset.v; // the camera stays where it is: the views are compared at one zoom
-  refreshPotential();
-  refreshView();
-});
-$('equi-value').addEventListener('input', (e) => { state.equiVolts = 0.1 * 10 ** (+e.target.value / 50); refreshView(); });
-for (const b of $('esp-range').children) b.addEventListener('click', () => { state.espRange = b.dataset.v; refreshView(); });
+$('body').checked = view.body;
+$('wobble').checked = view.wobble;
+$('body').addEventListener('change', (e) => setView({ body: e.target.checked }));
+$('wobble').addEventListener('change', (e) => setView({ wobble: e.target.checked }));
+// the camera stays where it is when the mode changes: the modes are compared at one zoom
+for (const b of $('view-mode').children) b.addEventListener('click', () => setView({ mode: b.dataset.v }));
+$('equi-value').addEventListener('input', (e) => setView({ equiVolts: 0.1 * 10 ** (+e.target.value / 50) }));
+for (const b of $('esp-range').children) b.addEventListener('click', () => setView({ espRange: b.dataset.v }));
 $('about-open').addEventListener('click', () => $('about').showModal());
 
 $('md-run').addEventListener('click', () => mdCommand(state.md?.running ? 'pause' : 'run'));
@@ -769,7 +761,7 @@ $('md-wall-r').addEventListener('change', (e) => {
     if (state.md) state.md.wallRadius = wallFor(state.molecule.positions);
     // a wall asked for is a wall to be seen: the camera backs away until its circle is in the picture
     const R = state.md ? state.md.wallRadius : wallFor(state.molecule.positions);
-    state.camera.distance = Math.max(state.camera.distance, 2.6 * R);
+    view.camera.distance = Math.max(view.camera.distance, 2.6 * R);
   }
   wallChanged();
 });
@@ -814,20 +806,22 @@ async function showEdited(scene, { result, follow } = {}) {
     }
   }
   const prev = state.result, same = follow && prev && prev.nao === res.nao && prev.nmo === res.nmo;
-  if (same) state.selected = followOrbitals(prev, res, overlapMatrix(res.shells, scene.positions), state.selected);
-  else { fixSigns(res); state.selected = firstShown(res); }
+  let orbital;
+  if (same) orbital = followOrbitals(prev, res, overlapMatrix(res.shells, scene.positions), view.orbital);
+  else { fixSigns(res); orbital = firstShown(res); }
   state.result = res;
   try {
     renderer.setScene(Float32Array.from(scene.positions), res);
     // a molecule being built gets its scale anew whenever its atoms change, not while they only move
     refreshPotential(!same);
     if (!same) refreshView();
-    if (framing() > state.camera.distance) state.camera.distance = framing();
+    if (framing() > view.camera.distance) view.camera.distance = framing();
   } catch (e) {
     setStatus(e.message, true);
     return false;
   }
-  renderer.select(state.selected);
+  renderer.select(orbital);
+  setView({ orbital });
   if (same) updateLevels(); else buildLevels();
   buildInfo();
   refreshMd();
@@ -887,7 +881,7 @@ const local = (e) => { const r = canvas.getBoundingClientRect(); return [e.clien
 
 // dragging by (dx, dy) pixels turns the view about the axes of the screen, without end
 function turnView(dx, dy) {
-  Object.assign(state.camera, turnCamera(state.camera, -dx * 0.008, -dy * 0.008));
+  Object.assign(view.camera, turnCamera(view.camera, -dx * 0.008, -dy * 0.008));
   personTook();
   dirty = true;
 }
@@ -971,28 +965,27 @@ canvas.addEventListener('pointercancel', endDrag);
 canvas.addEventListener('wheel', (e) => {
   e.preventDefault();
   // with Ctrl, among the surfaces of equal potential: the wheel changes their value (up: higher)
-  if (e.ctrlKey && state.view === 'equi') {
-    state.equiVolts = Math.max(0.1, Math.min(10, state.equiVolts * Math.exp(-e.deltaY * 0.001)));
-    refreshView();
+  if (e.ctrlKey && view.mode === 'equi') {
+    setView({ equiVolts: Math.max(0.1, Math.min(10, view.equiVolts * Math.exp(-e.deltaY * 0.001))) });
     return;
   }
   // with Shift, while the cloud is cut open: the wheel moves the cut (up: deeper in). Some
   // browsers turn a shifted wheel into a sideways one.
-  if (e.shiftKey && state.cut.on) {
-    setCut({ depth: state.cut.depth + (e.deltaY || e.deltaX) * 0.0005 * state.camera.distance });
+  if (e.shiftKey && view.cut.on) {
+    setCut({ depth: view.cut.depth + (e.deltaY || e.deltaX) * 0.0005 * view.camera.distance });
     return;
   }
   const base = renderer.scene ? framing() : 10;
   // as far out as it takes to see the whole region of a run: the wall, or the pieces flying apart without it
   const out = Math.max(2.5 * base, 2.6 * (state.md?.extent ?? 0));
-  state.camera.distance = Math.max(0.5 * base, Math.min(out, state.camera.distance * Math.exp(e.deltaY * 0.001)));
+  view.camera.distance = Math.max(0.5 * base, Math.min(out, view.camera.distance * Math.exp(e.deltaY * 0.001)));
   personTook();
   dirty = true;
 }, { passive: false });
 window.addEventListener('keydown', (e) => {
   if (!state.result || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') || !$('levels').contains(document.activeElement)) return;
   e.preventDefault();
-  const m = Math.max(0, Math.min(state.result.nmo - 1, state.selected + (e.key === 'ArrowUp' ? 1 : -1)));
+  const m = Math.max(0, Math.min(state.result.nmo - 1, view.orbital + (e.key === 'ArrowUp' ? 1 : -1)));
   selectOrbital(m);
   $('levels').querySelector(`[data-orbital="${m}"]`)?.focus();
 });
@@ -1362,7 +1355,7 @@ function personTook() {
 }
 function releaseCamera(now = false) {
   setFocus(null);
-  if (now) { state.camera.target = [0, 0, 0]; if (cam.anim) { cam.anim.done(); cam.anim = null; } }
+  if (now) { view.camera.target = [0, 0, 0]; if (cam.anim) { cam.anim.done(); cam.anim = null; } }
   cam.version++;
   dirty = true;
 }
@@ -1383,7 +1376,7 @@ const axesOf = (fw, upHint) => {
 // every animation frame: the agent's movement, and the view following its focus; true if the
 // picture changed
 function cameraTick(now) {
-  const c = state.camera, a = cam.anim, want = focusPoint(), t = c.target ?? [0, 0, 0];
+  const c = view.camera, a = cam.anim, want = focusPoint(), t = c.target ?? [0, 0, 0];
   let changed = false;
   if (a) {
     const k = a.ms ? Math.min(1, (now - a.t0) / a.ms) : 1, e = 0.5 - 0.5 * Math.cos(Math.PI * k);
@@ -1401,7 +1394,7 @@ function cameraTick(now) {
 }
 const BOHR_A = BOHR_ANGSTROM, DEG_ = 180 / Math.PI;
 function viewNow() {
-  const c = state.camera, b = cameraBasis(c), t = c.target ?? [0, 0, 0], o = state.md?.origin ?? [0, 0, 0];
+  const c = view.camera, b = cameraBasis(c), t = c.target ?? [0, 0, 0], o = state.md?.origin ?? [0, 0, 0];
   return {
     yaw_deg: c.yaw * DEG_, pitch_deg: c.pitch * DEG_, distance_A: c.distance * BOHR_A,
     looking_at: { position_A: t.map((v, k) => (v + o[k]) * BOHR_A), following: cam.focus?.groups ? cam.focus.label : null, ...(cam.focus && !cam.focus.groups ? { fixed: cam.focus.label } : {}) },
@@ -1434,10 +1427,10 @@ async function look(o = {}) {
   const label = o.at !== undefined ? said(o.at) : o.fit !== undefined ? said(o.fit) : null;
   if (loc.at) setFocus(o.follow !== false && loc.at.groups ? { groups: loc.at.groups, label } : { world: loc.at.point, label });
   else if (loc.fit && !cam.focus) setFocus(o.follow !== false ? { groups: [loc.fit], label } : null);
-  const target = focusPoint(), cur = cameraBasis(state.camera);
+  const target = focusPoint(), cur = cameraBasis(view.camera);
   let fw = cur.fw;
   if (o.yaw_deg !== undefined || o.pitch_deg !== undefined) {
-    const yaw = (o.yaw_deg ?? state.camera.yaw * DEG_) / DEG_, pitch = Math.max(-89.9, Math.min(89.9, o.pitch_deg ?? state.camera.pitch * DEG_)) / DEG_, cp = Math.cos(pitch);
+    const yaw = (o.yaw_deg ?? view.camera.yaw * DEG_) / DEG_, pitch = Math.max(-89.9, Math.min(89.9, o.pitch_deg ?? view.camera.pitch * DEG_)) / DEG_, cp = Math.cos(pitch);
     fw = [-Math.sin(yaw) * cp, -Math.sin(pitch), -Math.cos(yaw) * cp];
   }
   if (loc.along) { const d = loc.along.dir; fw = loc.along.twoSided && dotv(d, cur.fw) < 0 ? d.map((v) => -v) : d; }
@@ -1446,7 +1439,7 @@ async function look(o = {}) {
     const d = loc.side.dir, p = fw.map((v, k) => v - d[k] * dotv(fw, d));
     fw = Math.hypot(...p) > 1e-3 ? unitv(p) : unitv(crossv(d, cur.up));
   }
-  let distance = state.camera.distance;
+  let distance = view.camera.distance;
   if (o.distance_A !== undefined) distance = Math.max(1, +o.distance_A / BOHR_A);
   else if (loc.fit?.length) {
     // the farthest of them from the point looked at, with room for its cloud, inside 80 % of
@@ -1463,7 +1456,7 @@ async function look(o = {}) {
   feed(lookSaid(o), 'act');
   if (pace()) caption(lookSaid(o), ms + 1500);
   await new Promise((done) => {
-    cam.anim = { t0: performance.now(), ms, from: { fw: cur.fw, up: cur.up, distance: state.camera.distance, target: state.camera.target ?? [0, 0, 0] }, to: { fw: to.fw, up: to.up, distance }, done };
+    cam.anim = { t0: performance.now(), ms, from: { fw: cur.fw, up: cur.up, distance: view.camera.distance, target: view.camera.target ?? [0, 0, 0] }, to: { fw: to.fw, up: to.up, distance }, done };
     dirty = true;
   });
   cam.personMoved = false;
@@ -1667,6 +1660,7 @@ window.chemsim = {
   ...agentApi,
   ready,
   state,
+  pageView: view, // how the page looks at the world (view.js); chemsim.view() is the agents' question about the camera
   renderer,
   selectOrbital,
   frame: (f) => engine.onFrame(f), // feeds a dynamics frame by hand (checks of the error path)
@@ -1679,7 +1673,7 @@ window.chemsim = {
   // 'rho', or 'esp' for the electrostatic potential as the shader sums it. at: where the cut
   // lies: 'view' (through the centre, facing the camera), 'three:0,1,2' (through three
   // atoms), 'along:0,1' (containing the bond), 'across:0,1' (across it, through its middle).
-  sliceField(size = 96, field = state.cut.field, at = 'view') {
+  sliceField(size = 96, field = view.cut.field, at = 'view') {
     const [kind, list] = at.split(':'), cam = cameraBasis(shownCamera), a = list?.split(',').map((k) => atomPosition(+k));
     const pl = kind === 'three' ? P.planeThroughThree(a[0], a[1], a[2], cam) : kind === 'along' ? P.planeAlongBond(a[0], a[1], cam)
       : kind === 'across' ? P.planeAcrossBond(a[0], a[1], cam) : P.planeFacingCamera(cam);

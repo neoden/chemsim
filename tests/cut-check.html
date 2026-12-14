@@ -50,7 +50,7 @@ try {
     for (let y = 0; y < f.size; y++) for (let x = 0; x < f.size; x++) {
       const u = ((x + 0.5) / f.size * 2 - 1) * f.half, v = ((y + 0.5) / f.size * 2 - 1) * f.half;
       const p = [0, 1, 2].map((k) => f.centre[k] + u * f.e1[k] + v * f.e2[k]);
-      const want = cpuField(c.state.result, c.state.molecule.positions, c.state.selected, f.field, p);
+      const want = cpuField(c.state.result, c.state.molecule.positions, c.pageView.orbital, f.field, p);
       maxErr = Math.max(maxErr, Math.abs(want - f.values[y * f.size + x]));
       maxVal = Math.max(maxVal, Math.abs(want));
     }
@@ -77,43 +77,43 @@ try {
     const shown = () => { const url = c.snapshot(); return { url, plane: c.renderer.plane }; };
     // the plane faces the camera and passes the point the view looks at, depth towards the camera
     const faces = (pl) => {
-      const b = cameraBasis(s.camera), t = s.camera.target ?? [0, 0, 0];
-      return !!pl && dot(pl.normal, b.fw) < -1 + 1e-9 && Math.abs(pl.d - dot(pl.normal, t) - s.cut.depth) < 1e-9;
+      const b = cameraBasis(c.pageView.camera), t = c.pageView.camera.target ?? [0, 0, 0];
+      return !!pl && dot(pl.normal, b.fw) < -1 + 1e-9 && Math.abs(pl.d - dot(pl.normal, t) - c.pageView.cut.depth) < 1e-9;
     };
     const off = shown();
-    note(out.controls, 'no cut by default', !s.cut.on && !off.plane && d.getElementById('cut-controls').hidden);
+    note(out.controls, 'no cut by default', !c.pageView.cut.on && !off.plane && d.getElementById('cut-controls').hidden);
     d.getElementById('cut-on').click();
     const on = shown();
-    note(out.controls, '"Cut open" turns the cut on, facing the camera, through the middle of the view', s.cut.on && faces(on.plane) && s.cut.depth === 0 && !d.getElementById('cut-controls').hidden);
+    note(out.controls, '"Cut open" turns the cut on, facing the camera, through the middle of the view', c.pageView.cut.on && faces(on.plane) && c.pageView.cut.depth === 0 && !d.getElementById('cut-controls').hidden);
     note(out.controls, 'the picture changes when the cloud is cut open', on.url !== off.url);
     const limit = c.renderer.scene.planeRadius - 0.5, slider = d.getElementById('cut-depth');
     slider.value = '40';
     slider.dispatchEvent(new w.Event('input', { bubbles: true }));
-    note(out.controls, `the depth slider half way puts the cut ${(s.cut.depth * BOHR_ANGSTROM).toFixed(2)} A towards the camera (expected ${(limit / 2 * BOHR_ANGSTROM).toFixed(2)}), shown as "${d.getElementById('cut-depth-out').textContent}"`,
-      Math.abs(s.cut.depth - limit / 2) < 1e-9 && faces(shown().plane) && d.getElementById('cut-depth-out').textContent.startsWith('+'));
-    const before = s.cut.depth, dist0 = s.camera.distance;
+    note(out.controls, `the depth slider half way puts the cut ${(c.pageView.cut.depth * BOHR_ANGSTROM).toFixed(2)} A towards the camera (expected ${(limit / 2 * BOHR_ANGSTROM).toFixed(2)}), shown as "${d.getElementById('cut-depth-out').textContent}"`,
+      Math.abs(c.pageView.cut.depth - limit / 2) < 1e-9 && faces(shown().plane) && d.getElementById('cut-depth-out').textContent.startsWith('+'));
+    const before = c.pageView.cut.depth, dist0 = c.pageView.camera.distance;
     cv.dispatchEvent(new w.WheelEvent('wheel', { deltaY: -100, shiftKey: true, bubbles: true, cancelable: true }));
-    note(out.controls, `Shift with the wheel up moves the cut ${((before - s.cut.depth) * BOHR_ANGSTROM).toFixed(3)} A deeper and leaves the zoom alone`,
-      Math.abs(before - s.cut.depth - 0.05 * dist0) < 1e-9 && s.camera.distance === dist0);
+    note(out.controls, `Shift with the wheel up moves the cut ${((before - c.pageView.cut.depth) * BOHR_ANGSTROM).toFixed(3)} A deeper and leaves the zoom alone`,
+      Math.abs(before - c.pageView.cut.depth - 0.05 * dist0) < 1e-9 && c.pageView.camera.distance === dist0);
     cv.dispatchEvent(new w.WheelEvent('wheel', { deltaY: 100, bubbles: true, cancelable: true }));
-    note(out.controls, 'the wheel without Shift still zooms', s.camera.distance > dist0);
+    note(out.controls, 'the wheel without Shift still zooms', c.pageView.camera.distance > dist0);
     slider.value = '80';
     slider.dispatchEvent(new w.Event('input', { bubbles: true }));
     for (let i = 0; i < 20; i++) cv.dispatchEvent(new w.WheelEvent('wheel', { deltaY: 300, shiftKey: true, bubbles: true, cancelable: true }));
-    note(out.controls, 'the cut stays inside its disc', Math.abs(s.cut.depth - limit) < 1e-9);
+    note(out.controls, 'the cut stays inside its disc', Math.abs(c.pageView.cut.depth - limit) < 1e-9);
     // turning the view: the cut turns with it
     const fire = (type, x, y) => { const r = cv.getBoundingClientRect(); cv.dispatchEvent(new w.PointerEvent(type, { clientX: r.left + x, clientY: r.top + y, pointerId: 1, bubbles: true })); };
-    const yaw0 = s.camera.yaw;
+    const yaw0 = c.pageView.camera.yaw;
     fire('pointerdown', 60, 60); for (let i = 1; i <= 10; i++) fire('pointermove', 60 + 8 * i, 60); fire('pointerup', 140, 60);
-    note(out.controls, 'dragging turns the view, and the cut turns with it', s.camera.yaw !== yaw0 && faces(shown().plane));
+    note(out.controls, 'dragging turns the view, and the cut turns with it', c.pageView.camera.yaw !== yaw0 && faces(shown().plane));
     d.querySelector('#cut-field [data-v="rho"]').click();
-    note(out.controls, '"Density" puts the density on the face of the cut', s.cut.field === 'rho' && shown().plane.field === 'rho');
+    note(out.controls, '"Density" puts the density on the face of the cut', c.pageView.cut.field === 'rho' && shown().plane.field === 'rho');
     d.getElementById('cut-on').click();
-    note(out.controls, 'unticking "Cut open" removes the cut', !s.cut.on && !shown().plane && d.getElementById('cut-controls').hidden);
+    note(out.controls, 'unticking "Cut open" removes the cut', !c.pageView.cut.on && !shown().plane && d.getElementById('cut-controls').hidden);
   }
   {
-    const w = await openApp('mol=h2o&cut=1&cutfield=rho&cutdepth=-0.3'), s = w.chemsim.state;
-    note(out.controls, 'the cut from the address: cut=1&cutfield=rho&cutdepth=-0.3', s.cut.on && s.cut.field === 'rho' && Math.abs(s.cut.depth * BOHR_ANGSTROM + 0.3) < 1e-9);
+    const w = await openApp('mol=h2o&cut=1&cutfield=rho&cutdepth=-0.3'), c = w.chemsim;
+    note(out.controls, 'the cut from the address: cut=1&cutfield=rho&cutdepth=-0.3', c.pageView.cut.on && c.pageView.cut.field === 'rho' && Math.abs(c.pageView.cut.depth * BOHR_ANGSTROM + 0.3) < 1e-9);
   }
   // ---- pictures
   for (const [q, name] of [

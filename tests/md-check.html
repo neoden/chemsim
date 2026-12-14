@@ -58,7 +58,7 @@ try {
     // called by the app after every frame it shows (a timer here would be starved when the
     // machine is busy)
     c.onShown = () => {
-      const r = s.result, m = s.selected, v = r.coeff.subarray(m * r.nao, (m + 1) * r.nao);
+      const r = s.result, m = c.pageView.orbital, v = r.coeff.subarray(m * r.nao, (m + 1) * r.nao);
       if (prev) {
         let dot = 0, n1 = 0, n2 = 0;
         for (let i = 0; i < r.nao; i++) { dot += v[i] * prev[i]; n1 += v[i] * v[i]; n2 += prev[i] * prev[i]; }
@@ -126,7 +126,7 @@ try {
     field.value = 0.2; field.dispatchEvent(new Event('change'));
     await sleep(200);
     note(`radius set to 0.2 A: the wall stops ${((s.md.wallRadius - far(wall())) * 0.529177).toFixed(2)} A outside the farthest nucleus`, Math.abs(s.md.wallRadius - far(wall()) - 0.5) < 1e-6);
-    const box = d.getElementById('md-wall'), camera = s.camera.distance;
+    const box = d.getElementById('md-wall'), camera = c.pageView.camera.distance;
     box.checked = false; box.dispatchEvent(new Event('change'));
     await sleep(100);
     note(`wall off: no circle, the radius field is disabled`, ring() === 0 && field.disabled);
@@ -137,8 +137,8 @@ try {
     await sleep(1500); // the middle of what is left glides to the centre
     note(`without the wall the atom that flew off is taken out: the scene is ${c.composition()} (${s.molecule.elements.length} atom, charge ${s.molecule.charge}), "${status.slice(0, 40)}…"`,
       dropped && c.composition() === 'He' && s.molecule.charge === 0 && /taken out/.test(status) && d.getElementById('labels').children.length === 1);
-    note(`the run goes on with what is left (${s.md.time.toFixed(0)} fs, running: ${s.md.running}), which is ${(far() * 0.529177).toFixed(2)} A from the centre the view turns about; the zoom is where it was (${camera.toFixed(1)} -> ${s.camera.distance.toFixed(1)} bohr)`,
-      s.md.running && s.md.time > at + 300 && far() < 0.5 && s.camera.distance === camera);
+    note(`the run goes on with what is left (${s.md.time.toFixed(0)} fs, running: ${s.md.running}), which is ${(far() * 0.529177).toFixed(2)} A from the centre the view turns about; the zoom is where it was (${camera.toFixed(1)} -> ${c.pageView.camera.distance.toFixed(1)} bohr)`,
+      s.md.running && s.md.time > at + 300 && far() < 0.5 && c.pageView.camera.distance === camera);
     await report('md-no-wall.png', c.snapshot());
     d.getElementById('md-run').click();
     await sleep(300);

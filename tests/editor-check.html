@@ -28,7 +28,7 @@ try {
   const $ = (id) => d.getElementById(id);
   const status = () => $('status');
   const fire = (type, x, y, extra = {}) => { const r = cv.getBoundingClientRect(); cv.dispatchEvent(new w.PointerEvent(type, { clientX: r.left + x, clientY: r.top + y, pointerId: 1, bubbles: true, ...extra })); };
-  const screen = (k) => { const m = ed.molecule(); return project(m.positions.slice(3 * k, 3 * k + 3), s.camera, cv.clientWidth, cv.clientHeight); };
+  const screen = (k) => { const m = ed.molecule(); return project(m.positions.slice(3 * k, 3 * k + 3), c.pageView.camera, cv.clientWidth, cv.clientHeight); };
   const click = (x, y) => { fire('pointerdown', x, y); fire('pointerup', x, y); };
   const dragTo = (x1, y1, x2, y2) => { fire('pointerdown', x1, y1); for (let i = 1; i <= 6; i++) fire('pointermove', x1 + (x2 - x1) * i / 6, y1 + (y2 - y1) * i / 6); fire('pointerup', x2, y2); };
   const formula = () => c.composition();
@@ -103,9 +103,9 @@ try {
   note(`a click on empty space adds a separate atom with its hydrogens: ${formula()}`, await shown() && formula() === 'H₂CO + H₂O');
   $('edit-undo').click();
   await shown();
-  const yaw = s.camera.yaw;
+  const yaw = c.pageView.camera.yaw;
   dragTo(90, cv.clientHeight - 120, 190, cv.clientHeight - 120);
-  note('dragging empty space turns the view and changes nothing', s.camera.yaw !== yaw && formula() === 'H₂CO');
+  note('dragging empty space turns the view and changes nothing', c.pageView.camera.yaw !== yaw && formula() === 'H₂CO');
   await report('editor-2-built.png', c.snapshot());
 
   // the cloud is drawn when it changes, not whenever the cursor crosses an atom

@@ -40,15 +40,15 @@ try {
     // one molecule, one piece: dragging on a nucleus is just a view rotation
     const w = await openApp('mol=bh3nh3'), c = w.chemsim, s = c.state, cv = w.document.getElementById('view');
     const fire = (type, x, y, extra = {}) => { const r = cv.getBoundingClientRect(); cv.dispatchEvent(new w.PointerEvent(type, { clientX: r.left + x, clientY: r.top + y, pointerId: 1, bubbles: true, ...extra })); };
-    const p0 = Float64Array.from(s.molecule.positions), yaw = s.camera.yaw, [x, y] = project(at(p0, 4), s.camera, cv.clientWidth, cv.clientHeight);
+    const p0 = Float64Array.from(s.molecule.positions), yaw = c.pageView.camera.yaw, [x, y] = project(at(p0, 4), c.pageView.camera, cv.clientWidth, cv.clientHeight);
     fire('pointerdown', x, y); for (let i = 1; i <= 8; i++) fire('pointermove', x + 6 * i, y); fire('pointerup', x + 48, y);
-    note('an intact molecule cannot be pulled apart by hand at rest: dragging on its nucleus turns the view', s.camera.yaw !== yaw && s.molecule.positions.every((v, i) => v === p0[i]));
+    note('an intact molecule cannot be pulled apart by hand at rest: dragging on its nucleus turns the view', c.pageView.camera.yaw !== yaw && s.molecule.positions.every((v, i) => v === p0[i]));
     // the view turns without end: straight down the screen, over the pole and all the way round
-    const fw0 = cameraBasis(s.camera).fw, dots = [];
+    const fw0 = cameraBasis(c.pageView.camera).fw, dots = [];
     fire('pointerdown', 40, 40);
-    for (let i = 1; i <= 80; i++) { fire('pointermove', 40, 40 + 10 * i); dots.push(cameraBasis(s.camera).fw.reduce((t, v, k) => t + v * fw0[k], 0)); }
+    for (let i = 1; i <= 80; i++) { fire('pointermove', 40, 40 + 10 * i); dots.push(cameraBasis(c.pageView.camera).fw.reduce((t, v, k) => t + v * fw0[k], 0)); }
     fire('pointerup', 40, 840);
-    const b = cameraBasis(s.camera), orth = Math.abs(Math.hypot(...b.rt) - 1) + Math.abs(Math.hypot(...b.up) - 1) + Math.abs(b.rt.reduce((t, v, k) => t + v * b.up[k], 0)) + Math.abs(b.rt.reduce((t, v, k) => t + v * b.fw[k], 0));
+    const b = cameraBasis(c.pageView.camera), orth = Math.abs(Math.hypot(...b.rt) - 1) + Math.abs(Math.hypot(...b.up) - 1) + Math.abs(b.rt.reduce((t, v, k) => t + v * b.up[k], 0)) + Math.abs(b.rt.reduce((t, v, k) => t + v * b.fw[k], 0));
     note(`dragging down by 800 px turns the view over the top and on: ${(80 * 10 * 0.008 * 180 / Math.PI).toFixed(0)} degrees, through the opposite side (cos ${Math.min(...dots).toFixed(3)}) and back past the start (cos ${Math.max(...dots.slice(40)).toFixed(3)})`,
       Math.min(...dots) < -0.999 && Math.max(...dots.slice(40)) > 0.999 && orth < 1e-9 && Math.abs(dots.at(-1) - Math.cos(6.4)) < 1e-6);
   }
@@ -56,7 +56,7 @@ try {
     // "BH3 + NH3 apart" is one library entry (one original fragment) made of two pieces
     const w = await openApp('mol=pair'), c = w.chemsim, s = c.state, cv = w.document.getElementById('view');
     const fire = (type, x, y, extra = {}) => { const r = cv.getBoundingClientRect(); cv.dispatchEvent(new w.PointerEvent(type, { clientX: r.left + x, clientY: r.top + y, pointerId: 1, bubbles: true, ...extra })); };
-    const screen = (k) => project(at(s.molecule.positions, k), s.camera, cv.clientWidth, cv.clientHeight);
+    const screen = (k) => project(at(s.molecule.positions, k), c.pageView.camera, cv.clientWidth, cv.clientHeight);
     const cen = (pp, atoms) => [0, 1, 2].map((k) => atoms.reduce((t, a) => t + pp[3 * a + k], 0) / atoms.length);
     let p0 = Float64Array.from(s.molecule.positions), e0 = s.result.energy, [x, y] = screen(4);
     fire('pointerdown', x, y); for (let i = 1; i <= 8; i++) fire('pointermove', x + 5 * i, y - 4 * i); fire('pointerup', x + 40, y - 32);
@@ -76,7 +76,7 @@ try {
   const w = await openApp('mol=bh3&seed=3&temp=300&speed=300'), c = w.chemsim, d = w.document, s = c.state, cv = d.getElementById('view');
   const B = 0, N = 4;
   const fire = (type, x, y, extra = {}) => { const r = cv.getBoundingClientRect(); cv.dispatchEvent(new w.PointerEvent(type, { clientX: r.left + x, clientY: r.top + y, pointerId: 1, bubbles: true, ...extra })); };
-  const screen = (k) => project(at(s.molecule.positions, k), s.camera, cv.clientWidth, cv.clientHeight);
+  const screen = (k) => project(at(s.molecule.positions, k), c.pageView.camera, cv.clientWidth, cv.clientHeight);
   // ---- the second molecule comes from the library
   const sel = d.getElementById('mol2'); sel.value = 'nh3'; sel.dispatchEvent(new w.Event('change'));
   await until(() => s.molecule.nFragments === 2, 5000);
@@ -109,7 +109,7 @@ try {
     for (let round = 0; round < 6 && dist(s.molecule.positions, B, N) > 2.55; round++) {
       const p = s.molecule.positions, b = at(p, B), n = at(p, N), len = Math.hypot(...n.map((v, k) => v - b[k])), e = s.result.energy;
       const goal = b.map((v, k) => v + (n[k] - v) / len * (2.45 / A)); // the point 2.45 A from boron on the B-N line
-      const [x0, y0] = screen(N), [x1, y1] = project(goal, s.camera, cv.clientWidth, cv.clientHeight);
+      const [x0, y0] = screen(N), [x1, y1] = project(goal, c.pageView.camera, cv.clientWidth, cv.clientHeight);
       fire('pointerdown', x0, y0); for (let i = 1; i <= 10; i++) fire('pointermove', x0 + (x1 - x0) * i / 10, y0 + (y1 - y0) * i / 10); fire('pointerup', x1, y1);
       await until(() => s.result.energy !== e, 5000);
     }
@@ -206,10 +206,10 @@ try {
   }
   // ---- paused: the adduct is one molecule now, the hand no longer takes it apart
   {
-    const q0 = Float64Array.from(s.molecule.positions), yaw = s.camera.yaw, [nx, ny] = screen(N);
+    const q0 = Float64Array.from(s.molecule.positions), yaw = c.pageView.camera.yaw, [nx, ny] = screen(N);
     fire('pointerdown', nx, ny); for (let i = 1; i <= 10; i++) fire('pointermove', nx + 8 * i, ny); fire('pointerup', nx + 80, ny);
     await sleep(300);
-    note('on pause, dragging on a nucleus of the finished adduct turns the view: the two former molecules are one piece now', s.camera.yaw !== yaw && s.molecule.positions.every((v, i) => v === q0[i]));
+    note('on pause, dragging on a nucleus of the finished adduct turns the view: the two former molecules are one piece now', c.pageView.camera.yaw !== yaw && s.molecule.positions.every((v, i) => v === q0[i]));
   }
 } catch (e) { out.ok = false; out.error = String(e.stack || e); }
 await report('done.json', JSON.stringify(out, null, 1));

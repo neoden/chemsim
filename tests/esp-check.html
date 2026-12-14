@@ -50,7 +50,7 @@ try {
   // ---- the colours of the surface: the pixel next to where a point of the molecule is seen. want: 'red' (negative) or 'blue' (positive).
   const side = async (w, name, point, want) => {
     const c = w.chemsim, canvas = w.document.getElementById('view'), img = await pixels(c.snapshot());
-    const [x, y] = project(point, c.state.camera, canvas.clientWidth, canvas.clientHeight);
+    const [x, y] = project(point, c.pageView.camera, canvas.clientWidth, canvas.clientHeight);
     // a little to the side: the nuclei shine through as white dots
     const px = Math.round((x + 24) * img.width / canvas.clientWidth), py = Math.round(y * img.height / canvas.clientHeight), at = 4 * (py * img.width + px);
     const [r, g, b] = img.data.subarray(at, at + 3), got = r > b + 40 ? 'red' : b > r + 40 ? 'blue' : 'pale';
@@ -101,11 +101,11 @@ try {
     const top = d.getElementById('equi-out').textContent;
     // Ctrl with the wheel over the picture changes the value; without Ctrl it is the zoom
     const view = d.getElementById('view'), wheel = (ctrlKey) => view.dispatchEvent(new w.WheelEvent('wheel', { deltaY: 700, ctrlKey, bubbles: true, cancelable: true }));
-    const far = c.state.camera.distance;
+    const far = c.pageView.camera.distance;
     wheel(true);
-    const turned = c.state.equiVolts, kept = c.state.camera.distance === far;
+    const turned = c.pageView.equiVolts, kept = c.pageView.camera.distance === far;
     wheel(false);
-    const wheelOk = Math.abs(turned - 10 * Math.exp(-0.7)) < 1e-9 && kept && c.state.camera.distance > far && c.state.equiVolts === turned;
+    const wheelOk = Math.abs(turned - 10 * Math.exp(-0.7)) < 1e-9 && kept && c.pageView.camera.distance > far && c.pageView.equiVolts === turned;
     out.colours.push(`Ctrl and the wheel: 10 V -> ${turned.toFixed(2)} V with the view where it was; the wheel alone zooms and leaves the value${wheelOk ? '' : '  WRONG'}`);
     if (!wheelOk) out.ok = false;
     const good = red > 0.01 && blue > 0.01 && red10 === 0 && blue10 === 0 && top === '±10.0 V';
@@ -115,7 +115,7 @@ try {
   {
     // a fluoride ion: the surface of -3 V is a sphere of radius 1/V, a little less for the size of the cloud
     const w = await openApp('mol=f-&view=equi&ev=3&canvas=900x700'), c = w.chemsim;
-    c.state.camera.distance = 34;
+    c.pageView.camera.distance = 34;
     const img = await pixels(c.snapshot()), row = Math.round(img.height / 2);
     let left = img.width, right = 0;
     for (let x = 0; x < img.width; x++) { const at = 4 * (row * img.width + x); if (img.data[at] > img.data[at + 2] + 60) { left = Math.min(left, x); right = x; } }
@@ -130,7 +130,7 @@ try {
     'mol=h2o&view=equi&ev=1.5', 'mol=bh3&view=equi', 'mol=c6h6&view=equi&ev=0.3', 'mol=h2so4&second=f-&view=equi&ev=3']) {
     const w = await openApp(q + '&canvas=900x700'), name = (q.includes('view=equi') ? 'equi-' : 'esp-') + decodeURIComponent(q).replace(/mol=|second=|yaw=.*|cut=.*|view=.*/g, '').replace(/[^a-z0-9+-]+/g, '') + '.png';
     await report(name, w.chemsim.snapshot());
-    out.pictures.push(`${name}: full colour at ${(w.chemsim.state.espScale * 27.211386).toFixed(2)} V, potential grid ${w.chemsim.renderer.esp.n}`);
+    out.pictures.push(`${name}: full colour at ${(w.chemsim.pageView.espScale * 27.211386).toFixed(2)} V, potential grid ${w.chemsim.renderer.esp.n}`);
   }
 } catch (e) {
   out.ok = false; out.error = String(e.stack || e);
