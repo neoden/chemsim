@@ -31,7 +31,7 @@
 //   { type: 'relax', cmd: 'start', session, numbers, positions, charge, etemp, unpaired }   geometry optimization
 //   { type: 'relax', cmd: 'stop' }
 //   { type: 'port', port }                one end of a channel to the picture's worker (view-worker.js)
-//   { type: 'api', id, session, do, ... }  a request of an agent through window.chemsim (main.js):
+//   { type: 'api', id, session, do, ... }  a request of an agent through window.chemsim (agent.js):
 //        observe { queries }, intervene { actions }, status, events { since }, journal, save_world;
 //        answered with { type: 'api', id, ... }. What an agent does is journalled as 'ai'.
 // Messages out: compute results (with the request's id) and { type: 'relax-frame', session,
@@ -259,7 +259,7 @@ async function drop(msg) {
   await frame({ kept: msg.keep, charge: msg.charge, unpaired: msg.unpaired });
 }
 
-// ---- requests of an agent (window.chemsim in main.js)
+// ---- requests of an agent (window.chemsim, agent.js)
 const AI = 'ai';
 // which atoms there are, for the page to rebuild its picture of the scene from
 const sceneOf = (w) => ({
