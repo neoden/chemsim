@@ -53,7 +53,7 @@ world (whether `water` names a fragment of it) is told when it is used.
   `Session::intervene` takes an `Action`, and whatever is refused comes back as an `Error`.
 - `src/json.rs` is for hosts that send and receive text: it reads their JSON into those
   types, calls the session, and writes the result back. Every refusal has one shape there:
-  `{ at, error, candidates? }`.
+  `{ at, error, kind, candidates? }`.
 
 ## Every amount comes with its unit
 
@@ -148,17 +148,55 @@ temperature, say).
   world written by hand has none, and its bonds are judged afresh.
 - **The charge of the world is said once.** A molecule says its own `charge`, and `add`
   changes the charge of the world by it; `add` has no `world_charge`. `remove` says the
-  `charge` the atoms take with them, and the charge of the world falls by it. What goes into
-  the journal is unchanged: the resolved `add` and `remove` carry the charge of the world
-  outright.
-- **The spin is said only when it is unusual.** `world_unpaired` of `add` and `remove` may be
-  left out. Then adding brings the fewest unpaired electrons the molecule can have (none, or
-  one if its electrons are odd in number) on top of those the world has, and removing takes
-  that many away. What was taken is in what the action resolved to.
+  `charge` the atoms take with them, and the charge of the world falls by it. The
+  resolved actions carry the charge of the world outright.
+- **No action is written in two forms.** What `add` and `remove` resolve to is written
+  `add_atoms` and `remove_atoms`. `remove` with a list of `atoms` in place of `what` is
+  refused as an unknown field, not read as the other form.
+- **`add` and `remove` do not say the spin of the world.** Adding brings the fewest unpaired
+  electrons the molecule can have (none, or one if its electrons are odd in number) on top
+  of those the world has, and removing takes that many away. The report says what the world
+  has then. Where two radicals should pair up, `set` with `world_unpaired` says so. So each
+  of the two actions speaks of the part only, never of the world after.
 - **The engine names atoms and fragments.** `add` has no `ids`: a new atom is called by the
   symbol of its element and the next number no atom of that element has had (`H7`). `as` may
   be left out: the fragment is then called as the molecule is, or by its formula in small
-  letters, with `#2`, `#3` while the name is taken. The report of `add` says both.
+  letters, always with a number: `nh3_1`, then `nh3_2`. The report of `add` says both.
+- **No two names differ only by case.** `h2` a molecule beside `H2` an atom is refused. A
+  name that is right but for its case is refused with the right one: `"NH3" is neither an
+  atom nor a fragment of this world; it has nh3`.
+- **A composition is compared by what it says.** In a condition, `"is": "NH3 + BH3"` holds
+  for the composition the engine writes `H3N + BH3`: the order of the elements and of the
+  pieces does not matter. What is not a composition is refused when the program is read.
+- **A step with `when` happens once.** `"repeat": true` makes it happen every time its
+  condition becomes true again; there is no `once`. A step that makes a mark cannot repeat.
+- **A mark is made once.** Making it again is refused and says when it was made.
+- **A condition is checked against what its query answers when the program is read.** A
+  `field` the answer does not have and a limit of another kind are refused at the start:
+  `the answer to "energy" has no field "kinetik"; it has: potential, kinetic, total`.
+- **Every boundary taken is one step.** What the program does at time zero is done when the
+  session starts, and is `Session::boundary_at_start`. In the JavaScript engine the first
+  boundary taken was the start itself, so three calls made two steps.
+- **A run that has ended can go on** (`Session::go_on_past_the_end`): its end no longer
+  counts.
+- **A molecule's own bonds are not events.** `add` reports the change of composition, not a
+  "bond formed" for every bond the molecule came with.
+- **The query for the angle of an axis is `axis_angle`,** not `axis`: it answers an angle.
+- **A refusal says whose it is.** In JSON it has `kind`: `scenario`, `action` and `selector`
+  are mistakes in what was asked; `calculator` is the calculator failing.
+- **The command fails when the run does.** `chemsim run` exits with a failure when the run
+  stalled or failed, after writing what it was asked to write.
+- **A world always knows its bonds.** They are judged when the world is made and whenever
+  its atoms move, and a saved world always has `state.bonds`. Asking never changes a world.
+- **What there is can be asked for.** `["world"]` answers the charge, the unpaired
+  electrons, the atoms and the fragments; `["model"]` the model as it stands; `["run"]` the
+  state of the run, when it started and its marks.
+- **Nothing is passed over in silence.** `side` of `push` without `impact` is refused; an
+  `anchor` of `place` that is not among the moved atoms is refused; `contacts` of one set
+  that is the whole world is refused; `shake` says in its report which items it did not
+  shake and why.
+- **A saved world keeps the molecules a scenario names,** and a scenario may have
+  `molecules` beside a ready `world`, so `add` by name works after loading.
 - **`push` moves only what it pushes.** `what` is sent at `toward` with the collision
   energy `energy`: the kinetic energy of its motion relative to the target, as the target
   moves now. The target is left as it was, and the motion inside `what` is kept. In the
@@ -192,17 +230,33 @@ temperature, say).
   what the clock of the world shows then does not matter. In the JavaScript engine `at_fs`
   and the end went by the clock of the world and `within_fs` by the start of the run, so a
   program run on a world saved at 500 fs did its early steps at once.
+- **A condition that cannot be asked is a mistake, not a "no".** A condition that names an
+  atom the world does not have, a field the answer does not have, or a limit of another kind
+  fails the run, as an action would. In the JavaScript engine it counted as not holding: its
+  `else` was done at the deadline, and `not` made a "yes" of it.
+- **A condition has a third answer: it cannot be told now.** When the calculator fails on a
+  question, the condition is neither true nor false at that boundary. Nothing fires, `not`
+  of it cannot be told either, and it is asked again at the next boundary.
+- **`collision` and `interaction` refuse sets they cannot compare:** an empty one, two that
+  share atoms, the whole world against nothing.
+- **Parts of a charged world keep their charge.** `interaction` and `part` read the charges
+  of the parts from the whole world. Two parts that are not all of it are computed together
+  with the charge the world gives them, not as a neutral pair.
 - **`else` is for a condition that never came.** A step with `within` does its `else` only if
-  its condition has not come true once by that time. In the JavaScript engine a step without
-  `once` did its `else` at the deadline whenever the condition was not just then becoming
+  its condition has not come true once by that time. In the JavaScript engine a step that
+  repeats did its `else` at the deadline whenever the condition was not just then becoming
   true, also after it had come.
 - **A replayed run keeps its authors.** A step of a program may say who did it (`by`); a
   journal is written with it, and replaying the journal writes the same authors again.
 - **A saved world keeps the number of its step,** so a world that is loaded goes on counting.
-- **`shake` is told the charges of its molecules.** It runs each molecule on its own and
-  needs its charge and spin: `"charges": [1, -1]` and `"unpaired": [0, 0]`, one number for
-  each molecule of `what`. Not told, a molecule is taken as neutral with the fewest unpaired
-  electrons. A fragment no longer remembers the charge of the molecule it came as.
+- **`shake` takes `molecules`, a list, and each item is one molecule.** The field is not
+  `what`, because everywhere else a list of selectors is all their atoms together. An item
+  may itself be a list of atoms that make one molecule.
+- **`shake` knows the charges of its molecules.** It runs each molecule on its own and
+  needs its charge and spin. Not told, it takes the charge each has in the world, read from
+  the charges of its atoms, and the fewest unpaired electrons that allows; the report says
+  what it took. `"charges": [1, -1]` and `"unpaired": [0, 0]` say otherwise, one number for
+  each molecule. A fragment no longer remembers the charge of the molecule it came as.
 - **A frame has its orbitals when it is asked for with them** (`Session::frame_with_orbitals`):
   their energies, occupations, coefficients and the shells of functions they are built of,
   with the p functions in the order x, y, z. As in the JavaScript engine they come from a
@@ -214,7 +268,10 @@ temperature, say).
 ## What a scenario cannot be checked for at the start
 
 What the program checks at the start is the shape of everything in it. Whether its names
-exist in the world it will meet is known only when its steps come.
+exist in the world it will meet is known only when its steps come. A step that then names
+what the world does not have fails the run, be it in an action or in a condition, and the
+failure says where: `program.steps[1].when: ["distance","lefft","right"]: "lefft" is neither
+an atom nor a fragment of this world`.
 
 ## The documents of the format are not updated yet
 

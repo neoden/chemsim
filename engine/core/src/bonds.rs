@@ -10,9 +10,9 @@
 //! For example B–N, with radii summing to 1.55 Å, forms at 1.86 Å and breaks at 2.25 Å; the
 //! adduct has 1.66 Å. H–H forms at 1.0 Å and breaks at 1.25 Å.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use crate::units::bohr_to_angstrom;
+use crate::units::{bohr_to_angstrom, Element};
 use crate::vector::{distance, Vec3};
 use crate::world::Atom;
 
@@ -229,7 +229,11 @@ pub fn formula(atoms: &[Atom], indices: &[usize]) -> String {
             None => counts.push((symbol, 1)),
         }
     }
+    formula_of_counts(counts)
+}
 
+/// A formula in Hill order from how many atoms of each element there are.
+fn formula_of_counts(mut counts: Vec<(&str, usize)>) -> String {
     let has_carbon = counts.iter().any(|(symbol, _)| *symbol == "C");
     let hill_rank = |symbol: &str| match symbol {
         "C" if has_carbon => 0,
@@ -250,6 +254,77 @@ pub fn formula(atoms: &[Atom], indices: &[usize]) -> String {
         }
     }
     text
+}
+
+/// A formula as somebody wrote it, in the engine's own order of elements: `NH3` is `H3N`.
+/// `None` if the text is not a formula of elements the engine has.
+pub fn formula_in_hill_order(written: &str) -> Option<String> {
+    let characters: Vec<char> = written.chars().collect();
+    let mut counts: Vec<(&str, usize)> = Vec::new();
+    let mut at = 0;
+    while at < characters.len() {
+        // An element: a capital letter and, if what follows is small letters, those too.
+        if !characters[at].is_ascii_uppercase() {
+            return None;
+        }
+        let mut end = at + 1;
+        while end < characters.len() && characters[end].is_ascii_lowercase() {
+            end += 1;
+        }
+        let symbol: String = characters[at..end].iter().collect();
+        let element = Element::from_symbol(&symbol)?;
+        at = end;
+
+        // How many of it: digits, or one if there are none.
+        while end < characters.len() && characters[end].is_ascii_digit() {
+            end += 1;
+        }
+        let digits: String = characters[at..end].iter().collect();
+        let count = if digits.is_empty() {
+            1
+        } else {
+            digits.parse::<usize>().ok().filter(|count| *count > 0)?
+        };
+        at = end;
+
+        match counts
+            .iter_mut()
+            .find(|(known, _)| *known == element.symbol())
+        {
+            Some((_, known_count)) => *known_count += count,
+            None => counts.push((element.symbol(), count)),
+        }
+    }
+    if counts.is_empty() {
+        return None;
+    }
+    Some(formula_of_counts(counts))
+}
+
+/// What a composition says, whatever way it was written: how many pieces of each formula.
+///
+/// `"NH3 + BH3"`, `"BH3 + H3N"` and `"H3N + BH3"` say the same and read the same. `None` if
+/// the text is not a composition.
+pub fn pieces_of_composition(written: &str) -> Option<BTreeMap<String, usize>> {
+    let mut pieces = BTreeMap::new();
+    if written.trim().is_empty() {
+        // A world without atoms has no pieces.
+        return Some(pieces);
+    }
+    for part in written.split('+') {
+        let part = part.trim();
+        // "2 H2O": a number of equal pieces, then the formula.
+        let (count, written_formula) = match part.split_once(' ') {
+            Some((count, rest)) => (count.parse::<usize>().ok()?, rest.trim()),
+            None => (1, part),
+        };
+        if count == 0 {
+            return None;
+        }
+        let piece_formula = formula_in_hill_order(written_formula)?;
+        *pieces.entry(piece_formula).or_insert(0) += count;
+    }
+    Some(pieces)
 }
 
 /// The formulas of the pieces, equal ones counted: `"H3N + BH3"`, `"2 H2O"`.
@@ -311,7 +386,35 @@ pub fn bond_changes(atoms: &[Atom], before: &BondGraph, after: &BondGraph) -> Ve
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::units::{angstrom_to_bohr, Element};
+    use crate::units::angstrom_to_bohr;
+
+    #[test]
+    fn a_formula_is_read_in_any_order_and_written_in_one() {
+        assert_eq!(formula_in_hill_order("NH3").as_deref(), Some("H3N"));
+        assert_eq!(formula_in_hill_order("H3N").as_deref(), Some("H3N"));
+        assert_eq!(formula_in_hill_order("OH2").as_deref(), Some("H2O"));
+        // With carbon: carbon, hydrogen, then the rest.
+        assert_eq!(formula_in_hill_order("OHCH3").as_deref(), Some("CH4O"));
+        assert_eq!(formula_in_hill_order("ClNa").as_deref(), Some("ClNa"));
+        for not_a_formula in ["", "nh3", "Xx2", "H0", "N H3", "ammonia"] {
+            assert_eq!(
+                formula_in_hill_order(not_a_formula),
+                None,
+                "{not_a_formula}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_composition_says_how_many_pieces_of_each_formula() {
+        let read = |written: &str| pieces_of_composition(written).unwrap();
+        assert_eq!(read("NH3 + BH3"), read("BH3 + H3N"));
+        assert_eq!(read("2 H2O"), read("H2O + OH2"));
+        assert_ne!(read("2 H2O"), read("H2O"));
+        assert!(read("").is_empty(), "a world without atoms");
+        assert_eq!(pieces_of_composition("two H2O"), None);
+        assert_eq!(pieces_of_composition("H2O +"), None);
+    }
 
     fn atoms(symbols: &[&str]) -> Vec<Atom> {
         symbols

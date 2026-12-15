@@ -81,8 +81,8 @@ fn the_example_builds_the_world_it_describes() {
 
     // place and orient do what they say.
     assert!((number(&mut session, json!(["distance", "B1", "N1"])) - 3.2).abs() < 1e-9);
-    assert!(number(&mut session, json!(["axis", "nh3.lp", "B1"])) < 1e-6);
-    assert!(number(&mut session, json!(["axis", "bh3.normal", "N1"])) < 1e-6);
+    assert!(number(&mut session, json!(["axis_angle", "nh3.lp", "B1"])) < 1e-6);
+    assert!(number(&mut session, json!(["axis_angle", "bh3.normal", "N1"])) < 1e-6);
 
     // push with energy 0 sets the relative motion of the centres to zero.
     let collision = json::observe(&mut session, &json!(["collision", "nh3", "bh3"]));
@@ -129,7 +129,7 @@ fn a_query_that_needs_one_atom_lists_the_candidates() {
     assert!(ambiguous["error"].as_str().unwrap().contains("ambiguous"));
     assert_eq!(ambiguous["candidates"], json!(["H1", "H2", "H3"]));
 
-    let planar = json::observe(&mut session, &json!(["axis", "bh3.lp", "N1"]));
+    let planar = json::observe(&mut session, &json!(["axis_angle", "bh3.lp", "N1"]));
     assert!(
         planar["error"].as_str().unwrap().contains("planar"),
         "{planar}"
@@ -253,7 +253,6 @@ fn the_same_scenario_runs_the_same_twice_and_its_journal_replays_it() {
             { "at": fs(40), "do": { "op": "set", "thermostat": { "temperature": kelvin(500) } } },
             {
                 "when": { "ask": ["distance", "B1", "N1"], "below": angstrom(3.0), "hold": fs(5) },
-                "once": true,
                 "do": { "op": "mark", "name": "close" }
             }
         ]
@@ -324,10 +323,8 @@ fn a_saved_world_loads_to_the_bit_and_goes_on_within_the_accuracy_of_the_calcula
         "the thermostat's stream goes on"
     );
 
-    // The loaded session takes the boundary it starts at first; then both step alike. The
-    // electrons the calculator starts each step from are not part of a saved world, so the
-    // two runs part by as much as the calculator's own accuracy allows.
-    loaded.next_boundary();
+    // Both step alike. The electrons the calculator starts each step from are not part of a
+    // saved world, so the two runs part by as much as the calculator's own accuracy allows.
     for _ in 0..100 {
         session.next_boundary();
         loaded.next_boundary();
@@ -356,7 +353,7 @@ fn shaking_gives_thermal_molecules_in_the_same_arrangement() {
     let mut shaken = start(&example(), &[("shake", 200.0)]);
 
     assert!((number(&mut shaken, json!(["distance", "B1", "N1"])) - 3.2).abs() < 1e-9);
-    assert!(number(&mut shaken, json!(["axis", "nh3.lp", "B1"])) < 1e-6);
+    assert!(number(&mut shaken, json!(["axis_angle", "nh3.lp", "B1"])) < 1e-6);
     let bond_rigid = number(&mut rigid, json!(["distance", "N1", "H1"]));
     let bond_shaken = number(&mut shaken, json!(["distance", "N1", "H1"]));
     assert!(

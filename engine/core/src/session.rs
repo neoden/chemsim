@@ -39,7 +39,6 @@ use crate::scenario::{
     Record, Scenario, WrittenAction, WrittenBeginning, WrittenEnd, WrittenMeta, WrittenProgram,
     WrittenScenario, WrittenStep, FORMAT,
 };
-use crate::select::remembered_bonds;
 use crate::vector::Vec3;
 use crate::world::{Moment, World};
 
@@ -119,8 +118,17 @@ impl Engine {
             parameters: scenario.parameters,
         };
         let run = Run::new(beginning, scenario.program.steps.len(), world.moment());
-        Ok(Session {
+        let at_start = Boundary {
+            at: world.moment(),
+            events: Vec::new(),
+            triggered: Vec::new(),
+            applied: Vec::new(),
+            errors: Vec::new(),
+            run: RunState::Running,
+        };
+        let mut session = Session {
             world,
+            at_start,
             calculation: Some(calculation),
             program: Arc::new(scenario.program),
             run,
@@ -128,7 +136,11 @@ impl Engine {
             calculators,
             molecules: scenario.molecules,
             build_name: self.build_name.clone(),
-        })
+        };
+        // The program sees the world before the first step: what it does at time zero is
+        // done here, so that every boundary taken afterwards is one step further.
+        session.at_start = session.run_program_at_boundary(Vec::new());
+        Ok(session)
     }
 
     /// Compares the world with what the scenario recorded about itself.
@@ -170,6 +182,8 @@ impl Engine {
 
 pub struct Session {
     world: World,
+    /// What the program did at the start, before any step.
+    at_start: Boundary,
     /// What was computed for the world as it stands: the forces a step starts from and the
     /// energy. `None`: the world was changed since, and it is computed again when next
     /// needed. Every change of the world goes through [`Session::apply`], which lets go of
@@ -217,7 +231,7 @@ fn events_of_change(
     composition_before: &str,
 ) -> Vec<Event> {
     let at = world.moment();
-    let bonds_now = world.bonds.as_ref().expect("the bonds have been judged");
+    let bonds_now = world.bonds();
     // The bonds of atoms that have left the world did not break: the atoms left.
     let bonds_before = bonds_before.among_present(&world.atoms);
 
@@ -312,7 +326,25 @@ impl Session {
     /// Whether the program names an end. A run without one goes on for as long as boundaries
     /// are taken: it is for the loop outside to stop.
     pub fn has_an_end(&self) -> bool {
-        self.program.end.is_some()
+        self.program.end.is_some() && !self.run.past_the_end
+    }
+
+    /// The boundary at the start of the run, before any step: what the program did at time
+    /// zero. Every boundary [`Session::next_boundary`] gives is one step after the last.
+    pub fn boundary_at_start(&self) -> &Boundary {
+        &self.at_start
+    }
+
+    /// Lets a run that has ended go on: the end its program names no longer counts, and the
+    /// run goes on for as long as boundaries are taken. The steps of the program that have
+    /// not happened yet may still happen. Returns whether the run had ended.
+    pub fn go_on_past_the_end(&mut self) -> bool {
+        let had_ended = matches!(self.run.state, RunState::Ended);
+        if had_ended {
+            self.run.past_the_end = true;
+            self.run.state = RunState::Running;
+        }
+        had_ended
     }
 
     /// The molecules of the scenario, which a live `add` may name.
@@ -327,18 +359,14 @@ impl Session {
 
     /// Takes the next boundary of the run: one step of physics, then the program.
     ///
-    /// The first call gives the boundary the world starts at, so that the program sees it
-    /// before any step. `None`: the run does not go on; [`Session::state`] says why. A run
+    /// Every call that gives a boundary has taken one step: the boundary at the start, where
+    /// the program first sees the world, is [`Session::boundary_at_start`]. `None`: the run
+    /// does not go on; [`Session::state`] says why. A run
     /// that stalled on the calculator stays stalled until [`Session::retry_after_stall`].
     pub fn next_boundary(&mut self) -> Option<Boundary> {
         if !self.run.state.is_running() {
             return None;
         }
-        let program_has_seen_this_boundary = self.run.last_boundary_step == Some(self.world.step);
-        if !program_has_seen_this_boundary {
-            return Some(self.run_program_at_boundary(Vec::new()));
-        }
-
         match self.advance() {
             Ok(events) => Some(self.run_program_at_boundary(events)),
             Err(stall) => {
@@ -371,6 +399,9 @@ impl Session {
 
     /// Answers a query about the world at this boundary.
     pub fn observe(&mut self, query: &Query) -> Result<Answer> {
+        if matches!(query, Query::Run) {
+            return Ok(self.describe_run());
+        }
         ask(
             &mut self.world,
             self.calculation.as_ref(),
@@ -471,6 +502,21 @@ impl Session {
         Some(calculation.potential_energy)
     }
 
+    /// The answer to the query `run`: the state of the run, when it started, its marks, and
+    /// whether its program names an end.
+    fn describe_run(&self) -> Answer {
+        let mut answer = serde_json::to_value(&self.run.state).expect("a state is plain data");
+        answer["started"] = serde_json::json!(self.run.started_at);
+        answer["marks"] = serde_json::json!(self.run.marks);
+        answer["has_an_end"] = serde_json::json!(self.has_an_end());
+        Answer {
+            answer,
+            rule: None,
+            distance: None,
+            warning: None,
+        }
+    }
+
     /// The world as a scenario with an empty program: hand it on, or start from it again.
     pub fn save_world(&self) -> WrittenScenario {
         let world = &self.world;
@@ -478,6 +524,7 @@ impl Session {
             format: FORMAT,
             parameters: BTreeMap::new(),
             model: world.model.clone(),
+            molecules: self.molecules.clone(),
             world: Some(world.to_section()),
             setup: None,
             program: WrittenProgram::default(),
@@ -517,6 +564,8 @@ impl Session {
             format: FORMAT,
             parameters: BTreeMap::new(),
             model: run.beginning.model.clone(),
+            // A journal has every molecule that was added in its resolved actions.
+            molecules: NamedMolecules::new(),
             world: run.beginning.world.clone(),
             setup: (!starts_from_a_world).then(|| run.beginning.setup.clone()),
             program: WrittenProgram {
@@ -561,13 +610,13 @@ impl Session {
                 Err(failure) => return Err(stall(world, failure)),
             },
         };
-        let bonds_before = remembered_bonds(world).clone();
+        let bonds_before = world.bonds().clone();
         let composition_before = composition_of(world, &bonds_before);
         if let Err(failure) = step(world, calculation, calculator) {
             return Err(stall(world, failure));
         }
         let bonds_now = BondGraph::judge(&world.atoms, &world.positions, Some(&bonds_before));
-        world.bonds = Some(bonds_now);
+        world.bonds = bonds_now;
         Ok(events_of_change(world, &bonds_before, &composition_before))
     }
 
@@ -582,7 +631,15 @@ impl Session {
         };
 
         if let Action::Mark(mark) = action {
-            self.run.marks.entry(mark.name.clone()).or_insert(at);
+            // A mark names one moment. Made again it would name nothing new, and whoever
+            // made it would not know.
+            if let Some(made) = self.run.marks.get(&mark.name) {
+                return Err(Error::action(format!(
+                    "mark \"{}\" was made at {} fs: a mark is made once",
+                    mark.name, made.time_fs
+                )));
+            }
+            self.run.marks.insert(mark.name.clone(), at);
             let entries = vec![entry(Done::Mark(mark.name.clone()))];
             self.run.journal.extend(entries.iter().cloned());
             return Ok(Applied {
@@ -595,7 +652,7 @@ impl Session {
             });
         }
 
-        let bonds_before = remembered_bonds(&mut self.world).clone();
+        let bonds_before = self.world.bonds().clone();
         let composition_before = composition_of(&self.world, &bonds_before);
         let outcome = perform(&mut self.world, &mut self.calculators, action, want_report)?;
         // What was computed held for the world as it was.
@@ -613,7 +670,22 @@ impl Session {
             .map(|resolved| entry(Done::Action(resolved.clone())))
             .collect();
         self.run.journal.extend(entries.iter().cloned());
-        let events = events_of_change(&self.world, &bonds_before, &composition_before);
+        let mut events = events_of_change(&self.world, &bonds_before, &composition_before);
+        // A molecule comes with its bonds. They did not form in this world, and are no news.
+        let brought: Vec<&String> = outcome
+            .resolved
+            .iter()
+            .filter_map(|resolved| match resolved {
+                ResolvedAction::Add { atoms, .. } => Some(atoms),
+                _ => None,
+            })
+            .flatten()
+            .map(|atom| &atom.id)
+            .collect();
+        events.retain(|event| match &event.kind {
+            EventKind::BondFormed { atoms } => !atoms.iter().all(|id| brought.contains(&id)),
+            _ => true,
+        });
         self.run.events.extend(events.iter().cloned());
         Ok(Applied {
             outcome,
@@ -640,26 +712,27 @@ impl Session {
                 continue;
             }
             if let Err(error) = self.run_program_step(number, program_step, &mut boundary) {
-                // An action of the program could not be carried out: the run cannot go on.
-                boundary.errors.push(error.message.clone());
-                self.run.state = RunState::Failed {
-                    failure: error.message,
-                };
+                // An action of the program could not be carried out, or a condition could
+                // not be asked of this world: the run cannot go on. The error says where.
+                let message = format!("program.steps[{number}].{}", error.message);
+                boundary.errors.push(message.clone());
+                self.run.state = RunState::Failed { failure: message };
                 break;
             }
         }
 
-        let end_has_come = program.end.as_ref().is_some_and(|end| {
-            end.is_reached(
-                &self.run.marks,
-                self.run.started_at.time_fs,
-                self.world.time_fs,
-            )
-        });
+        let end_counts = !self.run.past_the_end;
+        let end_has_come = end_counts
+            && program.end.as_ref().is_some_and(|end| {
+                end.is_reached(
+                    &self.run.marks,
+                    self.run.started_at.time_fs,
+                    self.world.time_fs,
+                )
+            });
         if end_has_come && self.run.state.is_running() {
             self.run.state = RunState::Ended;
         }
-        self.run.last_boundary_step = Some(self.world.step);
         boundary.run = self.run.state.clone();
         boundary
     }
@@ -679,14 +752,14 @@ impl Session {
             Trigger::AtTime { at_fs } => {
                 if time_has_come(since_start_fs, *at_fs) {
                     self.run.progress[number].finished = true;
-                    self.apply_all(actions, author, boundary)?;
+                    self.apply_all(actions, "do", author, boundary)?;
                 }
             }
             Trigger::AfterMark { mark, plus_fs } => {
                 let time_of_mark = self.run.marks.get(mark).map(|made| made.time_fs);
                 if time_of_mark.is_some_and(|made_fs| time_has_come(now_fs - made_fs, *plus_fs)) {
                     self.run.progress[number].finished = true;
-                    self.apply_all(actions, author, boundary)?;
+                    self.apply_all(actions, "do", author, boundary)?;
                 }
             }
             Trigger::When {
@@ -703,6 +776,10 @@ impl Session {
                     "",
                     &mut boundary.errors,
                 );
+                // `None`: the calculator could not tell. That is not a yes, and not the
+                // moment the condition stopped holding either: nothing happens.
+                let holds = holds.map_err(|error| error.in_context("when"))?;
+                let holds = holds == Some(true);
                 // The earliest moment any part of the condition began to hold.
                 let began_at =
                     progress
@@ -729,7 +806,7 @@ impl Session {
                     if *once {
                         progress.finished = true;
                     }
-                    self.apply_all(actions, author, boundary)?;
+                    self.apply_all(actions, "do", author, boundary)?;
                 } else if let Some(deadline) = deadline {
                     // The deadline is for the condition to come true at all. Once it has,
                     // the deadline is met for good, whatever the condition does afterwards.
@@ -742,7 +819,7 @@ impl Session {
                             began_at: None,
                             deadline_passed: true,
                         });
-                        self.apply_all(&deadline.otherwise, author, boundary)?;
+                        self.apply_all(&deadline.otherwise, "else", author, boundary)?;
                     }
                 }
             }
@@ -750,9 +827,24 @@ impl Session {
         Ok(())
     }
 
-    fn apply_all(&mut self, actions: &[Action], by: &str, boundary: &mut Boundary) -> Result<()> {
-        for action in actions {
-            let applied = self.apply(action, by, false)?;
+    /// Applies the actions of a step of the program: those of its `do` or of its `else`,
+    /// which `list` names. An action that cannot be done is refused with its place.
+    fn apply_all(
+        &mut self,
+        actions: &[Action],
+        list: &str,
+        by: &str,
+        boundary: &mut Boundary,
+    ) -> Result<()> {
+        for (number, action) in actions.iter().enumerate() {
+            let place = if actions.len() == 1 {
+                format!("{list} ({})", action.name())
+            } else {
+                format!("{list}[{number}] ({})", action.name())
+            };
+            let applied = self
+                .apply(action, by, false)
+                .map_err(|error| error.in_context(&place))?;
             boundary.applied.extend(applied.entries);
             boundary.events.extend(applied.events);
         }
@@ -843,20 +935,34 @@ mod tests {
         let error = start_with(&scenario, &[]).err().unwrap();
         assert_eq!(
             error.message,
-            "setup[1] (add): two fragments are called left"
+            "setup[1] (add): two fragments are called left, or differ only by case"
         );
     }
 
     #[test]
-    fn the_run_ends_at_its_time_and_the_first_boundary_is_the_start() {
+    fn the_run_ends_at_its_time_and_every_boundary_is_a_step() {
         let mut session = start(&two_hydrogens());
+        assert_eq!(session.boundary_at_start().at.step, 0);
         let boundaries = run_to_the_end(&mut session);
-        assert_eq!(boundaries[0].at.step, 0);
-        assert_eq!(boundaries.len(), 41, "the start and 40 steps of 0.5 fs");
+        assert_eq!(
+            boundaries[0].at.step, 1,
+            "the first boundary taken is one step on"
+        );
+        assert_eq!(boundaries.len(), 40, "40 steps of 0.5 fs");
         assert_eq!(boundaries.last().unwrap().run, RunState::Ended);
         assert_eq!(session.state(), &RunState::Ended);
         assert!((session.world().time_fs() - 20.0).abs() < 1e-9);
         assert!(session.next_boundary().is_none());
+
+        // A run that has ended can be told to go on: its end no longer counts.
+        assert!(session.go_on_past_the_end());
+        assert!(!session.has_an_end());
+        for _ in 0..4 {
+            let boundary = session.next_boundary().unwrap();
+            assert_eq!(boundary.run, RunState::Running);
+        }
+        assert!((session.world().time_fs() - 22.0).abs() < 1e-9);
+        assert!(!session.go_on_past_the_end(), "it had not ended again");
     }
 
     #[test]
@@ -878,7 +984,7 @@ mod tests {
             "steps": [
                 {
                     "when": { "ask": ["distance", "left", "right"], "below": angstrom(0.01) },
-                    "once": true, "within": fs(20),
+                    "within": fs(20),
                     "do": { "op": "mark", "name": "impossible" },
                     "else": { "op": "mark", "name": "late" }
                 },
@@ -914,21 +1020,24 @@ mod tests {
     fn a_deadline_that_was_met_does_not_do_its_else() {
         let mut scenario = two_hydrogens();
         // The two atoms are bonded from the start, so the condition comes true at once and
-        // then goes on holding: it never "becomes true again", and at 4 fs it is not firing.
+        // then goes on holding. The step repeats, so it is still there at 4 fs; but the
+        // condition never "becomes true again", and at 4 fs it is not firing.
         scenario["program"] = json!({
             "end": { "at": fs(10) },
             "steps": [{
                 "when": { "ask": ["bond", "H1", "H2"], "is": true },
+                "repeat": true,
                 "within": fs(4),
-                "do": { "op": "mark", "name": "seen" },
+                "do": { "op": "set", "thermostat": { "temperature": kelvin(350) } },
                 "else": { "op": "mark", "name": "never seen" }
             }]
         });
         let mut session = start(&scenario);
         let boundaries = run_to_the_end(&mut session);
 
+        let thermostat = session.world().model().dynamics.thermostat.clone().unwrap();
+        assert_eq!(thermostat.temperature_kelvin(), 350.0, "the step was done");
         let marks = session.run().marks();
-        assert!(marks.contains_key("seen"));
         assert!(
             !marks.contains_key("never seen"),
             "the condition came in time"
@@ -957,7 +1066,15 @@ mod tests {
         let last = boundaries.last().unwrap();
         assert_eq!(last.at.time_fs, 2.0);
         assert!(matches!(last.run, RunState::Failed { .. }));
-        assert!(last.errors[0].contains("neither an atom nor a fragment"));
+        // The failure says which step of the program it was, and which action.
+        let RunState::Failed { failure } = &last.run else {
+            panic!("the run failed");
+        };
+        assert_eq!(
+            failure,
+            "program.steps[0].do (push): \"middle\" is neither an atom nor a fragment of this world"
+        );
+        assert_eq!(&last.errors[0], failure);
         assert!(
             session.next_boundary().is_none(),
             "a failed run does not go on"
@@ -969,9 +1086,50 @@ mod tests {
     }
 
     #[test]
+    fn a_condition_that_cannot_be_asked_fails_the_run_and_does_not_do_its_else() {
+        let mut scenario = two_hydrogens();
+        // "lefft" is a slip of the pen: the world has "left".
+        scenario["program"] = json!({
+            "end": { "at": fs(20) },
+            "steps": [
+                { "at": fs(1), "do": { "op": "mark", "name": "started" } },
+                {
+                    "when": { "ask": ["distance", "lefft", "right"], "below": angstrom(1) },
+                    "within": fs(4),
+                    "do": { "op": "mark", "name": "close" },
+                    "else": { "op": "mark", "name": "never close" }
+                }
+            ]
+        });
+        let mut session = start(&scenario);
+        let boundaries = run_to_the_end(&mut session);
+
+        // It fails at the start, where the condition is first asked: no step is taken.
+        assert!(boundaries.is_empty());
+        assert!(matches!(
+            session.boundary_at_start().run,
+            RunState::Failed { .. }
+        ));
+        let RunState::Failed { failure } = session.state() else {
+            panic!("the run failed, not ended: {:?}", session.state());
+        };
+        assert!(
+            failure.starts_with("program.steps[1].when: [\"distance\",\"lefft\",\"right\"]: "),
+            "{failure}"
+        );
+        assert!(
+            failure.contains("neither an atom nor a fragment"),
+            "{failure}"
+        );
+        assert!(
+            session.run().marks().is_empty(),
+            "neither `do` nor `else` was done"
+        );
+    }
+
+    #[test]
     fn a_live_action_goes_into_the_journal_under_its_author() {
         let mut session = start(&two_hydrogens());
-        session.next_boundary();
         let done = session
             .intervene(&push_left_at_right(), "ai", true)
             .unwrap();
@@ -991,12 +1149,68 @@ mod tests {
         let mark = action(json!({ "op": "mark", "name": "pushed" }));
         session.intervene(&mark, "user", false).unwrap();
         assert!(session.run().marks().contains_key("pushed"));
+
+        // A mark names one moment: made again, it is refused and not passed over.
+        session.next_boundary();
+        let again = session.intervene(&mark, "user", false).unwrap_err();
+        assert_eq!(
+            again.message,
+            "mark \"pushed\" was made at 0 fs: a mark is made once"
+        );
+        assert_eq!(session.run().marks()["pushed"].time_fs, 0.0);
+    }
+
+    #[test]
+    fn the_run_can_be_asked_for() {
+        let mut session = start(&two_hydrogens());
+        let mark = action(json!({ "op": "mark", "name": "here" }));
+        session.intervene(&mark, "user", false).unwrap();
+
+        let run = session.observe(&query(json!(["run"]))).unwrap().answer;
+        assert_eq!(run["state"], json!("running"));
+        assert_eq!(run["has_an_end"], json!(true));
+        assert_eq!(run["marks"]["here"]["step"], json!(0));
+        assert_eq!(
+            run["started"]["time"],
+            json!({ "unit": "fs", "amount": 0.0 })
+        );
+
+        run_to_the_end(&mut session);
+        let run = session.observe(&query(json!(["run"]))).unwrap().answer;
+        assert_eq!(run["state"], json!("ended"));
+
+        // What the world has, a session answers as it answers any query.
+        let world = session.observe(&query(json!(["world"]))).unwrap().answer;
+        assert_eq!(world["fragments"][0]["name"], json!("left"));
+    }
+
+    #[test]
+    fn a_saved_world_keeps_the_molecules_an_add_may_name() {
+        let mut scenario = two_hydrogens();
+        scenario["program"] = json!({ "steps": [] });
+        let session = start(&scenario);
+        let saved = session.save_world().to_json();
+        assert!(saved["molecules"]["h2"].is_object(), "{saved}");
+
+        let mut loaded = start(&saved);
+        let by_name = json!({ "op": "add", "molecule": "h2", "center": angstrom([0, 9, 0]) });
+        let read = crate::json::read_action(&loaded, &by_name).unwrap();
+        assert!(matches!(read, Action::Add(_)), "{read:?}");
+
+        // A molecule comes with its bonds: they did not form here, and are not events. That
+        // there is one piece more is.
+        let added = loaded.intervene(&read, "ai", false).unwrap();
+        let kinds: Vec<Value> = added
+            .events
+            .iter()
+            .map(|event| serde_json::to_value(event).unwrap()["type"].clone())
+            .collect();
+        assert_eq!(kinds, [json!("composition")]);
     }
 
     #[test]
     fn what_an_action_does_to_the_bonds_and_the_composition_is_an_event() {
         let mut session = start(&two_hydrogens());
-        session.next_boundary();
         let events_before = session.run().events().len();
 
         // A hydrogen atom added far away changes the composition and no bond.
@@ -1043,7 +1257,7 @@ mod tests {
         let mut earlier = two_hydrogens();
         earlier["program"] = json!({ "steps": [] });
         let mut session = start(&earlier);
-        for _ in 0..=10 {
+        for _ in 0..10 {
             session.next_boundary();
         }
         let mut saved = session.save_world().to_json();
@@ -1170,8 +1384,6 @@ mod tests {
             "the thermostat's stream goes on"
         );
 
-        // The loaded session takes the boundary it starts at first; then both step alike.
-        loaded.next_boundary();
         for _ in 0..20 {
             session.next_boundary();
             loaded.next_boundary();
@@ -1218,7 +1430,7 @@ mod tests {
             BondGraph::judge(world.atoms(), world.positions(), None)
         };
         let mut steps = 0;
-        while session.world().bonds.as_ref() == Some(&judged_afresh(&session)) || steps == 0 {
+        while session.world().bonds == judged_afresh(&session) || steps == 0 {
             session.next_boundary();
             steps += 1;
             assert!(steps < 2000, "the bonds never came to depend on their past");
@@ -1228,7 +1440,7 @@ mod tests {
         let written = serde_json::to_string(&saved).unwrap();
         let mut loaded = start(&serde_json::from_str(&written).unwrap());
         assert_eq!(loaded.world().bonds, session.world().bonds);
-        assert_ne!(loaded.world().bonds, Some(judged_afresh(&loaded)));
+        assert_ne!(loaded.world().bonds, judged_afresh(&loaded));
 
         // From here on both see the same bonds form and break.
         let events_so_far = session.run().events().len();
@@ -1328,10 +1540,10 @@ mod tests {
         let thermalize = setup.pop().unwrap();
         setup.push(json!({
             "op": "add", "molecule": "h2", "as": "third",
-            "center": angstrom([0, 8, 0]), "world_unpaired": 0
+            "center": angstrom([0, 8, 0])
         }));
         setup.push(json!({
-            "op": "remove", "what": "third", "charge": 0, "world_unpaired": 0
+            "op": "remove", "what": "third", "charge": 0
         }));
         setup.push(thermalize);
         scenario
@@ -1403,7 +1615,7 @@ mod tests {
             json!(["H7", "H8"]),
             "H5 and H6 are not given again"
         );
-        assert_eq!(report["fragment"], json!("h2"), "named by its formula");
+        assert_eq!(report["fragment"], json!("h2_1"), "named by its formula");
         let asked = loaded
             .observe(&query(json!(["distance", "H1", "H6"])))
             .unwrap_err();
@@ -1420,8 +1632,6 @@ mod tests {
     #[test]
     fn what_was_computed_is_let_go_of_when_an_action_changes_the_energy() {
         let mut session = start(&two_hydrogens());
-        // The first boundary is the start itself: the program sees the world before a step.
-        session.next_boundary().unwrap();
         assert!(session.potential_energy().is_some());
 
         // Velocities change how the atoms move, not what acts on them.

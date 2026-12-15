@@ -17,12 +17,11 @@ use crate::integrate::{evaluate, step, temperature, thermal_velocities};
 use crate::model::{Thermostat, ThermostatKind};
 use crate::quantity::{Angle, Duration, Length, Temperature, Velocity};
 use crate::query::{
-    centre_of_mass, collision, contacts, interaction, Collision, Contact, Interaction,
+    centre_of_mass, collision, contacts, interaction, states_of_parts, Collision, Contact,
+    Interaction,
 };
 use crate::random::RandomStream;
-use crate::select::{
-    atoms_of_point, axis, point, remembered_bonds, resolve_one, resolve_some, Reading, Selector,
-};
+use crate::select::{atoms_of_point, axis, point, resolve_one, resolve_some, Reading, Selector};
 use crate::units::{bohr_to_angstrom, electron_count, Element};
 use crate::vector::{
     add, angle_between, apply_matrix, best_rotation, centroid, cross, distance, dot, length,
@@ -46,11 +45,17 @@ pub enum Report {
     Added {
         fragment: String,
         atoms: Vec<String>,
+        /// The charge and the unpaired electrons the world has now.
+        world_charge: i64,
+        world_unpaired: i64,
         #[serde(flatten)]
         placement: Placement,
     },
     Removed {
         removed: Vec<String>,
+        /// The charge and the unpaired electrons the world has now.
+        world_charge: i64,
+        world_unpaired: i64,
     },
     Placed(Placement),
     Oriented {
@@ -68,11 +73,20 @@ pub enum Report {
         temperature: Temperature,
     },
     Shaken {
-        /// The molecules that were shaken.
-        shaken: Vec<String>,
+        /// The molecules that were shaken, with the charge and the unpaired electrons each
+        /// was taken to have on its own.
+        shaken: Vec<ShakenMolecule>,
+        /// What was not shaken, and why.
         #[serde(skip_serializing_if = "Vec::is_empty")]
         notes: Vec<String>,
     },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ShakenMolecule {
+    pub molecule: String,
+    pub charge: i64,
+    pub unpaired: i64,
 }
 
 /// What moving atoms into place did: the bonds it made or broke, the closest contacts of the
@@ -129,7 +143,7 @@ pub fn perform(
 ) -> Result<Outcome> {
     let saved = world.clone();
     let before = Before {
-        bonds: remembered_bonds(world).clone(),
+        bonds: world.bonds().clone(),
     };
     let mut performing = Performing {
         world,
@@ -198,9 +212,8 @@ impl Performing<'_> {
             Some(name) => name.clone(),
             None => free_fragment_name(self.world, molecule, &ids),
         };
-        let world_unpaired = action
-            .world_unpaired
-            .unwrap_or_else(|| self.world.unpaired + fewest_unpaired(elements, molecule.charge));
+        let world_charge = self.world.charge + molecule.charge;
+        let world_unpaired = self.world.unpaired + fewest_unpaired(elements, molecule.charge);
 
         // The molecule is moved, without turning, so that its centroid is at the centre.
         let written_positions = molecule.positions.in_bohr();
@@ -227,7 +240,7 @@ impl Performing<'_> {
             fragment_name: fragment_name.clone(),
             atoms,
             positions: Length::bohr(positions),
-            world_charge: self.world.charge + molecule.charge,
+            world_charge,
             world_unpaired,
         })?;
 
@@ -243,6 +256,8 @@ impl Performing<'_> {
         Ok(Some(Report::Added {
             fragment: fragment_name,
             atoms: ids,
+            world_charge,
+            world_unpaired,
             placement,
         }))
     }
@@ -255,15 +270,19 @@ impl Performing<'_> {
             .iter()
             .map(|&atom| self.world.atoms[atom].element)
             .collect();
-        let world_unpaired = action.world_unpaired.unwrap_or_else(|| {
-            (self.world.unpaired - fewest_unpaired(&elements, action.charge)).abs()
-        });
+        let world_charge = self.world.charge - action.charge;
+        let leaving_unpaired = fewest_unpaired(&elements, action.charge);
+        let world_unpaired = (self.world.unpaired - leaving_unpaired).abs();
         self.emit(ResolvedAction::Remove {
             atoms: ids.clone(),
-            world_charge: self.world.charge - action.charge,
+            world_charge,
             world_unpaired,
         })?;
-        Ok(Some(Report::Removed { removed: ids }))
+        Ok(Some(Report::Removed {
+            removed: ids,
+            world_charge,
+            world_unpaired,
+        }))
     }
 
     fn place(&mut self, action: &Place) -> Result<Option<Report>> {
@@ -271,7 +290,19 @@ impl Performing<'_> {
         let world: &World = self.world;
         let moved = resolve_some(world, &reading, &action.what)?;
         let anchor = match &action.anchor {
-            Some(spec) => point(world, &reading, spec)?,
+            Some(spec) => {
+                // The anchor is the point of the moved atoms that lands at the target. One
+                // made of other atoms would send the moved ones somewhere else.
+                let anchor_atoms = atoms_of_point(world, &reading, spec)?;
+                let outside = anchor_atoms.iter().find(|atom| !moved.contains(atom));
+                if let Some(&atom) = outside {
+                    return Err(Error::action(format!(
+                        "place: the anchor has {}, which is not among the atoms being moved",
+                        world.atoms[atom].id
+                    )));
+                }
+                point(world, &reading, spec)?
+            }
             None => centroid(&world.positions, &moved),
         };
 
@@ -489,11 +520,11 @@ impl Performing<'_> {
                 Error::action("shake: tau, or a thermostat in the model to take it from")
             })?;
 
-        // Each item of `what` is one molecule, and no atom may be in two of them.
+        // Each item is one molecule, and no atom may be in two of them.
         let reading = self.read_world();
         let mut molecules: Vec<(String, Vec<usize>)> = Vec::new();
         let mut taken: Vec<usize> = Vec::new();
-        for molecule in molecules_to_shake(&action.what) {
+        for molecule in &action.molecules {
             let atoms = resolve_some(self.world, &reading, molecule)?;
             for &atom in &atoms {
                 require(!taken.contains(&atom), || {
@@ -517,16 +548,38 @@ impl Performing<'_> {
             })?;
         }
 
+        // Not told the charges, the molecules take those they have in the world.
+        let charges_in_the_world = match &action.charges {
+            Some(_) => None,
+            None => {
+                let parts: Vec<&[usize]> = molecules
+                    .iter()
+                    .map(|(_, atoms)| atoms.as_slice())
+                    .collect();
+                let side = self.calculators.side.as_mut();
+                let (states, _) = states_of_parts(self.world, side, &parts)
+                    .map_err(|error| error.in_context("shake: the charges of the molecules"))?;
+                Some(states)
+            }
+        };
+
         let mut stream = RandomStream::from_seed(action.seed);
         let mut shaken = Vec::new();
+        let mut notes = Vec::new();
         let mut moved_atoms = Vec::new();
         let mut new_positions = Vec::new();
         let mut new_velocities = Vec::new();
 
         for (number, (name, atoms)) in molecules.iter().enumerate() {
-            let state = self.state_of_molecule(action, number, atoms)?;
+            let charge_in_the_world = charges_in_the_world
+                .as_ref()
+                .map(|states| states[number].charge);
+            let state = self.state_of_molecule(action, number, atoms, charge_in_the_world)?;
             if atoms.len() < 2 {
-                // A single atom has no inner geometry to shake.
+                notes.push(format!(
+                    "{name} is one atom: it has no inner geometry to shake. Each item of \
+                     \"molecules\" is a molecule of its own"
+                ));
                 continue;
             }
             let thermal = self.shake_on_its_own(
@@ -542,7 +595,11 @@ impl Performing<'_> {
             moved_atoms.extend(atoms.iter().copied());
             new_positions.extend(laid_back.positions);
             new_velocities.extend(laid_back.velocities);
-            shaken.push(name.clone());
+            shaken.push(ShakenMolecule {
+                molecule: name.clone(),
+                charge: state.0,
+                unpaired: state.1,
+            });
         }
 
         if !moved_atoms.is_empty() {
@@ -552,22 +609,20 @@ impl Performing<'_> {
                 velocities: Some(Velocity::atomic(new_velocities)),
             })?;
         }
-        Ok(Some(Report::Shaken {
-            shaken,
-            notes: Vec::new(),
-        }))
+        Ok(Some(Report::Shaken { shaken, notes }))
     }
 
     /// The charge and unpaired electrons to shake a molecule with.
     ///
-    /// Those the action gives for it, if it gives any. Otherwise a molecule that is the whole
-    /// world takes the world's, and a part of the world is taken as neutral with the lowest
-    /// spin its electrons allow.
+    /// The charge is the one the action gives for it, or the one it has in the world. The
+    /// unpaired electrons are those the action gives, or the fewest that charge allows; a
+    /// molecule that is the whole world keeps the world's.
     fn state_of_molecule(
         &self,
         action: &Shake,
         number: usize,
         atoms: &[usize],
+        charge_in_the_world: Option<i64>,
     ) -> Result<(i64, i64)> {
         let elements: Vec<_> = atoms
             .iter()
@@ -577,13 +632,14 @@ impl Performing<'_> {
         let is_the_whole_world = atoms.len() == self.world.present_count();
 
         let given_charge = action.charges.as_ref().map(|charges| charges[number]);
+        let charge = given_charge
+            .or(charge_in_the_world)
+            .expect("the charges are given, or were read from the world");
         let given_unpaired = action.unpaired.as_ref().map(|unpaired| unpaired[number]);
-        let (charge, unpaired) = match (given_charge, given_unpaired) {
-            (Some(charge), Some(unpaired)) => (charge, unpaired),
-            (Some(charge), None) => (charge, lowest_spin(charge)),
-            (None, Some(unpaired)) => (0, unpaired),
-            (None, None) if is_the_whole_world => (self.world.charge, self.world.unpaired),
-            (None, None) => (0, lowest_spin(0)),
+        let unpaired = match given_unpaired {
+            Some(unpaired) => unpaired,
+            None if is_the_whole_world && charge == self.world.charge => self.world.unpaired,
+            None => lowest_spin(charge),
         };
         check_spin(&elements, charge, unpaired, "shake: a molecule on its own")?;
         Ok((charge, unpaired))
@@ -660,7 +716,7 @@ impl Performing<'_> {
             return Ok(());
         }
         let world: &World = self.world;
-        let bonds_now = world.bonds.as_ref().expect("the action judged the bonds");
+        let bonds_now = world.bonds();
         let mut new_bonds = Vec::new();
         for (first, second) in bonds_now.pairs() {
             let joins_moved_and_other = moved.contains(&first) != moved.contains(&second);
@@ -737,8 +793,9 @@ fn number_in_id(id: &str, symbol: &str) -> Option<u64> {
 }
 
 /// Whether a name is taken in the world, by an atom (one that left included) or a fragment.
+/// A name that differs from one of theirs only by case is taken too.
 fn name_is_taken(world: &World, name: &str) -> bool {
-    world.index_of(name).is_some() || world.fragments.iter().any(|fragment| fragment.name == name)
+    world.name_like(name).is_some()
 }
 
 /// Ids for new atoms: the symbol of the element and the next number no atom of that element
@@ -765,7 +822,11 @@ fn new_atom_ids(world: &World, elements: &[Element]) -> Vec<String> {
 }
 
 /// A name for a new fragment that nothing in the world has: the name of the molecule, or its
-/// formula in small letters, and then `#2`, `#3`... while the name is taken.
+/// formula in small letters, with a number: `nh3_1`, then `nh3_2`.
+///
+/// The number is always there. A formula alone would be an atom's name but for its case
+/// (`h2` beside the atom `H2`), and a name that is sometimes numbered is harder to foresee
+/// than one that always is.
 fn free_fragment_name(world: &World, molecule: &Molecule, new_ids: &[String]) -> String {
     let given = molecule.name.as_deref().filter(|name| is_valid_name(name));
     let base = match given {
@@ -784,22 +845,18 @@ fn free_fragment_name(world: &World, molecule: &Molecule, new_ids: &[String]) ->
             formula(&atoms, &everyone).to_lowercase()
         }
     };
-    let is_free = |name: &str| !name_is_taken(world, name) && !new_ids.iter().any(|id| id == name);
+    let is_free = |name: &str| {
+        let is_a_new_atom = new_ids.iter().any(|id| id.eq_ignore_ascii_case(name));
+        !name_is_taken(world, name) && !is_a_new_atom
+    };
 
-    let mut name = base.clone();
-    let mut copy = 2;
-    while !is_free(&name) {
-        name = format!("{base}#{copy}");
-        copy += 1;
-    }
-    name
-}
-
-/// The molecules `shake` is given: the items of a list, or the one selector.
-fn molecules_to_shake(what: &Selector) -> Vec<&Selector> {
-    match what {
-        Selector::Union(items) => items.iter().collect(),
-        one => vec![one],
+    let mut number = 1;
+    loop {
+        let name = format!("{base}_{number}");
+        if is_free(&name) {
+            return name;
+        }
+        number += 1;
     }
 }
 
@@ -891,6 +948,7 @@ fn lay_back_onto(world: &World, atoms: &[usize], shaken: &World) -> LaidBack {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::calculator::{Calculator, Computed, Failure, Request};
     use crate::integrate::tests::Springs;
     use crate::quantity::written::{angstrom, fs, kcal_mol, kelvin};
     use crate::query::{ask, Query};
@@ -1009,7 +1067,7 @@ mod tests {
         Reading::of(&mut world);
         world.positions[1] = [stretched, 0.0, 0.0];
         world.judge_bonds_again(&[]);
-        assert!(world.bonds.as_ref().unwrap().has(0, 1));
+        assert!(world.bonds().has(0, 1));
 
         // Moving the borane away does not make the engine forget that bond.
         act(
@@ -1017,7 +1075,7 @@ mod tests {
             json!({ "op": "place", "what": "bh3", "at": angstrom([8, 0, 0]) }),
         )
         .unwrap();
-        assert!(world.bonds.as_ref().unwrap().has(0, 1));
+        assert!(world.bonds().has(0, 1));
     }
 
     #[test]
@@ -1177,7 +1235,7 @@ mod tests {
 
         let removed = act(
             &mut world,
-            json!({ "op": "remove", "what": "h2o", "charge": 0, "world_unpaired": 0 }),
+            json!({ "op": "remove", "what": "h2o", "charge": 0 }),
         )
         .unwrap();
         assert_eq!(report_of(&removed)["removed"], json!(["O1", "H7", "H8"]));
@@ -1227,13 +1285,13 @@ mod tests {
         assert_eq!(first["atoms"], json!(["H7"]), "the world has H1 to H6");
         assert_eq!(
             first["fragment"],
-            json!("h"),
-            "the formula, in small letters"
+            json!("h_1"),
+            "the formula in small letters, with a number"
         );
 
         let second = report_of(&act(&mut world, hydrogen_atom_at(12.0)).unwrap());
         assert_eq!(second["atoms"], json!(["H8"]));
-        assert_eq!(second["fragment"], json!("h#2"), "the name was taken");
+        assert_eq!(second["fragment"], json!("h_2"));
 
         // A name is given once: an atom that left keeps its own.
         act(
@@ -1249,7 +1307,7 @@ mod tests {
         let fourth = report_of(&act(&mut world, named).unwrap());
         assert_eq!(
             fourth["fragment"],
-            json!("radical"),
+            json!("radical_1"),
             "the molecule's own name"
         );
 
@@ -1264,7 +1322,7 @@ mod tests {
     }
 
     #[test]
-    fn the_spin_follows_what_is_added_and_removed_unless_it_is_said() {
+    fn the_spin_follows_what_is_added_and_removed_and_set_says_otherwise() {
         let mut world = ammonia_and_borane();
         assert_eq!(world.unpaired, 0);
         act(&mut world, hydrogen_atom_at(9.0)).unwrap();
@@ -1278,10 +1336,19 @@ mod tests {
             "a second one makes two, until told otherwise"
         );
 
-        // Said outright, it is what was said.
-        let mut paired = hydrogen_atom_at(15.0);
-        paired["world_unpaired"] = json!(1);
-        act(&mut world, paired).unwrap();
+        // Neither action says the spin of the world: where two of the three pair up, `set`
+        // says so. The report of `add` says what the world has, so there is no guessing.
+        let outcome = act(&mut world, hydrogen_atom_at(15.0)).unwrap();
+        assert_eq!(report_of(&outcome)["world_unpaired"], json!(3));
+        let with_spin = hydrogen_atom_at(18.0);
+        let mut with_spin = with_spin;
+        with_spin["world_unpaired"] = json!(1);
+        let refused = act(&mut world, with_spin).unwrap_err().message;
+        assert!(
+            refused.starts_with("add: unknown field `world_unpaired`"),
+            "{refused}"
+        );
+        act(&mut world, json!({ "op": "set", "world_unpaired": 1 })).unwrap();
         assert_eq!(world.unpaired, 1);
 
         act(
@@ -1339,7 +1406,7 @@ mod tests {
 
         let outcome = act(
             &mut world,
-            json!({ "op": "remove", "what": "H7", "charge": 1, "world_unpaired": 0 }),
+            json!({ "op": "remove", "what": "H7", "charge": 1 }),
         )
         .unwrap();
         assert_eq!(world.charge, 0);
@@ -1348,7 +1415,7 @@ mod tests {
         // Taking a neutral hydrogen atom out leaves the charge and changes the spin.
         act(
             &mut world,
-            json!({ "op": "remove", "what": "H6", "charge": 0, "world_unpaired": 1 }),
+            json!({ "op": "remove", "what": "H6", "charge": 0 }),
         )
         .unwrap();
         assert_eq!((world.charge, world.unpaired), (0, 1));
@@ -1359,10 +1426,10 @@ mod tests {
         let mut world = ammonia_and_borane();
         let outcome = act(
             &mut world,
-            json!({ "op": "remove", "what": "H3", "charge": 0, "world_unpaired": 1 }),
+            json!({ "op": "remove", "what": "H3", "charge": 0 }),
         )
         .unwrap();
-        assert_eq!(outcome.resolved[0].name(), "remove");
+        assert_eq!(outcome.resolved[0].name(), "remove_atoms");
         assert_eq!(measure(&mut world, json!(["temperature"])), 0.0);
 
         let reading = Reading::of(&mut world);
@@ -1375,7 +1442,7 @@ mod tests {
     fn shake_is_told_the_charges_of_its_molecules() {
         let shake = |extra: Value| {
             let mut action = json!({
-                "op": "shake", "what": ["nh3", "bh3"],
+                "op": "shake", "molecules": ["nh3", "bh3"],
                 "temperature": kelvin(300), "duration": fs(5), "seed": 1
             });
             for (key, value) in extra.as_object().unwrap() {
@@ -1409,12 +1476,18 @@ mod tests {
         let outcome = act(
             &mut world,
             json!({
-                "op": "shake", "what": ["nh3", "bh3"],
+                "op": "shake", "molecules": ["nh3", "bh3"],
             "temperature": kelvin(300), "duration": fs(50), "seed": 1
             }),
         )
         .unwrap();
-        assert_eq!(report_of(&outcome)["shaken"], json!(["nh3", "bh3"]));
+        assert_eq!(
+            report_of(&outcome)["shaken"],
+            json!([
+                { "molecule": "nh3", "charge": 0, "unpaired": 0 },
+                { "molecule": "bh3", "charge": 0, "unpaired": 0 }
+            ])
+        );
         assert_eq!(outcome.resolved[0].name(), "set_state");
 
         let bond_after = measure(&mut world, json!(["distance", "N1", "H1"]));
@@ -1425,7 +1498,7 @@ mod tests {
 
         let mut again = ammonia_and_borane();
         let the_same_shake = json!({
-            "op": "shake", "what": ["nh3", "bh3"],
+            "op": "shake", "molecules": ["nh3", "bh3"],
             "temperature": kelvin(300), "duration": fs(50), "seed": 1
         });
         act(&mut again, the_same_shake).unwrap();
@@ -1433,6 +1506,123 @@ mod tests {
             again.positions, world.positions,
             "the same seed gives the same geometry"
         );
+    }
+
+    #[test]
+    fn the_anchor_of_place_is_a_point_of_what_is_moved() {
+        let mut world = ammonia_and_borane();
+        let before = world.positions.clone();
+        let anchored_elsewhere = json!({
+            "op": "place", "what": "bh3", "anchor": "N1",
+            "at": { "from": "H1", "distance": angstrom(4) }
+        });
+        let error = act(&mut world, anchored_elsewhere).unwrap_err();
+        assert_eq!(
+            error.message,
+            "place: the anchor has N1, which is not among the atoms being moved"
+        );
+        assert_eq!(world.positions, before);
+    }
+
+    #[test]
+    fn shake_takes_a_list_of_molecules_and_says_what_it_did_not_shake() {
+        let mut world = ammonia_and_borane();
+        let shake = |molecules: Value| {
+            json!({
+                "op": "shake", "molecules": molecules,
+                "temperature": kelvin(300), "duration": fs(5), "seed": 1
+            })
+        };
+
+        // Two atoms, each an item: two molecules of one atom, and there is nothing to shake
+        // in either. That is said, not passed over.
+        let outcome = act(&mut world, shake(json!(["H1", "H2"]))).unwrap();
+        let report = report_of(&outcome);
+        assert_eq!(report["shaken"], json!([]));
+        let notes = report["notes"].as_array().unwrap();
+        assert_eq!(notes.len(), 2);
+        assert!(
+            notes[0].as_str().unwrap().starts_with("H1 is one atom"),
+            "{report}"
+        );
+        assert!(outcome.resolved.is_empty());
+
+        // A list inside the list is one molecule made of those atoms.
+        let outcome = act(&mut world, shake(json!([["N1", "H1", "H2", "H3"]]))).unwrap();
+        assert_eq!(report_of(&outcome)["shaken"].as_array().unwrap().len(), 1);
+
+        let not_a_list = act(&mut world, shake(json!("nh3"))).unwrap_err().message;
+        assert!(
+            not_a_list.starts_with("shake: molecules is a list with one item for each molecule"),
+            "{not_a_list}"
+        );
+        let mut old_field = shake(json!(["nh3"]));
+        old_field["what"] = json!("nh3");
+        let message = act(&mut world, old_field).unwrap_err().message;
+        assert!(
+            message.starts_with("shake: unknown field `what`"),
+            "{message}"
+        );
+    }
+
+    /// Springs for the forces, with a charge of +0.9 on every boron.
+    struct ChargedBoron {
+        springs: Springs,
+    }
+
+    impl Calculator for ChargedBoron {
+        fn compute(&mut self, request: &Request) -> std::result::Result<Computed, Failure> {
+            let mut computed = self.springs.compute(request)?;
+            for (charge, &atomic_number) in computed.charges.iter_mut().zip(&request.atomic_numbers)
+            {
+                if atomic_number == 5 {
+                    *charge = 0.9;
+                }
+            }
+            Ok(computed)
+        }
+    }
+
+    #[test]
+    fn shake_takes_the_charges_the_molecules_have_in_the_world_unless_told() {
+        let mut calculators = Calculators::from_factory(&|| {
+            Box::new(ChargedBoron {
+                springs: Springs::new(),
+            })
+        });
+        let shake = |charges: Option<Value>| {
+            let mut shake = json!({
+                "op": "shake", "molecules": ["nh3", "bh3"],
+                "temperature": kelvin(300), "duration": fs(5), "seed": 1
+            });
+            if let Some(charges) = charges {
+                shake["charges"] = charges;
+            }
+            Action::from_json(&shake).unwrap()
+        };
+        let charged_world = || {
+            let mut world = ammonia_and_borane();
+            world.charge = 1;
+            world.unpaired = 1;
+            world
+        };
+
+        // The world is a cation, and the charge sits on the borane.
+        let mut world = charged_world();
+        let outcome = perform(&mut world, &mut calculators, &shake(None), true).unwrap();
+        assert_eq!(
+            report_of(&outcome)["shaken"],
+            json!([
+                { "molecule": "nh3", "charge": 0, "unpaired": 0 },
+                { "molecule": "bh3", "charge": 1, "unpaired": 1 }
+            ])
+        );
+
+        // Told otherwise, it is as told.
+        let mut world = charged_world();
+        let told = shake(Some(json!([1, 0])));
+        let outcome = perform(&mut world, &mut calculators, &told, true).unwrap();
+        assert_eq!(report_of(&outcome)["shaken"][0]["charge"], json!(1));
     }
 
     #[test]

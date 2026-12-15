@@ -4,8 +4,9 @@
 //! The scheme is BAOAB. Without a thermostat it is velocity Verlet: half a kick from the
 //! forces, a full drift, new forces, the other half kick. With the Langevin thermostat the
 //! drift is split in two, and between the halves the velocities are damped and kicked at
-//! random. The random numbers come from the stream whose state is kept in the model, so a
-//! saved world goes on with the same kicks.
+//! random. The random numbers come from a stream that begins from the seed of the
+//! model's thermostat. How far it has gone is kept in the world, so a saved world goes on
+//! with the same kicks.
 
 use crate::calculator::{Calculator, Failure, Request};
 use crate::model::Model;

@@ -20,7 +20,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::action::Action;
-use crate::error::{Error, Result};
+use crate::error::{Error, ErrorKind, Result};
 use crate::molecules::put_in_named_molecules;
 use crate::parameters::ParameterValues;
 use crate::query::Query;
@@ -56,7 +56,6 @@ pub fn intervene(session: &mut Session, action: &Value, by: &str, want_report: b
     }
 }
 
-/// Reads an action as a host writes it, with the scenario's molecules put in by name.
 /// A frame for a viewer, at the boundary the session stands at. With orbitals it costs a
 /// calculation, which never touches the run.
 pub fn frame(session: &mut Session, with_orbitals: bool) -> Value {
@@ -70,6 +69,8 @@ pub fn frame(session: &mut Session, with_orbitals: bool) -> Value {
     }
 }
 
+/// Reads an action as a host writes it. An `add` that names one of the scenario's molecules
+/// has the molecule put in.
 pub fn read_action(session: &Session, written: &Value) -> Result<Action> {
     let written = put_in_named_molecules(written, session.molecules())?;
     Action::from_json(&written)
@@ -82,8 +83,17 @@ pub fn boundary(boundary: &Boundary) -> Value {
     written
 }
 
+/// A refusal as JSON. `kind` says whose it is: what was asked could not be read or does not
+/// fit the world (`scenario`, `action`, `selector`), or the calculator failed (`calculator`),
+/// which the same request may not do again.
 fn refusal(at: Moment, error: &Error) -> Value {
-    let mut written = json!({ "at": at, "error": error.message });
+    let kind = match error.kind {
+        ErrorKind::Scenario => "scenario",
+        ErrorKind::Action => "action",
+        ErrorKind::Selector => "selector",
+        ErrorKind::Calculator => "calculator",
+    };
+    let mut written = json!({ "at": at, "error": error.message, "kind": kind });
     if !error.candidates.is_empty() {
         written["candidates"] = json!(error.candidates);
     }
@@ -135,6 +145,8 @@ mod tests {
         let ambiguous = observe(&mut session, &json!(["bond", "from left", "H3"]));
         assert_eq!(ambiguous["candidates"], json!(["H1", "H2"]));
         assert_eq!(ambiguous["at"], json!({ "step": 0, "time": fs(0.0) }));
+        // A refusal says whose it is: a mistake in what was asked, or the calculator's.
+        assert_eq!(ambiguous["kind"], json!("selector"));
 
         let unknown_action = intervene(&mut session, &json!({ "op": "fly" }), "ai", true);
         assert!(unknown_action["error"]
@@ -170,7 +182,7 @@ mod tests {
         let mut session = session();
         let add = json!({
             "op": "add", "molecule": "h2", "as": "third",
-            "center": angstrom([0, 8, 0]), "world_unpaired": 0
+            "center": angstrom([0, 8, 0])
         });
         let done = intervene(&mut session, &add, "ai", false);
         assert_eq!(

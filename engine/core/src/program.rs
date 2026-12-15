@@ -5,9 +5,10 @@
 //!
 //! - `at`: at a time;
 //! - `after_mark` + `plus`: some time after a mark was made;
-//! - `when`: once a condition holds. With `once` it happens a single time; otherwise every
-//!   time the condition becomes true again. With `within` there is a deadline for it to become
-//!   true the first time; if it has not by then, `else` is done instead and the step is over.
+//! - `when`: once a condition holds. It happens a single time; with `repeat` it happens
+//!   every time the condition becomes true again. With `within` there is a deadline for it
+//!   to become true the first time; if it has not by then, `else` is done instead and the
+//!   step is over.
 //!
 //! Every time is a quantity, `{ "unit": "fs", "amount": 40 }`, and **every time in a program
 //! is counted from the start of the run**: `at`, `within` and the `at` of the end. A program
@@ -31,11 +32,13 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 
 use crate::action::Action;
+use crate::bonds::pieces_of_composition;
 use crate::calculator::Calculators;
-use crate::error::{Error, Result};
+use crate::error::{Error, ErrorKind, Result};
+use crate::fields::{field_name, Fields};
 use crate::integrate::Calculation;
 use crate::quantity::{self, Duration};
-use crate::query::{ask, Query};
+use crate::query::{ask, Part, Query, Shape};
 use crate::world::{Moment, World};
 
 /// Times in a program are met at the first boundary not earlier than them; this much slack,
@@ -74,6 +77,7 @@ pub enum Trigger {
     When {
         condition: Condition,
         /// Happen a single time, rather than every time the condition becomes true again.
+        /// Written the other way round: `"repeat": true` is `once: false`.
         once: bool,
         deadline: Option<Deadline>,
     },
@@ -114,6 +118,9 @@ pub struct Question {
 pub enum Test {
     /// Equal to this, as JSON.
     Is(Value),
+    /// The same composition as this, however either is written: how many pieces of each
+    /// formula. `"NH3 + BH3"` is the composition the engine writes `"H3N + BH3"`.
+    IsComposition(BTreeMap<String, usize>),
     Below(Limit),
     Above(Limit),
 }
@@ -125,6 +132,35 @@ pub struct Limit {
     pub measures: Option<&'static str>,
     /// The amount in the engine's own unit of that kind.
     pub amount: f64,
+}
+
+/// What a condition compares: the answer of its query, or the field of the answer it names.
+/// `None`: not told beforehand. A field the answer does not have is refused.
+fn compared_part(query: &Query, field: Option<&str>) -> std::result::Result<Option<Part>, String> {
+    let kind = query.kind();
+    match (query.shape(), field) {
+        (Shape::Unknown, _) => Ok(None),
+        (Shape::One(part), None) => Ok(Some(part)),
+        (Shape::One(_), Some(field)) => Err(format!(
+            "the answer to \"{kind}\" has no fields, and no \"{field}\""
+        )),
+        // The whole object: it can be compared with `is`, and with nothing else.
+        (Shape::Fields(_) | Shape::ByAtom(_), None) => Ok(Some(Part::Other)),
+        (Shape::ByAtom(part), Some(_)) => Ok(Some(part)),
+        (Shape::Fields(fields), Some(field)) => {
+            let found = fields.iter().find(|(name, _)| *name == field);
+            match found {
+                Some((_, part)) => Ok(Some(*part)),
+                None => {
+                    let names: Vec<&str> = fields.iter().map(|(name, _)| *name).collect();
+                    Err(format!(
+                        "the answer to \"{kind}\" has no field \"{field}\"; it has: {}",
+                        names.join(", ")
+                    ))
+                }
+            }
+        }
+    }
 }
 
 impl Limit {
@@ -197,38 +233,31 @@ impl Program {
     }
 }
 
-type Fields = serde_json::Map<String, Value>;
+/// An object of a program as it is written.
+type Written = serde_json::Map<String, Value>;
 
-fn refuse_unknown_keys(fields: &Fields, known: &[&str], place: &str) -> Result<()> {
-    let unknown: Vec<&str> = fields
-        .keys()
-        .map(String::as_str)
-        .filter(|key| !known.contains(key))
-        .collect();
-    if unknown.is_empty() {
-        Ok(())
-    } else {
-        Err(Error::scenario(format!(
-            "{place}: unknown fields {}",
-            unknown.join(", ")
-        )))
+/// Refuses a field the object may not have, in the words every refusal of a field has:
+/// ``unknown field `program.steps[0].onse`; it may have: at, after_mark, ...``.
+fn refuse_unknown_keys(fields: &Written, known: &[&str], place: &str) -> Result<()> {
+    match Fields::of_map(fields, place, known) {
+        Ok(_) => Ok(()),
+        Err(error) => Err(error.as_scenario_error()),
     }
 }
 
 /// A time that must be written, in femtoseconds.
-fn time_field(fields: &Fields, key: &str, place: &str) -> Result<f64> {
+fn time_field(fields: &Written, key: &str, place: &str) -> Result<f64> {
+    let name = field_name(place, key);
     let written = fields
         .get(key)
-        .ok_or_else(|| Error::scenario(format!("{place}: missing field `{key}`")))?;
+        .ok_or_else(|| Error::scenario(format!("missing field `{name}`")))?;
     let time: Duration = serde_json::from_value(written.clone())
-        .map_err(|error| Error::scenario(format!("{place}: {key}: {error}")))?;
+        .map_err(|error| Error::scenario(format!("{name}: {error}")))?;
     let femtoseconds = time.in_femtoseconds();
     if femtoseconds.is_finite() && femtoseconds >= 0.0 {
         Ok(femtoseconds)
     } else {
-        Err(Error::scenario(format!(
-            "{place}: {key} must not be negative"
-        )))
+        Err(Error::scenario(format!("{name} must not be negative")))
     }
 }
 
@@ -258,7 +287,7 @@ impl ProgramStep {
                 "after_mark",
                 "plus",
                 "when",
-                "once",
+                "repeat",
                 "within",
                 "else",
                 "do",
@@ -303,11 +332,23 @@ impl ProgramStep {
             }
         } else {
             let condition = Condition::from_json(&fields["when"], &format!("{place}.when"))?;
-            let once = match fields.get("once") {
+            // A step happens once unless it says otherwise: "when the bond forms, heat up" is
+            // meant once far more often than every time.
+            let repeat = match fields.get("repeat") {
                 None => false,
-                Some(Value::Bool(once)) => *once,
-                Some(_) => return Err(refuse("once is true or false")),
+                Some(Value::Bool(repeat)) => *repeat,
+                Some(_) => return Err(refuse("repeat is true or false")),
             };
+            let once = !repeat;
+            // A mark is made once. A step that happens again would make it again.
+            let makes_a_mark = actions
+                .iter()
+                .any(|action| matches!(action, Action::Mark(_)));
+            if makes_a_mark && repeat {
+                return Err(refuse(
+                    "a step that makes a mark cannot repeat: a mark is made once",
+                ));
+            }
             let deadline = match fields.get("within") {
                 None => None,
                 Some(_) => {
@@ -385,6 +426,11 @@ impl Condition {
         })?;
         let query = Query::from_json(written)
             .map_err(|error| error.in_context(place).as_scenario_error())?;
+        if matches!(query, Query::Run) {
+            return Err(refuse(
+                "a condition cannot ask the run; for a mark use a step with \"after_mark\"",
+            ));
+        }
 
         let tests_given = ["is", "below", "above"]
             .iter()
@@ -398,6 +444,9 @@ impl Condition {
             Some(Value::String(name)) => Some(name.clone()),
             Some(_) => return Err(refuse("field is the name of a field of the answer")),
         };
+        // What is compared: the answer, or the field of it that the condition names. What
+        // a query answers is known beforehand, so a field it does not have is refused here.
+        let compared = compared_part(&query, field.as_deref()).map_err(|why| refuse(&why))?;
         let limit = |key: &str| -> Result<Limit> {
             let limit = Limit::of(&fields[key]).ok_or_else(|| {
                 refuse(&format!(
@@ -405,19 +454,43 @@ impl Condition {
                      number where the answer is one"
                 ))
             })?;
-            // What some queries answer is known beforehand, and so is a limit of another kind.
-            let answered = query.measures().filter(|_| field.is_none());
-            match answered {
-                Some(answered) if limit.measures != Some(answered) => Err(refuse(&format!(
-                    "{key} is {} and the answer to \"{}\" is {answered}",
-                    limit.kind(),
-                    query.kind()
-                ))),
-                _ => Ok(limit),
+            // And so is a limit of another kind than what is compared.
+            let fits = match compared {
+                None => true,
+                Some(Part::Quantity(measures)) => limit.measures == Some(measures),
+                Some(Part::Number) => limit.measures.is_none(),
+                Some(Part::Other) => false,
+            };
+            if fits {
+                return Ok(limit);
             }
+            let what_is_compared = match (compared, &field) {
+                (Some(Part::Quantity(measures)), _) => measures,
+                (Some(Part::Number), _) => "a plain number",
+                (_, Some(_)) => "not an amount: say which amount with another \"field\"",
+                (_, None) => "not an amount: say which amount of it with \"field\"",
+            };
+            Err(refuse(&format!(
+                "{key} is {} and what the query \"{}\" gives here is {what_is_compared}",
+                limit.kind(),
+                query.kind()
+            )))
         };
         let test = if let Some(expected) = fields.get("is") {
-            Test::Is(expected.clone())
+            let asks_the_composition = matches!(query, Query::Composition) && field.is_none();
+            if asks_the_composition {
+                // Formulas are compared by what they say, so a wrong one is told at once
+                // instead of never matching.
+                let pieces = expected.as_str().and_then(pieces_of_composition);
+                Test::IsComposition(pieces.ok_or_else(|| {
+                    refuse(&format!(
+                        "{expected} is not a composition: write formulas joined by \" + \", \
+                         like \"NH3 + BH3\" or \"2 H2O\""
+                    ))
+                })?)
+            } else {
+                Test::Is(expected.clone())
+            }
         } else if fields.contains_key("below") {
             Test::Below(limit("below")?)
         } else {
@@ -440,42 +513,74 @@ impl Condition {
     /// Whether the condition holds at this boundary. `calculation` is what was computed for
     /// the world as it stands, if anything was (see [`ask`]).
     ///
+    /// There are three answers and a refusal:
+    ///
+    /// - `Ok(Some(true))` and `Ok(Some(false))`: it holds, or it does not.
+    /// - `Ok(None)`: it cannot be told now, because the calculator failed on a question. It
+    ///   may be told at the next boundary. The failure is reported in `errors`. Nothing
+    ///   turns "cannot be told" into "yes": `not` of it cannot be told either.
+    /// - `Err`: a question cannot be asked of this world at all (a name it does not have, a
+    ///   limit of the wrong kind). That is a mistake of the program, as it would be in an
+    ///   action, and no boundary will mend it.
+    ///
     /// `since` remembers, for every question with `hold`, since when its test has held; the
-    /// questions are told apart by their `path` in the condition. Queries that could not be
-    /// answered count as not holding and are reported in `errors`.
+    /// questions are told apart by their `path` in the condition.
     pub fn holds(
         &self,
-        world: &mut World,
+        world: &World,
         calculation: Option<&Calculation>,
         calculators: &mut Calculators,
         since: &mut BTreeMap<String, Moment>,
         path: &str,
         errors: &mut Vec<String>,
-    ) -> bool {
+    ) -> Result<Option<bool>> {
         match self {
             // Every part is asked, also after the outcome is known, so that each keeps its
             // own record of how long it has held.
             Condition::All(parts) => {
-                let mut all_hold = true;
+                let mut one_does_not = false;
+                let mut one_is_unknown = false;
                 for (number, part) in parts.iter().enumerate() {
                     let part_path = format!("{path}a{number}");
-                    all_hold &=
-                        part.holds(world, calculation, calculators, since, &part_path, errors);
+                    match part.holds(world, calculation, calculators, since, &part_path, errors)? {
+                        Some(true) => {}
+                        Some(false) => one_does_not = true,
+                        None => one_is_unknown = true,
+                    }
                 }
-                all_hold
+                // One that does not hold settles it, whatever the unknown ones are.
+                if one_does_not {
+                    Ok(Some(false))
+                } else if one_is_unknown {
+                    Ok(None)
+                } else {
+                    Ok(Some(true))
+                }
             }
             Condition::Any(parts) => {
-                let mut any_holds = false;
+                let mut one_holds = false;
+                let mut one_is_unknown = false;
                 for (number, part) in parts.iter().enumerate() {
                     let part_path = format!("{path}o{number}");
-                    any_holds |=
-                        part.holds(world, calculation, calculators, since, &part_path, errors);
+                    match part.holds(world, calculation, calculators, since, &part_path, errors)? {
+                        Some(true) => one_holds = true,
+                        Some(false) => {}
+                        None => one_is_unknown = true,
+                    }
                 }
-                any_holds
+                if one_holds {
+                    Ok(Some(true))
+                } else if one_is_unknown {
+                    Ok(None)
+                } else {
+                    Ok(Some(false))
+                }
             }
             Condition::Not(inner) => {
                 let inner_path = format!("{path}n");
-                !inner.holds(world, calculation, calculators, since, &inner_path, errors)
+                let inner_holds =
+                    inner.holds(world, calculation, calculators, since, &inner_path, errors)?;
+                Ok(inner_holds.map(|holds| !holds))
             }
             Condition::Ask(question) => {
                 question.holds(world, calculation, calculators, since, path, errors)
@@ -487,45 +592,52 @@ impl Condition {
 impl Question {
     fn holds(
         &self,
-        world: &mut World,
+        world: &World,
         calculation: Option<&Calculation>,
         calculators: &mut Calculators,
         since: &mut BTreeMap<String, Moment>,
         path: &str,
         errors: &mut Vec<String>,
-    ) -> bool {
-        let passes = match ask(world, calculation, calculators, &self.query) {
-            Err(error) => {
+    ) -> Result<Option<bool>> {
+        let mistake = |message: String| Error::scenario(format!("{}: {message}", self.written));
+
+        let answer = match ask(world, calculation, calculators, &self.query) {
+            Ok(answer) => answer,
+            Err(error) if error.kind == ErrorKind::Calculator => {
+                // The calculator may manage at the next boundary. Until then nothing is
+                // known, and whatever held so far is no longer known to hold.
                 errors.push(format!("{}: {}", self.written, error.message));
-                false
+                since.remove(path);
+                return Ok(None);
             }
-            Ok(answer) => {
-                let value = match &self.field {
-                    Some(field) => answer.answer.get(field).cloned().unwrap_or(Value::Null),
-                    None => answer.answer,
-                };
-                match self.test.passes(&value) {
-                    Ok(passes) => passes,
-                    Err(why_not) => {
-                        errors.push(format!("{}: {why_not}", self.written));
-                        false
-                    }
-                }
-            }
+            Err(error) => return Err(mistake(error.message)),
         };
+        let value = match &self.field {
+            None => answer.answer,
+            Some(field) => match answer.answer.get(field) {
+                Some(value) => value.clone(),
+                None => {
+                    return Err(mistake(format!(
+                        "the answer has no field \"{field}\": {}",
+                        answer.answer
+                    )))
+                }
+            },
+        };
+        let passes = self.test.passes(&value).map_err(mistake)?;
 
         let hold_fs = self.hold_fs.unwrap_or(0.0);
         if hold_fs == 0.0 {
-            return passes;
+            return Ok(Some(passes));
         }
         if !passes {
             since.remove(path);
-            return false;
+            return Ok(Some(false));
         }
         let began = *since
             .entry(path.to_string())
             .or_insert_with(|| world.moment());
-        time_has_come(world.time_fs - began.time_fs, hold_fs)
+        Ok(Some(time_has_come(world.time_fs - began.time_fs, hold_fs)))
     }
 }
 
@@ -536,6 +648,10 @@ impl Test {
     fn passes(&self, answer: &Value) -> std::result::Result<bool, String> {
         let (limit, wants_below) = match self {
             Test::Is(expected) => return Ok(json_equal(answer, expected)),
+            Test::IsComposition(expected) => {
+                let found = answer.as_str().and_then(pieces_of_composition);
+                return Ok(found.as_ref() == Some(expected));
+            }
             Test::Below(limit) => (limit, true),
             Test::Above(limit) => (limit, false),
         };
@@ -640,6 +756,7 @@ impl End {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::calculator::{Calculator, Computed, Failure, Request};
     use crate::integrate::tests::Springs;
     use crate::quantity::written::{angstrom, fs, kcal_mol, kelvin};
     use crate::select::tests::ammonia_and_borane;
@@ -656,7 +773,6 @@ mod tests {
             "steps": [
                 {
                     "when": { "ask": ["bond", "N1", "B1"], "is": true, "hold": fs(100) },
-                    "once": true,
                     "do": { "op": "mark", "name": "bonded" }
                 },
                 {
@@ -709,6 +825,73 @@ mod tests {
             nested.contains("program.steps[0].when.all[1]: unknown query"),
             "{nested}"
         );
+        let repeated_mark = refused(json!({ "steps": [{
+            "when": { "ask": ["bond", "N1", "B1"], "is": true }, "repeat": true,
+            "do": { "op": "mark", "name": "bonded" }
+        }] }));
+        assert!(repeated_mark.contains("a step that makes a mark cannot repeat"));
+        let asks_the_run = refused(json!({ "steps": [{
+            "when": { "ask": ["run"], "field": "state", "is": "running" }, "do": []
+        }] }));
+        assert!(
+            asks_the_run.contains("a condition cannot ask the run"),
+            "{asks_the_run}"
+        );
+        // What a query answers is known before it is asked. So a field its answer does not
+        // have, and a limit of another kind, are refused when the program is read.
+        let when =
+            |condition: Value| refused(json!({ "steps": [{ "when": condition, "do": [] }] }));
+        let no_such_field = when(json!({ "ask": ["energy"], "field": "kinetik", "is": 0 }));
+        assert!(
+            no_such_field.contains(
+                "the answer to \"energy\" has no field \"kinetik\"; it has: potential, kinetic, \
+                 total"
+            ),
+            "{no_such_field}"
+        );
+        let wrong_kind = when(json!({
+            "ask": ["energy"], "field": "kinetic", "below": { "unit": "A", "amount": 3 }
+        }));
+        assert!(
+            wrong_kind.contains(
+                "below is a length and what the query \"energy\" gives here is an energy"
+            ),
+            "{wrong_kind}"
+        );
+        let whole_object = when(json!({
+            "ask": ["collision", "nh3", "bh3"], "below": { "unit": "A", "amount": 3 }
+        }));
+        assert!(
+            whole_object.contains("say which amount of it with \"field\""),
+            "{whole_object}"
+        );
+        let no_fields = when(json!({ "ask": ["distance", "N1", "B1"], "field": "x", "is": 0 }));
+        assert!(no_fields.contains("has no fields"), "{no_fields}");
+        // A charge is a plain number, by the id of its atom.
+        assert!(Program::from_json(&json!({ "steps": [{
+            "when": { "ask": ["charges", "N1"], "field": "N1", "below": -0.5 }, "do": []
+        }] }))
+        .is_ok());
+
+        // A field that is wrong is refused in the same words everywhere.
+        let misspelled =
+            refused(json!({ "steps": [{ "att": { "unit": "fs", "amount": 1 }, "do": [] }] }));
+        assert!(
+            misspelled.starts_with("unknown field `program.steps[0].att`; it may have: at, "),
+            "{misspelled}"
+        );
+        let bare_time = refused(json!({ "steps": [{ "at": 1, "do": [] }] }));
+        assert!(
+            bare_time.starts_with("program.steps[0].at: a time is written with its unit"),
+            "{bare_time}"
+        );
+        let not_a_formula = refused(json!({ "steps": [{
+            "when": { "ask": ["composition"], "is": "ammonia + borane" }, "do": []
+        }] }));
+        assert!(
+            not_a_formula.contains("is not a composition"),
+            "{not_a_formula}"
+        );
         assert!(refused(
             json!({ "steps": [{ "when": { "ask": ["energy"], "is": 1, "below": 2 }, "do": [] }] })
         )
@@ -725,7 +908,24 @@ mod tests {
         let mut errors = Vec::new();
         let result = condition.holds(world, None, &mut calculators, since, "", &mut errors);
         assert!(errors.is_empty(), "{errors:?}");
-        result
+        result.unwrap().expect("springs always answer")
+    }
+
+    fn mistake(condition: Value) -> String {
+        let mut world = ammonia_and_borane();
+        let condition = Condition::from_json(&condition, "when").unwrap();
+        let mut calculators = Calculators::from_factory(&|| Box::new(Springs::new()));
+        let mut since = BTreeMap::new();
+        let mut errors = Vec::new();
+        let result = condition.holds(
+            &mut world,
+            None,
+            &mut calculators,
+            &mut since,
+            "",
+            &mut errors,
+        );
+        result.unwrap_err().message
     }
 
     #[test]
@@ -747,8 +947,24 @@ mod tests {
             &mut world,
             &mut since
         ));
-        assert!(holds(
-            json!({ "ask": ["composition"], "is": "H3N + BH3" }),
+        // A composition is the same however its formulas and its pieces are ordered.
+        for written in ["H3N + BH3", "NH3 + BH3", "BH3 + NH3", "H3B+H3N"] {
+            assert!(
+                holds(
+                    json!({ "ask": ["composition"], "is": written }),
+                    &mut world,
+                    &mut since
+                ),
+                "{written}"
+            );
+        }
+        assert!(!holds(
+            json!({ "ask": ["composition"], "is": "BH6N" }),
+            &mut world,
+            &mut since
+        ));
+        assert!(!holds(
+            json!({ "ask": ["composition"], "is": "2 NH3 + BH3" }),
             &mut world,
             &mut since
         ));
@@ -798,7 +1014,7 @@ mod tests {
 
         // A break starts the count again.
         world.positions[4][0] += 5.0;
-        world.bonds = None;
+        world.judge_bonds_afresh();
         assert!(!holds(close.clone(), &mut world, &mut since));
         assert!(since.is_empty());
         world.positions[4][0] -= 5.0;
@@ -807,30 +1023,81 @@ mod tests {
     }
 
     #[test]
-    fn a_query_that_cannot_be_answered_does_not_hold_and_is_reported() {
-        let mut world = ammonia_and_borane();
-        let condition = Condition::from_json(
-            &json!({ "ask": ["distance", "N1", "Xe9"], "below": angstrom(3) }),
-            "when",
-        )
-        .unwrap();
-        let mut calculators = Calculators::from_factory(&|| Box::new(Springs::new()));
-        let mut errors = Vec::new();
-        let result = condition.holds(
-            &mut world,
-            None,
-            &mut calculators,
-            &mut BTreeMap::new(),
-            "",
-            &mut errors,
-        );
-        assert!(!result);
-        assert_eq!(errors.len(), 1);
+    fn a_question_that_cannot_be_asked_of_the_world_is_a_mistake_and_not_a_no() {
+        let unknown_atom = json!({ "ask": ["distance", "N1", "Xe9"], "below": angstrom(3) });
+        let message = mistake(unknown_atom.clone());
         assert!(
-            errors[0].contains("neither an atom nor a fragment"),
-            "{}",
-            errors[0]
+            message.starts_with("[\"distance\",\"N1\",\"Xe9\"]: "),
+            "{message}"
         );
+        assert!(
+            message.contains("neither an atom nor a fragment"),
+            "{message}"
+        );
+
+        // Least of all does `not` make a yes of it.
+        let negated = mistake(json!({ "not": { "ask": ["bond", "N1", "Xe9"], "is": true } }));
+        assert!(
+            negated.contains("neither an atom nor a fragment"),
+            "{negated}"
+        );
+        let in_a_list = mistake(json!({ "any": [
+            { "ask": ["bond", "N1", "H1"], "is": true },
+            unknown_atom
+        ] }));
+        assert!(
+            in_a_list.contains("Xe9"),
+            "it is a mistake even beside a part that holds"
+        );
+    }
+
+    /// A calculator that never manages.
+    struct Broken;
+
+    impl Calculator for Broken {
+        fn compute(&mut self, _: &Request) -> std::result::Result<Computed, Failure> {
+            Err(Failure {
+                message: "no luck".into(),
+                converged: false,
+            })
+        }
+    }
+
+    #[test]
+    fn what_the_calculator_could_not_tell_is_unknown_and_not_makes_no_yes_of_it() {
+        let mut world = ammonia_and_borane();
+        let mut calculators = Calculators::from_factory(&|| Box::new(Broken));
+        let mut verdict = |condition: Value| {
+            let condition = Condition::from_json(&condition, "when").unwrap();
+            let mut since = BTreeMap::new();
+            let mut errors = Vec::new();
+            let result = condition
+                .holds(
+                    &mut world,
+                    None,
+                    &mut calculators,
+                    &mut since,
+                    "",
+                    &mut errors,
+                )
+                .unwrap();
+            (result, errors)
+        };
+        // The charges need the calculator; the bonds do not.
+        let charges = json!({ "ask": ["charges", "N1"], "field": "N1", "below": 0 });
+        let bonded = json!({ "ask": ["bond", "N1", "H1"], "is": true });
+        let apart = json!({ "ask": ["bond", "N1", "B1"], "is": true });
+
+        let (unknown, errors) = verdict(charges.clone());
+        assert_eq!(unknown, None);
+        assert!(errors[0].contains("no luck"), "{errors:?}");
+        assert_eq!(verdict(json!({ "not": charges })).0, None);
+
+        // What is known settles it where it can.
+        assert_eq!(verdict(json!({ "any": [charges, bonded] })).0, Some(true));
+        assert_eq!(verdict(json!({ "all": [charges, apart] })).0, Some(false));
+        assert_eq!(verdict(json!({ "all": [charges, bonded] })).0, None);
+        assert_eq!(verdict(json!({ "any": [charges, apart] })).0, None);
     }
 
     #[test]

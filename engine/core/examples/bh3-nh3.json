@@ -104,7 +104,7 @@
   },
   {
    "op": "shake",
-   "what": ["nh3", "bh3"],
+   "molecules": ["nh3", "bh3"],
    "temperature": { "$param": "T" },
    "duration": { "$param": "shake" },
    "seed": { "$param": "seed_shake" }
@@ -164,7 +164,6 @@
      "is": true,
      "hold": { "unit": "fs", "amount": 100 }
     },
-    "once": true,
     "do": {
      "op": "mark",
      "name": "bonded"

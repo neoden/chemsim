@@ -10,8 +10,8 @@
 //!
 //! | Action | Resolves to |
 //! |---|---|
-//! | `add` | `add` with explicit atoms and positions |
-//! | `remove` | `remove` with explicit atom ids |
+//! | `add` | `add_atoms` with explicit atoms and positions |
+//! | `remove` | `remove_atoms` with explicit atom ids |
 //! | `place` | `translate` |
 //! | `orient` | one `rotate`, or two with `roll` |
 //! | `push`, `thermalize`, `shake` | `set_state` |
@@ -53,7 +53,14 @@ pub const ACTION_NAMES: [&str; 9] = [
 ];
 
 /// The resolved actions, as they are written.
-pub const RESOLVED_NAMES: [&str; 6] = ["add", "remove", "translate", "rotate", "set_state", "set"];
+pub const RESOLVED_NAMES: [&str; 6] = [
+    "add_atoms",
+    "remove_atoms",
+    "translate",
+    "rotate",
+    "set_state",
+    "set",
+];
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
@@ -75,21 +82,21 @@ pub enum Action {
 /// The engine names the new atoms: the symbol of the element and the next number no atom of
 /// that element has had in this world (`H7`, `H8`). The names are in what the action resolves
 /// to and in its report.
+///
+/// The molecule comes with the fewest unpaired electrons it can have (none, or one if its
+/// electrons are odd in number), on top of those the world has. The report says how many the
+/// world has then. Where that is not what is meant (two radicals put together make a singlet
+/// or a triplet), follow with `set` and `world_unpaired`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Add {
     /// The molecule itself. A scenario may name one of its `molecules` instead; the name is
     /// replaced by the molecule before the action is read (see [`crate::molecules`]).
     pub molecule: Molecule,
     /// The name of the fragment: the atoms this action brings (`as`). Default: the name of
-    /// the molecule, or its formula in small letters, with `#2`, `#3`... if that is taken.
+    /// the molecule, or its formula in small letters, with a number: `nh3_1`, then `nh3_2`.
     pub fragment_name: Option<String>,
     /// Where the centroid of the molecule goes.
     pub center: Length<Vec3>,
-    /// The unpaired electrons of the world after it. Default: those the world has, plus the
-    /// fewest the molecule can have (0, or 1 if its electrons are odd in number). Say it
-    /// when that is not so: two radicals put together make a singlet or a triplet, and only
-    /// whoever adds them knows which.
-    pub world_unpaired: Option<i64>,
     /// The molecule may land so close to others that it bonds to them. See [`Place::may_bond`].
     pub may_bond: bool,
 }
@@ -117,6 +124,9 @@ pub struct Molecule {
 }
 
 /// Takes atoms out of the world. They stay in its list, as gone.
+///
+/// They leave with the fewest unpaired electrons they can have, and the world keeps the rest.
+/// The report says how many it has then; `set` with `world_unpaired` changes it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Remove {
     pub what: Selector,
@@ -124,9 +134,6 @@ pub struct Remove {
     /// engine cannot know it (the electrons belong to the whole world); the query `part`
     /// gives an estimate.
     pub charge: i64,
-    /// The unpaired electrons of the world after it. Default: those the world has, less the
-    /// fewest the leaving atoms can have (0, or 1 if their electrons are odd in number).
-    pub world_unpaired: Option<i64>,
 }
 
 /// Moves atoms, without turning them, so that an anchor lands at a point.
@@ -214,15 +221,22 @@ pub struct Thermalize {
 /// its place. They get a thermal inner geometry and motion and keep their arrangement.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Shake {
-    /// One molecule, or a list of them. Each is usually a fragment name.
-    pub what: Selector,
+    /// The molecules to shake: a list, and each item of it is one molecule, shaken on its
+    /// own. An item is a selector like any other, usually a fragment name; it may itself be
+    /// a list of atoms that make one molecule.
+    ///
+    /// The field is not called `what`, because a list means something else here: everywhere
+    /// else a list of selectors is all their atoms together.
+    pub molecules: Vec<Selector>,
     pub temperature: Temperature,
     /// How long each molecule is shaken. Zero: nothing happens.
     pub duration: Duration,
     pub seed: u32,
     /// How quickly the thermostat acts while shaking. Default: as the model's thermostat.
     pub tau: Option<Duration>,
-    /// The charge of each molecule on its own, in the order of `what`. Default: neutral.
+    /// The charge of each molecule on its own, in the order of `molecules`. Default: the
+    /// charge it has in the world, read from the charges of its atoms (as the query `part`
+    /// does). The report says what was taken.
     pub charges: Option<Vec<i64>>,
     /// The unpaired electrons of each molecule on its own. Default: the fewest its electrons
     /// allow.
@@ -248,8 +262,6 @@ impl Action {
 
         let mut written = object.clone();
         written.remove("op");
-        // `add` and `remove` exist in both forms; the resolved ones list their atoms.
-        let lists_atoms = written.get("atoms").is_some_and(Value::is_array);
 
         let fields = |known: &[&str]| Fields::of_map(&written, "", known);
         let read = || -> Result<Action> {
@@ -272,10 +284,7 @@ impl Action {
         };
 
         match op {
-            "add" | "remove" if lists_atoms => {
-                Ok(Action::Resolved(ResolvedAction::from_json(value)?))
-            }
-            "translate" | "rotate" | "set_state" => {
+            "add_atoms" | "remove_atoms" | "translate" | "rotate" | "set_state" => {
                 Ok(Action::Resolved(ResolvedAction::from_json(value)?))
             }
             _ if ACTION_NAMES.contains(&op) => read().map_err(|error| error.in_context(op)),
@@ -305,27 +314,25 @@ impl Action {
 }
 
 impl Add {
-    const FIELDS: [&'static str; 5] = ["molecule", "as", "center", "world_unpaired", "may_bond"];
+    const FIELDS: [&'static str; 4] = ["molecule", "as", "center", "may_bond"];
 
     fn from_fields(fields: &Fields) -> Result<Add> {
         Ok(Add {
             molecule: fields.required("molecule")?,
             fragment_name: fields.optional("as")?,
             center: fields.required("center")?,
-            world_unpaired: fields.optional("world_unpaired")?,
             may_bond: fields.or_default("may_bond")?,
         })
     }
 }
 
 impl Remove {
-    const FIELDS: [&'static str; 3] = ["what", "charge", "world_unpaired"];
+    const FIELDS: [&'static str; 2] = ["what", "charge"];
 
     fn from_fields(fields: &Fields) -> Result<Remove> {
         Ok(Remove {
             what: fields.required("what")?,
             charge: fields.required("charge")?,
-            world_unpaired: fields.optional("world_unpaired")?,
         })
     }
 }
@@ -417,13 +424,19 @@ impl Push {
     const FIELDS: [&'static str; 5] = ["what", "toward", "energy", "impact", "side"];
 
     fn from_fields(fields: &Fields) -> Result<Push> {
-        Ok(Push {
+        let push = Push {
             what: fields.required("what")?,
             toward: fields.required("toward")?,
             energy: fields.required("energy")?,
             impact: fields.optional("impact")?,
             side: fields.optional("side")?,
-        })
+        };
+        if push.side.is_some() && push.impact.is_none() {
+            return Err(Error::action(
+                "side says which way to miss the target, and needs impact: how far to miss by",
+            ));
+        }
+        Ok(push)
     }
 }
 
@@ -441,7 +454,7 @@ impl Thermalize {
 
 impl Shake {
     const FIELDS: [&'static str; 7] = [
-        "what",
+        "molecules",
         "temperature",
         "duration",
         "seed",
@@ -452,7 +465,7 @@ impl Shake {
 
     fn from_fields(fields: &Fields) -> Result<Shake> {
         Ok(Shake {
-            what: fields.required("what")?,
+            molecules: fields.required_with("molecules", molecules_to_shake)?,
             temperature: fields.required("temperature")?,
             duration: fields.required("duration")?,
             seed: fields.required("seed")?,
@@ -461,6 +474,27 @@ impl Shake {
             unpaired: fields.optional("unpaired")?,
         })
     }
+}
+
+/// The molecules of `shake`: a list of selectors, one for each molecule.
+fn molecules_to_shake(value: &Value, path: &str) -> Result<Vec<Selector>> {
+    let not_a_list = || {
+        Error::action(format!(
+            "{path} is a list with one item for each molecule, like [\"nh3\", \"bh3\"], not \
+             {value}"
+        ))
+    };
+    let items = value.as_array().ok_or_else(not_a_list)?;
+    if items.is_empty() {
+        return Err(not_a_list());
+    }
+    let mut molecules = Vec::new();
+    for (number, item) in items.iter().enumerate() {
+        let molecule = Selector::from_json(item)
+            .map_err(|error| Error::action(format!("{path}[{number}]: {}", error.message)))?;
+        molecules.push(molecule);
+    }
+    Ok(molecules)
 }
 
 #[cfg(test)]
@@ -560,6 +594,22 @@ pub(crate) mod tests {
         );
         assert!(old_name.contains("it may have: what, toward, energy, impact, side"));
 
+        // No action is written in two forms: `remove` takes `what`, and a list of atoms is
+        // refused as the field it is, not read as something else.
+        let atoms_for_what = refusal(json!({ "op": "remove", "atoms": ["H1"], "charge": 0 }));
+        assert_eq!(
+            atoms_for_what,
+            "remove: unknown field `atoms`; it may have: what, charge"
+        );
+        let side_alone = refusal(json!({
+            "op": "push", "what": "nh3", "toward": "bh3",
+            "energy": { "unit": "kcal_mol", "amount": 5 }, "side": "H4"
+        }));
+        assert!(
+            side_alone.starts_with("push: side says which way to miss"),
+            "{side_alone}"
+        );
+
         let missing = refusal(json!({ "op": "push", "what": "nh3", "toward": "bh3" }));
         assert_eq!(missing, "push: missing field `energy`");
 
@@ -625,7 +675,7 @@ pub(crate) mod tests {
     #[test]
     fn add_and_remove_are_resolved_when_they_list_their_atoms() {
         let resolved = Action::from_json(&json!({
-            "op": "remove", "atoms": ["H1"], "world_charge": 0, "world_unpaired": 1
+            "op": "remove_atoms", "atoms": ["H1"], "world_charge": 0, "world_unpaired": 1
         }))
         .unwrap();
         assert!(matches!(

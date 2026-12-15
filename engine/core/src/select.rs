@@ -370,27 +370,15 @@ pub struct Reading {
 }
 
 impl Reading {
-    /// Reads the world. If the world remembers no bonds, they are judged afresh and the world
-    /// remembers that judgement.
-    pub fn of(world: &mut World) -> Reading {
-        let bonds = remembered_bonds(world).clone();
+    /// Reads the world: its bonds, and the neighbours and pieces that follow from them.
+    pub fn of(world: &World) -> Reading {
+        let bonds = world.bonds().clone();
         Reading {
             neighbours: bonds.neighbours(world.atom_count()),
             pieces: bonds.pieces(&world.atoms),
             bonds,
         }
     }
-}
-
-/// The world's bond graph: the remembered one, or a fresh judgement when there is none.
-pub fn remembered_bonds(world: &mut World) -> &BondGraph {
-    if world.bonds.is_none() {
-        world.bonds = Some(BondGraph::judge(&world.atoms, &world.positions, None));
-    }
-    world
-        .bonds
-        .as_ref()
-        .expect("the bonds have just been judged")
 }
 
 /// The atoms a selector names: their indices, in order, each once.
@@ -480,8 +468,13 @@ fn atoms_named(world: &World, name: &str) -> Result<Vec<usize>> {
     if world.fragments.iter().any(|fragment| fragment.name == name) {
         return fragment_atoms(world, name);
     }
+    // A name that is right but for the case of its letters is most likely a slip.
+    let advice = match world.name_like(name) {
+        Some(known) => format!("; it has {known}"),
+        None => String::new(),
+    };
     Err(Error::selector(format!(
-        "\"{name}\" is neither an atom nor a fragment of this world"
+        "\"{name}\" is neither an atom nor a fragment of this world{advice}"
     )))
 }
 
@@ -846,6 +839,11 @@ pub(crate) mod tests {
         let reading = Reading::of(&mut world);
         let unknown = resolve(&world, &reading, &Selector::parse("water").unwrap()).unwrap_err();
         assert!(unknown.message.contains("neither an atom nor a fragment"));
+        let wrong_case = resolve(&world, &reading, &Selector::parse("NH3").unwrap()).unwrap_err();
+        assert_eq!(
+            wrong_case.message,
+            "\"NH3\" is neither an atom nor a fragment of this world; it has nh3"
+        );
         let no_fragment =
             resolve(&world, &reading, &Selector::parse("from water").unwrap()).unwrap_err();
         assert_eq!(no_fragment.message, "no fragment water");

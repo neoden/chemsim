@@ -13,7 +13,8 @@
 //! forces and the energy at the current positions can be, so they are not here: see
 //! [`crate::integrate::Calculation`].
 //!
-//! Atom ids are given by whoever adds the atoms. A fragment is a piece of history: the atoms
+//! The engine names the atoms it adds: the symbol of the element and a number no atom of that
+//! element has had (`H7`). A fragment is a piece of history: the atoms
 //! one `add` brought, under the name it gave them. It stays the same whatever reacts later.
 //!
 //! **An atom never disappears from the world.** One that is removed, or that flew away and
@@ -81,9 +82,9 @@ pub struct World {
     pub(crate) fragments: Vec<Fragment>,
 
     // State the engine keeps: saved with the world.
-    /// The bond graph with the hysteresis it remembers. `None`: nothing is remembered (the
-    /// atoms were moved by hand, say), and the bonds are judged afresh when next needed.
-    pub(crate) bonds: Option<BondGraph>,
+    /// The bond graph with the hysteresis it remembers. It is judged when the world is made
+    /// and again whenever its atoms move, so a world always knows its bonds.
+    pub(crate) bonds: BondGraph,
     /// How far the thermostat's stream of random kicks has gone. `None`: it has not begun,
     /// and begins from the seed of the model's thermostat.
     pub(crate) thermostat_stream: Option<u32>,
@@ -171,7 +172,7 @@ impl World {
             positions: Vec::new(),
             velocities: Vec::new(),
             fragments: Vec::new(),
-            bonds: None,
+            bonds: BondGraph::judge(&[], &[], None),
             thermostat_stream: None,
         }
     }
@@ -199,7 +200,7 @@ impl World {
         world.unpaired = section.unpaired;
 
         for atom in &section.atoms {
-            let id_is_new = world.index_of(&atom.id).is_none();
+            let id_is_new = world.name_like(&atom.id).is_none();
             if !is_valid_name(&atom.id) || !id_is_new {
                 return Err(Error::scenario(format!(
                     "world: atom id {:?} is not valid or not unique",
@@ -235,9 +236,11 @@ impl World {
             world.unpaired,
             "the world",
         )?;
-        if let Some(pairs) = &section.state.bonds {
-            world.bonds = Some(world.remembered_bonds_from(pairs)?);
-        }
+        // A saved world remembers its bonds. One written by hand has them judged afresh.
+        world.bonds = match &section.state.bonds {
+            Some(pairs) => world.remembered_bonds_from(pairs)?,
+            None => BondGraph::judge(&world.atoms, &world.positions, None),
+        };
         Ok(world)
     }
 
@@ -266,16 +269,13 @@ impl World {
 
     /// The state the engine keeps for this world, as it is saved.
     fn kept_state(&self) -> KeptState {
-        let bonds = self.bonds.as_ref().map(|graph| {
-            graph
-                .pairs()
-                .map(|(first, second)| {
-                    [self.atoms[first].id.clone(), self.atoms[second].id.clone()]
-                })
-                .collect()
-        });
+        let bonds: Vec<[String; 2]> = self
+            .bonds
+            .pairs()
+            .map(|(first, second)| [self.atoms[first].id.clone(), self.atoms[second].id.clone()])
+            .collect();
         KeptState {
-            bonds,
+            bonds: Some(bonds),
             thermostat_rng: self.thermostat_stream,
         }
     }
@@ -397,6 +397,17 @@ impl World {
         self.atoms.iter().map(|atom| atom.element.mass()).collect()
     }
 
+    /// The atom id or fragment name the world has that is this name, or differs from it only
+    /// by the case of its letters. No two names of a world may be that alike: `H2` an atom
+    /// and `h2` a molecule would be one slip of a finger apart.
+    pub fn name_like(&self, name: &str) -> Option<&str> {
+        let atom_ids = self.atoms.iter().map(|atom| atom.id.as_str());
+        let fragment_names = self.fragments.iter().map(|fragment| fragment.name.as_str());
+        atom_ids
+            .chain(fragment_names)
+            .find(|known| known.eq_ignore_ascii_case(name))
+    }
+
     pub fn index_of(&self, id: &str) -> Option<usize> {
         self.atoms.iter().position(|atom| atom.id == id)
     }
@@ -431,11 +442,21 @@ impl World {
     /// Judges the bonds again after an action moved atoms, brought new ones (`newcomers`) or
     /// took some out. What the world remembers of its bonds still counts.
     pub(crate) fn judge_bonds_again(&mut self, newcomers: &[usize]) {
-        let bonds = match &self.bonds {
-            Some(remembered) => remembered.judge_again(&self.atoms, &self.positions, newcomers),
-            None => BondGraph::judge(&self.atoms, &self.positions, None),
-        };
-        self.bonds = Some(bonds);
+        self.bonds = self
+            .bonds
+            .judge_again(&self.atoms, &self.positions, newcomers);
+    }
+
+    /// The bonds of the world: which pairs of atoms count as bonded now.
+    pub fn bonds(&self) -> &BondGraph {
+        &self.bonds
+    }
+
+    /// Judges the bonds from the positions alone, forgetting what was remembered. For tests
+    /// that move atoms by hand.
+    #[cfg(test)]
+    pub(crate) fn judge_bonds_afresh(&mut self) {
+        self.bonds = BondGraph::judge(&self.atoms, &self.positions, None);
     }
 }
 
@@ -491,18 +512,32 @@ pub fn check_spin(elements: &[Element], charge: i64, unpaired: i64, what: &str) 
     Ok(())
 }
 
-/// Fragment names and atom ids share one space of names, because selectors take either.
+/// Fragment names and atom ids share one space of names, because selectors take either. No
+/// two names in it may be the same, or differ only by the case of their letters.
 pub fn check_names(atoms: &[Atom], fragments: &[Fragment]) -> Result<()> {
-    let mut seen: BTreeSet<&str> = BTreeSet::new();
-    for fragment in fragments {
-        let name = fragment.name.as_str();
-        if atoms.iter().any(|atom| atom.id == name) {
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    for atom in atoms {
+        if !seen.insert(atom.id.to_ascii_lowercase()) {
             return Err(Error::scenario(format!(
-                "fragment name {name} is also an atom id"
+                "atom id {} is the same as another, or differs from it only by case",
+                atom.id
             )));
         }
-        if !seen.insert(name) {
-            return Err(Error::scenario(format!("two fragments are called {name}")));
+    }
+    for fragment in fragments {
+        let name = fragment.name.as_str();
+        let like_an_atom = atoms.iter().find(|atom| atom.id.eq_ignore_ascii_case(name));
+        if let Some(atom) = like_an_atom {
+            return Err(Error::scenario(format!(
+                "fragment name {name} is the same as the atom id {}, or differs from it only \
+                 by case",
+                atom.id
+            )));
+        }
+        if !seen.insert(name.to_ascii_lowercase()) {
+            return Err(Error::scenario(format!(
+                "two fragments are called {name}, or differ only by case"
+            )));
         }
         if !is_valid_name(name) {
             return Err(Error::scenario(format!(
@@ -567,7 +602,13 @@ pub(crate) mod tests {
     fn a_world_goes_to_its_section_and_back_unchanged() {
         let world = water();
         let section = world.to_section();
-        assert_eq!(section, water_section());
+        // The world is written with the bonds it judged when it was made.
+        let mut with_its_bonds = water_section();
+        with_its_bonds.state.bonds = Some(vec![
+            ["O1".to_string(), "H1".to_string()],
+            ["O1".to_string(), "H2".to_string()],
+        ]);
+        assert_eq!(section, with_its_bonds);
         let text = serde_json::to_string(&section).unwrap();
         let again: WorldSection = serde_json::from_str(&text).unwrap();
         assert_eq!(again, section);
@@ -589,7 +630,13 @@ pub(crate) mod tests {
             written["atoms"][0].get("gone").is_none(),
             "only where it is true"
         );
-        let again: WorldSection = serde_json::from_value(written).unwrap();
+        let mut again: WorldSection = serde_json::from_value(written).unwrap();
+        assert_eq!(
+            again.state.bonds,
+            Some(vec![["O1".to_string(), "H1".to_string()]]),
+            "the atom that is gone has no bonds"
+        );
+        again.state = KeptState::default();
         assert_eq!(again, section);
     }
 
@@ -608,29 +655,24 @@ pub(crate) mod tests {
 
     #[test]
     fn a_remembered_bond_is_loaded_and_saved_with_the_world() {
-        use crate::select::remembered_bonds;
+        let afresh = stretched_hydrogen(json!({})).unwrap();
+        assert!(!afresh.bonds().has(0, 1), "judged afresh, it is no bond");
 
-        let mut afresh = stretched_hydrogen(json!({})).unwrap();
-        assert!(
-            !remembered_bonds(&mut afresh).has(0, 1),
-            "judged afresh, it is no bond"
-        );
-
-        let mut remembered = stretched_hydrogen(json!({ "bonds": [["H1", "H2"]] })).unwrap();
-        assert!(
-            remembered_bonds(&mut remembered).has(0, 1),
-            "remembered, it still is one"
-        );
+        let remembered = stretched_hydrogen(json!({ "bonds": [["H1", "H2"]] })).unwrap();
+        assert!(remembered.bonds().has(0, 1), "remembered, it still is one");
 
         let written = serde_json::to_value(remembered.to_section()).unwrap();
         assert_eq!(written["state"], json!({ "bonds": [["H1", "H2"]] }));
     }
 
     #[test]
-    fn a_world_with_no_kept_state_writes_none() {
+    fn a_world_always_writes_the_bonds_it_knows() {
         let world = water();
         let written = serde_json::to_value(world.to_section()).unwrap();
-        assert!(written.get("state").is_none());
+        assert_eq!(
+            written["state"]["bonds"],
+            json!([["O1", "H1"], ["O1", "H2"]])
+        );
 
         let none_bonded = stretched_hydrogen(json!({ "bonds": [] })).unwrap();
         let written = serde_json::to_value(none_bonded.to_section()).unwrap();
@@ -664,7 +706,7 @@ pub(crate) mod tests {
         section.fragments[0].name = "O1".into();
         let error = World::from_section(&section, example_model()).unwrap_err();
         assert!(
-            error.message.contains("also an atom id"),
+            error.message.contains("is the same as the atom id O1"),
             "{}",
             error.message
         );

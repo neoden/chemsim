@@ -69,6 +69,7 @@ fn run_from_command_line() -> Result<(), String> {
         .run_for_fs
         .map(|duration| session.world().time_fs() + duration);
 
+    print_boundary(session.boundary_at_start());
     // The loop ends when the run does, whatever the reason; the state says which it was.
     while let Some(boundary) = session.next_boundary() {
         print_boundary(&boundary);
@@ -76,11 +77,15 @@ fn run_from_command_line() -> Result<(), String> {
             break;
         }
     }
-    match session.state() {
-        RunState::Running | RunState::Ended => {}
-        RunState::Stalled { failure } => println!("the run stalled on the calculator: {failure}"),
-        RunState::Failed { failure } => println!("the run failed: {failure}"),
-    }
+    // A run that did not get to where it was going is a failure of the command too, once
+    // what it did get to has been written out.
+    let trouble = match session.state() {
+        RunState::Running | RunState::Ended => None,
+        RunState::Stalled { failure } => {
+            Some(format!("the run stalled on the calculator: {failure}"))
+        }
+        RunState::Failed { failure } => Some(format!("the run failed: {failure}")),
+    };
     println!("end:   {}", describe_world(&mut session));
     for (name, made) in session.run().marks() {
         println!("mark \"{name}\" at {} fs", made.time_fs);
@@ -98,7 +103,10 @@ fn run_from_command_line() -> Result<(), String> {
     if let Some(path) = &arguments.frame_path {
         write_json(path, &json::frame(&mut session, true))?;
     }
-    Ok(())
+    match trouble {
+        None => Ok(()),
+        Some(message) => Err(message),
+    }
 }
 
 fn parse_arguments(words: Vec<String>) -> Result<Arguments, String> {

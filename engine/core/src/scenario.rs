@@ -108,10 +108,11 @@ impl Scenario {
         let model = Model::from_json(&substitute(&document.model, &parameters, declared)?)?;
 
         let written_setup = document.setup.unwrap_or_default();
-        let has_building = !written_setup.is_empty() || document.molecules.is_some();
-        if document.world.is_some() && has_building {
+        // `molecules` goes with either: it is what an `add` may name, in the setup, in the
+        // program, or live.
+        if document.world.is_some() && !written_setup.is_empty() {
             return Err(Error::scenario(
-                "a scenario starts from \"world\" or from \"molecules\" + \"setup\", not both",
+                "a scenario starts from \"world\" or builds one with \"setup\", not both",
             ));
         }
         let molecules = document.molecules.unwrap_or_default();
@@ -183,6 +184,9 @@ pub struct WrittenScenario {
     /// Always empty: the values are put in already.
     pub parameters: BTreeMap<String, Value>,
     pub model: Model,
+    /// The molecules an `add` may name, so that a saved world can still be added to by name.
+    #[serde(skip_serializing_if = "NamedMolecules::is_empty")]
+    pub molecules: NamedMolecules,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub world: Option<WorldSection>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -407,6 +411,12 @@ pub(crate) mod tests {
             "velocities": { "unit": "au", "amount": [] }
         });
         assert!(refusal(&both).contains("not both"));
+
+        // The molecules an `add` may name go with a ready world as well as with a setup.
+        let mut world_with_molecules = both.clone();
+        world_with_molecules["setup"] = json!([]);
+        let scenario = read(&world_with_molecules).unwrap();
+        assert!(scenario.molecules.contains_key("h2"));
     }
 
     #[test]
@@ -416,6 +426,7 @@ pub(crate) mod tests {
             format: FORMAT,
             parameters: BTreeMap::new(),
             model: scenario.model,
+            molecules: NamedMolecules::new(),
             world: None,
             setup: Some(Vec::new()),
             program: WrittenProgram {

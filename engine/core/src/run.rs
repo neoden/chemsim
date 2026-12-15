@@ -151,8 +151,9 @@ pub struct Run {
     pub(crate) marks: BTreeMap<String, Moment>,
     pub(crate) events: Vec<Event>,
     pub(crate) journal: Vec<JournalEntry>,
-    /// The step of the last boundary the program has seen.
-    pub(crate) last_boundary_step: Option<u64>,
+    /// The run was told to go on after the end its program names came. The end no longer
+    /// counts.
+    pub(crate) past_the_end: bool,
     pub(crate) state: RunState,
 }
 
@@ -174,7 +175,7 @@ impl Run {
             marks: BTreeMap::new(),
             events: Vec::new(),
             journal,
-            last_boundary_step: None,
+            past_the_end: false,
             state: RunState::Running,
         }
     }

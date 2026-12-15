@@ -21,7 +21,9 @@ use crate::world::{check_names, check_spin, is_valid_name, Atom, Fragment, World
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ResolvedAction {
-    /// New atoms, as one fragment.
+    /// New atoms, as one fragment. Written `add_atoms`: `add` is the action that brings a
+    /// molecule, and no action is written in two forms.
+    #[serde(rename = "add_atoms")]
     Add {
         #[serde(rename = "as")]
         fragment_name: String,
@@ -31,7 +33,8 @@ pub enum ResolvedAction {
         world_charge: i64,
         world_unpaired: i64,
     },
-    /// Atoms taken out of the world. They stay in its list, as gone.
+    /// Atoms taken out of the world. They stay in its list, as gone. Written `remove_atoms`.
+    #[serde(rename = "remove_atoms")]
     Remove {
         atoms: Vec<String>,
         world_charge: i64,
@@ -97,8 +100,8 @@ impl ResolvedAction {
 
     pub fn name(&self) -> &'static str {
         match self {
-            ResolvedAction::Add { .. } => "add",
-            ResolvedAction::Remove { .. } => "remove",
+            ResolvedAction::Add { .. } => "add_atoms",
+            ResolvedAction::Remove { .. } => "remove_atoms",
             ResolvedAction::Translate { .. } => "translate",
             ResolvedAction::Rotate { .. } => "rotate",
             ResolvedAction::SetState { .. } => "set_state",
@@ -179,37 +182,39 @@ fn apply_add(
     world_charge: i64,
     world_unpaired: i64,
 ) -> Result<()> {
-    require(!new_atoms.is_empty(), || "add: no atoms".into())?;
+    require(!new_atoms.is_empty(), || "add_atoms: no atoms".into())?;
     require(positions.len() == new_atoms.len(), || {
         format!(
-            "add: positions has one entry for each of the {} atoms",
+            "add_atoms: positions has one entry for each of the {} atoms",
             new_atoms.len()
         )
     })?;
     require(positions.iter().flatten().all(|x| x.is_finite()), || {
-        "add: every position is three numbers".into()
+        "add_atoms: every position is three numbers".into()
     })?;
 
     let mut ids_in_this_action: Vec<&str> = Vec::new();
     for atom in new_atoms {
         let id = atom.id.as_str();
         require(is_valid_name(id), || {
-            format!("add: atom id {id:?} is not valid")
+            format!("add_atoms: atom id {id:?} is not valid")
         })?;
         match world.index_of(id) {
             Some(index) if world.is_present(index) => {
-                return Err(Error::action(format!("add: atom id {id} is in use")));
+                return Err(Error::action(format!("add_atoms: atom id {id} is in use")));
             }
             Some(_) => {
                 return Err(Error::action(format!(
-                    "add: atom id {id} belongs to an atom that has left the world: ids are \
+                    "add_atoms: atom id {id} belongs to an atom that has left the world: ids are \
                      not reused"
                 )));
             }
             None => {}
         }
         if ids_in_this_action.contains(&id) {
-            return Err(Error::action(format!("add: atom id {id} is given twice")));
+            return Err(Error::action(format!(
+                "add_atoms: atom id {id} is given twice"
+            )));
         }
         ids_in_this_action.push(id);
     }
@@ -768,14 +773,16 @@ mod tests {
 
     fn extra_hydrogen() -> Value {
         json!({
-            "op": "add", "as": "extra", "world_charge": 0, "world_unpaired": 1,
+            "op": "add_atoms", "as": "extra", "world_charge": 0, "world_unpaired": 1,
             "atoms": [{ "id": "H3", "element": "H" }],
             "positions": bohr(json!([[0.0, 5.0, 0.0]]))
         })
     }
 
     fn remove(ids: Value, unpaired: i64) -> Value {
-        json!({ "op": "remove", "atoms": ids, "world_charge": 0, "world_unpaired": unpaired })
+        json!({
+            "op": "remove_atoms", "atoms": ids, "world_charge": 0, "world_unpaired": unpaired
+        })
     }
 
     #[test]
