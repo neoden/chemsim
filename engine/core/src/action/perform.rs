@@ -126,7 +126,8 @@ struct Performing<'a> {
     world: &'a mut World,
     calculators: &'a mut Calculators,
     resolved: Vec<ResolvedAction>,
-    /// Work out what placing left behind. It costs three calculations.
+    /// Work out what placing left behind. It costs four calculations: the whole world, for
+    /// the charges of the two parts, then the two together and each alone.
     want_report: bool,
     before: Before,
 }
@@ -160,7 +161,14 @@ pub fn perform(
         }),
         Err(error) => {
             *performing.world = saved;
-            Err(error)
+            // Every refusal of an action begins with the name of the action, wherever in
+            // the engine it was refused.
+            let name = action.name();
+            if error.message.starts_with(&format!("{name}:")) {
+                Err(error)
+            } else {
+                Err(error.in_context(name))
+            }
         }
     }
 }
@@ -966,7 +974,9 @@ mod tests {
 
     fn measure(world: &mut World, query: Value) -> f64 {
         let query = Query::from_json(&query).unwrap();
-        let answer = ask(world, None, &mut calculators(), &query).unwrap().answer;
+        let answer = ask(world, None, &mut calculators(), &query)
+            .unwrap()
+            .written();
         answer["amount"].as_f64().unwrap()
     }
 
@@ -1248,13 +1258,13 @@ mod tests {
             json!({ "op": "thermalize", "what": "h2o", "temperature": kelvin(300), "seed": 1 }),
         )
         .unwrap_err();
-        assert_eq!(nothing.message, "\"h2o\" matches no atom");
+        assert_eq!(nothing.message, "thermalize: \"h2o\" matches no atom");
         let gone = act(
             &mut world,
             json!({ "op": "thermalize", "what": "O1", "temperature": kelvin(300), "seed": 1 }),
         )
         .unwrap_err();
-        assert_eq!(gone.message, "atom O1 has left the world");
+        assert_eq!(gone.message, "thermalize: atom O1 has left the world");
     }
 
     /// A lone proton, for adding a charge to a world.

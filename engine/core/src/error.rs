@@ -15,10 +15,25 @@ pub enum ErrorKind {
     Calculator,
 }
 
+/// What a refusal means for whoever was refused. Where it came from ([`ErrorKind`]) does not
+/// tell that, and it is what decides what to do next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Consequence {
+    /// What was asked is wrong, and will be as wrong the next time: a name the world never
+    /// had, a field that does not exist, a unit of another kind. The author must change it.
+    Mistake,
+    /// What was asked is well formed, and cannot be done as the world is now: the atom it
+    /// names has left, the mark it makes is made already. Nobody wrote anything wrong.
+    NotNow,
+    /// The engine could not compute. The same request may be answered the next time.
+    EngineFailed,
+}
+
 /// A refusal: what is wrong, in words meant for the one who asked.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Error {
     pub kind: ErrorKind,
+    pub consequence: Consequence,
     pub message: String,
     /// The atoms a selector matched where exactly one was needed.
     pub candidates: Vec<String>,
@@ -28,8 +43,15 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 impl Error {
     fn new(kind: ErrorKind, message: impl Into<String>) -> Error {
+        // What the calculator could not do it may do the next time; everything else is a
+        // mistake unless the place that refuses says otherwise (see `not_now`).
+        let consequence = match kind {
+            ErrorKind::Calculator => Consequence::EngineFailed,
+            _ => Consequence::Mistake,
+        };
         Error {
             kind,
+            consequence,
             message: message.into(),
             candidates: Vec::new(),
         }
@@ -53,6 +75,12 @@ impl Error {
 
     pub fn with_candidates(mut self, candidates: Vec<String>) -> Error {
         self.candidates = candidates;
+        self
+    }
+
+    /// The same refusal, as one of something that cannot be done as the world is now.
+    pub fn not_now(mut self) -> Error {
+        self.consequence = Consequence::NotNow;
         self
     }
 

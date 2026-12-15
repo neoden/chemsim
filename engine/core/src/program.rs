@@ -34,11 +34,11 @@ use serde_json::Value;
 use crate::action::Action;
 use crate::bonds::pieces_of_composition;
 use crate::calculator::Calculators;
-use crate::error::{Error, ErrorKind, Result};
+use crate::error::{Consequence, Error, Result};
 use crate::fields::{field_name, Fields};
 use crate::integrate::Calculation;
 use crate::quantity::{self, Duration};
-use crate::query::{ask, Part, Query, Shape};
+use crate::query::{ask, Fact, Part, Query, Shape};
 use crate::world::{Moment, World};
 
 /// Times in a program are met at the first boundary not earlier than them; this much slack,
@@ -116,8 +116,12 @@ pub struct Question {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Test {
-    /// Equal to this, as JSON.
-    Is(Value),
+    /// Yes, or no: `"is": true`.
+    IsYes(bool),
+    /// This plain number: `"is": 1` for a charge.
+    IsNumber(f64),
+    /// This text.
+    IsText(String),
     /// The same composition as this, however either is written: how many pieces of each
     /// formula. `"NH3 + BH3"` is the composition the engine writes `"H3N + BH3"`.
     IsComposition(BTreeMap<String, usize>),
@@ -135,22 +139,24 @@ pub struct Limit {
 }
 
 /// What a condition compares: the answer of its query, or the field of the answer it names.
-/// `None`: not told beforehand. A field the answer does not have is refused.
-fn compared_part(query: &Query, field: Option<&str>) -> std::result::Result<Option<Part>, String> {
+/// It is known before the query is asked. A field the answer does not have is refused.
+fn compared_part(query: &Query, field: Option<&str>) -> std::result::Result<Part, String> {
     let kind = query.kind();
     match (query.shape(), field) {
-        (Shape::Unknown, _) => Ok(None),
-        (Shape::One(part), None) => Ok(Some(part)),
+        (Shape::NotForConditions, _) => Err(format!(
+            "a condition cannot ask for \"{kind}\": it is about the session, not the world"
+        )),
+        (Shape::One(part), None) => Ok(part),
         (Shape::One(_), Some(field)) => Err(format!(
             "the answer to \"{kind}\" has no fields, and no \"{field}\""
         )),
-        // The whole object: it can be compared with `is`, and with nothing else.
-        (Shape::Fields(_) | Shape::ByAtom(_), None) => Ok(Some(Part::Other)),
-        (Shape::ByAtom(part), Some(_)) => Ok(Some(part)),
+        // The whole object: nothing can be compared with it.
+        (Shape::Fields(_) | Shape::ByAtom(_), None) => Ok(Part::Other),
+        (Shape::ByAtom(part), Some(_)) => Ok(part),
         (Shape::Fields(fields), Some(field)) => {
             let found = fields.iter().find(|(name, _)| *name == field);
             match found {
-                Some((_, part)) => Ok(Some(*part)),
+                Some((_, part)) => Ok(*part),
                 None => {
                     let names: Vec<&str> = fields.iter().map(|(name, _)| *name).collect();
                     Err(format!(
@@ -160,6 +166,17 @@ fn compared_part(query: &Query, field: Option<&str>) -> std::result::Result<Opti
                 }
             }
         }
+    }
+}
+
+/// What a part of an answer is, in words for a refusal.
+fn name_of_part(part: Part) -> &'static str {
+    match part {
+        Part::Quantity(measures) => measures,
+        Part::Number => "a plain number",
+        Part::YesNo => "yes or no",
+        Part::Text => "a text",
+        Part::Other => "a list or an object",
     }
 }
 
@@ -184,6 +201,207 @@ impl Limit {
     }
 }
 
+impl Test {
+    /// Reads the test of a condition against what the condition compares. A test that
+    /// could never hold for that (a text for a yes or no, a length for an energy) is
+    /// refused here, when the program is read.
+    fn from_json(
+        fields: &Written,
+        query: &Query,
+        compared: Part,
+    ) -> std::result::Result<Test, String> {
+        let tests_given = ["is", "below", "above"]
+            .iter()
+            .filter(|key| fields.contains_key(**key))
+            .count();
+        if tests_given != 1 {
+            return Err("a condition has exactly one of is, below, above".into());
+        }
+        let what = name_of_part(compared);
+        let kind = query.kind();
+
+        if let Some(expected) = fields.get("is") {
+            let wrong = |takes: &str| {
+                format!(
+                    "what \"{kind}\" gives here is {what}: \"is\" takes {takes}, not {expected}"
+                )
+            };
+            return match compared {
+                Part::YesNo => match expected {
+                    Value::Bool(yes) => Ok(Test::IsYes(*yes)),
+                    _ => Err(wrong("true or false")),
+                },
+                Part::Number => match expected.as_f64() {
+                    Some(number) => Ok(Test::IsNumber(number)),
+                    None => Err(wrong("a number")),
+                },
+                Part::Text if matches!(query, Query::Composition) => {
+                    // Formulas are compared by what they say, so one that is no formula is
+                    // told at once instead of never matching.
+                    let pieces = expected.as_str().and_then(pieces_of_composition);
+                    pieces.map(Test::IsComposition).ok_or_else(|| {
+                        format!(
+                            "{expected} is not a composition: write formulas joined by \" + \", \
+                             like \"NH3 + BH3\" or \"2 H2O\""
+                        )
+                    })
+                }
+                Part::Text => match expected {
+                    Value::String(text) => Ok(Test::IsText(text.clone())),
+                    _ => Err(wrong("a text")),
+                },
+                Part::Quantity(_) => Err(format!(
+                    "what \"{kind}\" gives here is {what}, and two amounts are never exactly \
+                     equal: use below or above"
+                )),
+                Part::Other => Err(format!(
+                    "what \"{kind}\" gives here is {what}, which cannot be compared: name a \
+                     field of it with \"field\""
+                )),
+            };
+        }
+
+        let key = if fields.contains_key("below") {
+            "below"
+        } else {
+            "above"
+        };
+        let limit = Limit::of(&fields[key]).ok_or_else(|| {
+            format!(
+                "{key} takes a quantity, {{ \"unit\": \"A\", \"amount\": 2.5 }}, or a plain \
+                 number where the answer is one"
+            )
+        })?;
+        let fits = match compared {
+            Part::Quantity(measures) => limit.measures == Some(measures),
+            Part::Number => limit.measures.is_none(),
+            Part::YesNo | Part::Text | Part::Other => false,
+        };
+        if !fits {
+            // A whole object has amounts in it: say which one is meant.
+            let advice = match compared {
+                Part::Other => ": name a field of it with \"field\"",
+                _ => "",
+            };
+            return Err(format!(
+                "{key} is {} and what \"{kind}\" gives here is {what}{advice}",
+                limit.kind()
+            ));
+        }
+        if key == "below" {
+            Ok(Test::Below(limit))
+        } else {
+            Ok(Test::Above(limit))
+        }
+    }
+
+    /// Whether what was found passes the test. A value that is not there now passes none.
+    fn passes(&self, found: &Fact) -> std::result::Result<bool, String> {
+        let not_what_was_read = || format!("the answer is {found:?}, not what the test is for");
+        match (self, found) {
+            (_, Fact::Absent) => Ok(false),
+            (Test::IsYes(expected), Fact::YesNo(yes)) => Ok(yes == expected),
+            (Test::IsNumber(expected), Fact::Number(number)) => Ok(number == expected),
+            (Test::IsText(expected), Fact::Text(text)) => Ok(text == expected),
+            (Test::IsComposition(expected), Fact::Text(text)) => {
+                Ok(pieces_of_composition(text).as_ref() == Some(expected))
+            }
+            (Test::Below(limit), Fact::Quantity { measures, amount })
+                if limit.measures == Some(*measures) =>
+            {
+                Ok(*amount < limit.amount)
+            }
+            (Test::Above(limit), Fact::Quantity { measures, amount })
+                if limit.measures == Some(*measures) =>
+            {
+                Ok(*amount > limit.amount)
+            }
+            (Test::Below(limit), Fact::Number(number)) if limit.measures.is_none() => {
+                Ok(*number < limit.amount)
+            }
+            (Test::Above(limit), Fact::Number(number)) if limit.measures.is_none() => {
+                Ok(*number > limit.amount)
+            }
+            _ => Err(not_what_was_read()),
+        }
+    }
+}
+
+/// What looking at a condition gave.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Seen {
+    Holds,
+    DoesNot,
+    /// The calculator failed on a question, so it cannot be told now. It is neither a yes
+    /// nor a no, and nothing may treat it as either.
+    Unknown,
+}
+
+/// How far a step of the program has got.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StepState {
+    /// Its condition was not holding when it was last known. `has_come`: it has held
+    /// before, so its deadline, if it has one, is met for good.
+    Waiting { has_come: bool },
+    /// Its condition was holding when it was last known, and the step was done for that.
+    /// Only a step that repeats is ever here: it waits for the condition to stop holding.
+    Holding,
+    /// It will not happen again.
+    Over,
+}
+
+impl Default for StepState {
+    fn default() -> StepState {
+        StepState::Waiting { has_come: false }
+    }
+}
+
+/// What a step of the program is to do at a boundary.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Due {
+    Nothing,
+    /// Its `do`.
+    TheStep,
+    /// Its `else`: the deadline passed and the condition never came.
+    TheElse,
+}
+
+/// What a step becomes, and what it is to do, after one look at its condition.
+///
+/// This is the whole of how a `when` step behaves, and it has no other inputs:
+///
+/// - Not knowing changes nothing. A step that cannot tell stays as it is and does nothing,
+///   deadline or no deadline: its `else` is for a condition known not to have come.
+/// - The step is done when its condition is found holding after not holding.
+/// - Then a step that repeats waits for the condition to stop holding; another is over.
+/// - The `else` is done when the deadline has passed and the condition is known not to hold
+///   and has never held. Then the step is over.
+pub fn after_a_look(
+    state: StepState,
+    seen: Seen,
+    repeats: bool,
+    deadline_has_passed: bool,
+) -> (StepState, Due) {
+    match (state, seen) {
+        (StepState::Over, _) => (StepState::Over, Due::Nothing),
+        (state, Seen::Unknown) => (state, Due::Nothing),
+
+        (StepState::Waiting { .. }, Seen::Holds) if repeats => (StepState::Holding, Due::TheStep),
+        (StepState::Waiting { .. }, Seen::Holds) => (StepState::Over, Due::TheStep),
+        (StepState::Waiting { has_come: false }, Seen::DoesNot) if deadline_has_passed => {
+            (StepState::Over, Due::TheElse)
+        }
+        (StepState::Waiting { has_come }, Seen::DoesNot) => {
+            (StepState::Waiting { has_come }, Due::Nothing)
+        }
+
+        (StepState::Holding, Seen::Holds) => (StepState::Holding, Due::Nothing),
+        (StepState::Holding, Seen::DoesNot) => {
+            (StepState::Waiting { has_come: true }, Due::Nothing)
+        }
+    }
+}
+
 /// When a run is over. Its time is counted from the start of the run.
 #[derive(Clone, Debug, PartialEq)]
 pub enum End {
@@ -199,6 +417,40 @@ pub enum End {
 }
 
 impl Program {
+    /// Every action the program may do: those of the steps and those of their `else`.
+    fn actions(&self) -> impl Iterator<Item = &Action> {
+        self.steps.iter().flat_map(|step| {
+            let otherwise: &[Action] = match &step.trigger {
+                Trigger::When {
+                    deadline: Some(deadline),
+                    ..
+                } => &deadline.otherwise,
+                _ => &[],
+            };
+            step.actions.iter().chain(otherwise)
+        })
+    }
+
+    /// Whether the program makes a mark of this name. The names a program gives are its
+    /// own: whoever else acts on the world is refused them, so that the program is not
+    /// the one to find them taken.
+    pub fn makes_mark(&self, name: &str) -> bool {
+        self.actions()
+            .any(|action| matches!(action, Action::Mark(mark) if mark.name == name))
+    }
+
+    /// Whether the program adds a fragment under this name, or one that differs only by
+    /// case.
+    pub fn names_fragment(&self, name: &str) -> bool {
+        self.actions().any(|action| match action {
+            Action::Add(add) => add
+                .fragment_name
+                .as_ref()
+                .is_some_and(|given| given.eq_ignore_ascii_case(name)),
+            _ => false,
+        })
+    }
+
     pub fn from_json(value: &Value) -> Result<Program> {
         let wrong_shape = || Error::scenario("program is { steps: [...], end? }");
         let fields = value.as_object().ok_or_else(wrong_shape)?;
@@ -426,76 +678,15 @@ impl Condition {
         })?;
         let query = Query::from_json(written)
             .map_err(|error| error.in_context(place).as_scenario_error())?;
-        if matches!(query, Query::Run) {
-            return Err(refuse(
-                "a condition cannot ask the run; for a mark use a step with \"after_mark\"",
-            ));
-        }
-
-        let tests_given = ["is", "below", "above"]
-            .iter()
-            .filter(|key| fields.contains_key(**key))
-            .count();
-        if tests_given != 1 {
-            return Err(refuse("a condition has exactly one of is, below, above"));
-        }
         let field = match fields.get("field") {
             None => None,
             Some(Value::String(name)) => Some(name.clone()),
             Some(_) => return Err(refuse("field is the name of a field of the answer")),
         };
         // What is compared: the answer, or the field of it that the condition names. What
-        // a query answers is known beforehand, so a field it does not have is refused here.
+        // a query answers is known before it is asked, so the test is read against it.
         let compared = compared_part(&query, field.as_deref()).map_err(|why| refuse(&why))?;
-        let limit = |key: &str| -> Result<Limit> {
-            let limit = Limit::of(&fields[key]).ok_or_else(|| {
-                refuse(&format!(
-                    "{key} takes a quantity, {{ \"unit\": \"A\", \"amount\": 2.5 }}, or a plain \
-                     number where the answer is one"
-                ))
-            })?;
-            // And so is a limit of another kind than what is compared.
-            let fits = match compared {
-                None => true,
-                Some(Part::Quantity(measures)) => limit.measures == Some(measures),
-                Some(Part::Number) => limit.measures.is_none(),
-                Some(Part::Other) => false,
-            };
-            if fits {
-                return Ok(limit);
-            }
-            let what_is_compared = match (compared, &field) {
-                (Some(Part::Quantity(measures)), _) => measures,
-                (Some(Part::Number), _) => "a plain number",
-                (_, Some(_)) => "not an amount: say which amount with another \"field\"",
-                (_, None) => "not an amount: say which amount of it with \"field\"",
-            };
-            Err(refuse(&format!(
-                "{key} is {} and what the query \"{}\" gives here is {what_is_compared}",
-                limit.kind(),
-                query.kind()
-            )))
-        };
-        let test = if let Some(expected) = fields.get("is") {
-            let asks_the_composition = matches!(query, Query::Composition) && field.is_none();
-            if asks_the_composition {
-                // Formulas are compared by what they say, so a wrong one is told at once
-                // instead of never matching.
-                let pieces = expected.as_str().and_then(pieces_of_composition);
-                Test::IsComposition(pieces.ok_or_else(|| {
-                    refuse(&format!(
-                        "{expected} is not a composition: write formulas joined by \" + \", \
-                         like \"NH3 + BH3\" or \"2 H2O\""
-                    ))
-                })?)
-            } else {
-                Test::Is(expected.clone())
-            }
-        } else if fields.contains_key("below") {
-            Test::Below(limit("below")?)
-        } else {
-            Test::Above(limit("above")?)
-        };
+        let test = Test::from_json(fields, &query, compared).map_err(|why| refuse(&why))?;
 
         let hold_fs = match fields.get("hold") {
             None => None,
@@ -510,30 +701,28 @@ impl Condition {
         }))
     }
 
-    /// Whether the condition holds at this boundary. `calculation` is what was computed for
-    /// the world as it stands, if anything was (see [`ask`]).
+    /// Looks at the condition at this boundary. `calculation` is what was computed for the
+    /// world as it stands, if anything was (see [`ask`]).
     ///
-    /// There are three answers and a refusal:
+    /// - `Ok(Seen::Holds)` and `Ok(Seen::DoesNot)`: it holds, or it does not. A question
+    ///   about what is no more (an atom that has left), or whose answer has no value now,
+    ///   does not hold: nobody wrote anything wrong.
+    /// - `Ok(Seen::Unknown)`: the calculator failed on a question.
+    /// - `Err`: a question cannot be asked of this world at all (a name it never had). That
+    ///   is a mistake of the program, and no boundary will mend it.
     ///
-    /// - `Ok(Some(true))` and `Ok(Some(false))`: it holds, or it does not.
-    /// - `Ok(None)`: it cannot be told now, because the calculator failed on a question. It
-    ///   may be told at the next boundary. The failure is reported in `errors`. Nothing
-    ///   turns "cannot be told" into "yes": `not` of it cannot be told either.
-    /// - `Err`: a question cannot be asked of this world at all (a name it does not have, a
-    ///   limit of the wrong kind). That is a mistake of the program, as it would be in an
-    ///   action, and no boundary will mend it.
-    ///
-    /// `since` remembers, for every question with `hold`, since when its test has held; the
-    /// questions are told apart by their `path` in the condition.
-    pub fn holds(
+    /// What could not be asked or told is reported in `troubles`. `since` remembers, for
+    /// every question with `hold`, since when its test has held; the questions are told
+    /// apart by their `path` in the condition.
+    pub fn look(
         &self,
         world: &World,
         calculation: Option<&Calculation>,
         calculators: &mut Calculators,
         since: &mut BTreeMap<String, Moment>,
         path: &str,
-        errors: &mut Vec<String>,
-    ) -> Result<Option<bool>> {
+        troubles: &mut Vec<String>,
+    ) -> Result<Seen> {
         match self {
             // Every part is asked, also after the outcome is known, so that each keeps its
             // own record of how long it has held.
@@ -542,19 +731,19 @@ impl Condition {
                 let mut one_is_unknown = false;
                 for (number, part) in parts.iter().enumerate() {
                     let part_path = format!("{path}a{number}");
-                    match part.holds(world, calculation, calculators, since, &part_path, errors)? {
-                        Some(true) => {}
-                        Some(false) => one_does_not = true,
-                        None => one_is_unknown = true,
+                    match part.look(world, calculation, calculators, since, &part_path, troubles)? {
+                        Seen::Holds => {}
+                        Seen::DoesNot => one_does_not = true,
+                        Seen::Unknown => one_is_unknown = true,
                     }
                 }
                 // One that does not hold settles it, whatever the unknown ones are.
                 if one_does_not {
-                    Ok(Some(false))
+                    Ok(Seen::DoesNot)
                 } else if one_is_unknown {
-                    Ok(None)
+                    Ok(Seen::Unknown)
                 } else {
-                    Ok(Some(true))
+                    Ok(Seen::Holds)
                 }
             }
             Condition::Any(parts) => {
@@ -562,129 +751,100 @@ impl Condition {
                 let mut one_is_unknown = false;
                 for (number, part) in parts.iter().enumerate() {
                     let part_path = format!("{path}o{number}");
-                    match part.holds(world, calculation, calculators, since, &part_path, errors)? {
-                        Some(true) => one_holds = true,
-                        Some(false) => {}
-                        None => one_is_unknown = true,
+                    match part.look(world, calculation, calculators, since, &part_path, troubles)? {
+                        Seen::Holds => one_holds = true,
+                        Seen::DoesNot => {}
+                        Seen::Unknown => one_is_unknown = true,
                     }
                 }
                 if one_holds {
-                    Ok(Some(true))
+                    Ok(Seen::Holds)
                 } else if one_is_unknown {
-                    Ok(None)
+                    Ok(Seen::Unknown)
                 } else {
-                    Ok(Some(false))
+                    Ok(Seen::DoesNot)
                 }
             }
             Condition::Not(inner) => {
                 let inner_path = format!("{path}n");
-                let inner_holds =
-                    inner.holds(world, calculation, calculators, since, &inner_path, errors)?;
-                Ok(inner_holds.map(|holds| !holds))
+                let inner_seen = inner.look(
+                    world,
+                    calculation,
+                    calculators,
+                    since,
+                    &inner_path,
+                    troubles,
+                )?;
+                Ok(match inner_seen {
+                    Seen::Holds => Seen::DoesNot,
+                    Seen::DoesNot => Seen::Holds,
+                    Seen::Unknown => Seen::Unknown,
+                })
             }
             Condition::Ask(question) => {
-                question.holds(world, calculation, calculators, since, path, errors)
+                question.look(world, calculation, calculators, since, path, troubles)
             }
         }
     }
 }
 
 impl Question {
-    fn holds(
+    fn look(
         &self,
         world: &World,
         calculation: Option<&Calculation>,
         calculators: &mut Calculators,
         since: &mut BTreeMap<String, Moment>,
         path: &str,
-        errors: &mut Vec<String>,
-    ) -> Result<Option<bool>> {
-        let mistake = |message: String| Error::scenario(format!("{}: {message}", self.written));
+        troubles: &mut Vec<String>,
+    ) -> Result<Seen> {
+        let in_words = |message: &str| format!("{}: {message}", self.written);
 
         let answer = match ask(world, calculation, calculators, &self.query) {
             Ok(answer) => answer,
-            Err(error) if error.kind == ErrorKind::Calculator => {
-                // The calculator may manage at the next boundary. Until then nothing is
-                // known, and whatever held so far is no longer known to hold.
-                errors.push(format!("{}: {}", self.written, error.message));
-                since.remove(path);
-                return Ok(None);
+            Err(error) => {
+                return match error.consequence {
+                    // What the program wrote cannot be asked of this world.
+                    Consequence::Mistake => Err(Error::scenario(in_words(&error.message))),
+                    // Nothing is known, and what was known is left as it was.
+                    Consequence::EngineFailed => {
+                        troubles.push(in_words(&error.message));
+                        Ok(Seen::Unknown)
+                    }
+                    // What it asks about is no more: that is known, and it is a no.
+                    Consequence::NotNow => {
+                        troubles.push(in_words(&error.message));
+                        since.remove(path);
+                        Ok(Seen::DoesNot)
+                    }
+                };
             }
-            Err(error) => return Err(mistake(error.message)),
         };
-        let value = match &self.field {
-            None => answer.answer,
-            Some(field) => match answer.answer.get(field) {
-                Some(value) => value.clone(),
-                None => {
-                    return Err(mistake(format!(
-                        "the answer has no field \"{field}\": {}",
-                        answer.answer
-                    )))
-                }
-            },
-        };
-        let passes = self.test.passes(&value).map_err(mistake)?;
+        let found = answer
+            .answer
+            .fact(self.field.as_deref())
+            .map_err(|why| Error::scenario(in_words(&why)))?;
+        let passes = self
+            .test
+            .passes(&found)
+            .map_err(|why| Error::scenario(in_words(&why)))?;
 
-        let hold_fs = self.hold_fs.unwrap_or(0.0);
-        if hold_fs == 0.0 {
-            return Ok(Some(passes));
-        }
         if !passes {
             since.remove(path);
-            return Ok(Some(false));
+            return Ok(Seen::DoesNot);
+        }
+        let hold_fs = self.hold_fs.unwrap_or(0.0);
+        if hold_fs == 0.0 {
+            return Ok(Seen::Holds);
         }
         let began = *since
             .entry(path.to_string())
             .or_insert_with(|| world.moment());
-        Ok(Some(time_has_come(world.time_fs - began.time_fs, hold_fs)))
-    }
-}
-
-impl Test {
-    /// Whether an answer passes the test. An answer that cannot be compared to the limit
-    /// (a length to a temperature, a word to a number) is a mistake of the program, and is
-    /// said so rather than taken as "no".
-    fn passes(&self, answer: &Value) -> std::result::Result<bool, String> {
-        let (limit, wants_below) = match self {
-            Test::Is(expected) => return Ok(json_equal(answer, expected)),
-            Test::IsComposition(expected) => {
-                let found = answer.as_str().and_then(pieces_of_composition);
-                return Ok(found.as_ref() == Some(expected));
-            }
-            Test::Below(limit) => (limit, true),
-            Test::Above(limit) => (limit, false),
-        };
-        let answered = Limit::of(answer)
-            .ok_or_else(|| format!("the answer, {answer}, is not an amount to compare"))?;
-        if answered.measures != limit.measures {
-            return Err(format!(
-                "the answer is {} and the limit is {}",
-                answered.kind(),
-                limit.kind()
-            ));
-        }
-        if wants_below {
-            Ok(answered.amount < limit.amount)
+        if time_has_come(world.time_fs - began.time_fs, hold_fs) {
+            Ok(Seen::Holds)
         } else {
-            Ok(answered.amount > limit.amount)
+            Ok(Seen::DoesNot)
         }
-    }
-}
-
-/// Whether two JSON values are equal. Numbers are compared as numbers: 1 equals 1.0.
-fn json_equal(left: &Value, right: &Value) -> bool {
-    match (left, right) {
-        (Value::Number(a), Value::Number(b)) => a.as_f64() == b.as_f64(),
-        (Value::Array(a), Value::Array(b)) => {
-            a.len() == b.len() && a.iter().zip(b).all(|(x, y)| json_equal(x, y))
-        }
-        (Value::Object(a), Value::Object(b)) => {
-            a.len() == b.len()
-                && a.iter()
-                    .all(|(key, x)| b.get(key).is_some_and(|y| json_equal(x, y)))
-        }
-        _ => left == right,
     }
 }
 
@@ -834,7 +994,7 @@ mod tests {
             "when": { "ask": ["run"], "field": "state", "is": "running" }, "do": []
         }] }));
         assert!(
-            asks_the_run.contains("a condition cannot ask the run"),
+            asks_the_run.contains("a condition cannot ask for \"run\""),
             "{asks_the_run}"
         );
         // What a query answers is known before it is asked. So a field its answer does not
@@ -853,20 +1013,39 @@ mod tests {
             "ask": ["energy"], "field": "kinetic", "below": { "unit": "A", "amount": 3 }
         }));
         assert!(
-            wrong_kind.contains(
-                "below is a length and what the query \"energy\" gives here is an energy"
-            ),
+            wrong_kind.contains("below is a length and what \"energy\" gives here is an energy"),
             "{wrong_kind}"
         );
         let whole_object = when(json!({
             "ask": ["collision", "nh3", "bh3"], "below": { "unit": "A", "amount": 3 }
         }));
         assert!(
-            whole_object.contains("say which amount of it with \"field\""),
+            whole_object.contains("is a list or an object: name a field of it with \"field\""),
             "{whole_object}"
         );
         let no_fields = when(json!({ "ask": ["distance", "N1", "B1"], "field": "x", "is": 0 }));
         assert!(no_fields.contains("has no fields"), "{no_fields}");
+        // `is` is read against what is compared, as `below` and `above` are.
+        let text_for_yes = when(json!({ "ask": ["bond", "N1", "B1"], "is": "true" }));
+        assert!(
+            text_for_yes.contains("is yes or no: \"is\" takes true or false, not \"true\""),
+            "{text_for_yes}"
+        );
+        let equal_amounts = when(json!({ "ask": ["distance", "N1", "B1"], "is": 0.74 }));
+        assert!(
+            equal_amounts.contains("use below or above"),
+            "{equal_amounts}"
+        );
+        let a_list = when(json!({ "ask": ["bonds"], "is": [] }));
+        assert!(a_list.contains("cannot be compared"), "{a_list}");
+        let number_for_text = when(json!({
+            "ask": ["interaction", "nh3", "bh3"], "field": "force_in_words", "is": 1
+        }));
+        assert!(
+            number_for_text.contains("\"is\" takes a text"),
+            "{number_for_text}"
+        );
+
         // A charge is a plain number, by the id of its atom.
         assert!(Program::from_json(&json!({ "steps": [{
             "when": { "ask": ["charges", "N1"], "field": "N1", "below": -0.5 }, "do": []
@@ -906,26 +1085,23 @@ mod tests {
         let condition = Condition::from_json(&condition, "when").unwrap();
         let mut calculators = Calculators::from_factory(&|| Box::new(Springs::new()));
         let mut errors = Vec::new();
-        let result = condition.holds(world, None, &mut calculators, since, "", &mut errors);
+        let seen = condition.look(world, None, &mut calculators, since, "", &mut errors);
         assert!(errors.is_empty(), "{errors:?}");
-        result.unwrap().expect("springs always answer")
+        match seen.unwrap() {
+            Seen::Holds => true,
+            Seen::DoesNot => false,
+            Seen::Unknown => panic!("springs always answer"),
+        }
     }
 
     fn mistake(condition: Value) -> String {
-        let mut world = ammonia_and_borane();
+        let world = ammonia_and_borane();
         let condition = Condition::from_json(&condition, "when").unwrap();
         let mut calculators = Calculators::from_factory(&|| Box::new(Springs::new()));
         let mut since = BTreeMap::new();
         let mut errors = Vec::new();
-        let result = condition.holds(
-            &mut world,
-            None,
-            &mut calculators,
-            &mut since,
-            "",
-            &mut errors,
-        );
-        result.unwrap_err().message
+        let seen = condition.look(&world, None, &mut calculators, &mut since, "", &mut errors);
+        seen.unwrap_err().message
     }
 
     #[test]
@@ -1065,23 +1241,14 @@ mod tests {
 
     #[test]
     fn what_the_calculator_could_not_tell_is_unknown_and_not_makes_no_yes_of_it() {
-        let mut world = ammonia_and_borane();
+        let world = ammonia_and_borane();
         let mut calculators = Calculators::from_factory(&|| Box::new(Broken));
         let mut verdict = |condition: Value| {
             let condition = Condition::from_json(&condition, "when").unwrap();
             let mut since = BTreeMap::new();
             let mut errors = Vec::new();
-            let result = condition
-                .holds(
-                    &mut world,
-                    None,
-                    &mut calculators,
-                    &mut since,
-                    "",
-                    &mut errors,
-                )
-                .unwrap();
-            (result, errors)
+            let seen = condition.look(&world, None, &mut calculators, &mut since, "", &mut errors);
+            (seen.unwrap(), errors)
         };
         // The charges need the calculator; the bonds do not.
         let charges = json!({ "ask": ["charges", "N1"], "field": "N1", "below": 0 });
@@ -1089,15 +1256,18 @@ mod tests {
         let apart = json!({ "ask": ["bond", "N1", "B1"], "is": true });
 
         let (unknown, errors) = verdict(charges.clone());
-        assert_eq!(unknown, None);
+        assert_eq!(unknown, Seen::Unknown);
         assert!(errors[0].contains("no luck"), "{errors:?}");
-        assert_eq!(verdict(json!({ "not": charges })).0, None);
+        assert_eq!(verdict(json!({ "not": charges })).0, Seen::Unknown);
 
         // What is known settles it where it can.
-        assert_eq!(verdict(json!({ "any": [charges, bonded] })).0, Some(true));
-        assert_eq!(verdict(json!({ "all": [charges, apart] })).0, Some(false));
-        assert_eq!(verdict(json!({ "all": [charges, bonded] })).0, None);
-        assert_eq!(verdict(json!({ "any": [charges, apart] })).0, None);
+        assert_eq!(verdict(json!({ "any": [charges, bonded] })).0, Seen::Holds);
+        assert_eq!(verdict(json!({ "all": [charges, apart] })).0, Seen::DoesNot);
+        assert_eq!(
+            verdict(json!({ "all": [charges, bonded] })).0,
+            Seen::Unknown
+        );
+        assert_eq!(verdict(json!({ "any": [charges, apart] })).0, Seen::Unknown);
     }
 
     #[test]
@@ -1125,9 +1295,103 @@ mod tests {
     }
 
     #[test]
-    fn numbers_are_equal_however_they_are_written() {
-        assert!(json_equal(&json!(1), &json!(1.0)));
-        assert!(json_equal(&json!([1, "a"]), &json!([1.0, "a"])));
-        assert!(!json_equal(&json!(true), &json!(1)));
+    fn a_step_goes_from_state_to_state_by_one_rule_for_every_case() {
+        let waiting = StepState::Waiting { has_come: false };
+        let waiting_again = StepState::Waiting { has_come: true };
+        let states = [waiting, waiting_again, StepState::Holding, StepState::Over];
+        let looks = [Seen::Holds, Seen::DoesNot, Seen::Unknown];
+
+        // Every state, every look, repeating or not, deadline passed or not: 48 cases.
+        for state in states {
+            for seen in looks {
+                for repeats in [false, true] {
+                    for deadline_has_passed in [false, true] {
+                        let (next, due) = after_a_look(state, seen, repeats, deadline_has_passed);
+                        let case = format!(
+                            "{state:?}, {seen:?}, repeats: {repeats}, deadline passed: \
+                             {deadline_has_passed}"
+                        );
+                        let expected = match (state, seen) {
+                            // A step that is over stays over.
+                            (StepState::Over, _) => (StepState::Over, Due::Nothing),
+                            // Not knowing changes nothing and does nothing, whatever the
+                            // deadline: neither the step nor its else.
+                            (_, Seen::Unknown) => (state, Due::Nothing),
+                            // The condition is found holding after not holding: the step.
+                            (StepState::Waiting { .. }, Seen::Holds) => {
+                                let after = if repeats {
+                                    StepState::Holding
+                                } else {
+                                    StepState::Over
+                                };
+                                (after, Due::TheStep)
+                            }
+                            // It never came and the time is up: the else, once.
+                            (StepState::Waiting { has_come: false }, Seen::DoesNot)
+                                if deadline_has_passed =>
+                            {
+                                (StepState::Over, Due::TheElse)
+                            }
+                            // Otherwise a step that waits goes on waiting. One that has
+                            // come before has met its deadline for good.
+                            (StepState::Waiting { .. }, Seen::DoesNot) => (state, Due::Nothing),
+                            // Still holding: the step was done for this already.
+                            (StepState::Holding, Seen::Holds) => (StepState::Holding, Due::Nothing),
+                            // It stopped holding: wait for it to hold again.
+                            (StepState::Holding, Seen::DoesNot) => (waiting_again, Due::Nothing),
+                        };
+                        assert_eq!((next, due), expected, "{case}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_step_that_repeats_is_not_done_twice_for_one_holding_through_a_failure() {
+        // The condition holds all along; in the middle the calculator fails once.
+        let looks = [
+            Seen::Holds,
+            Seen::Holds,
+            Seen::Unknown,
+            Seen::Holds,
+            Seen::Holds,
+        ];
+        let mut state = StepState::default();
+        let mut times_done = 0;
+        for seen in looks {
+            let (next, due) = after_a_look(state, seen, true, false);
+            state = next;
+            if due == Due::TheStep {
+                times_done += 1;
+            }
+        }
+        assert_eq!(times_done, 1);
+    }
+
+    #[test]
+    fn a_deadline_does_not_do_its_else_while_the_condition_cannot_be_told() {
+        // Unknown until after the deadline, then found holding: the step, never the else.
+        let looks = [
+            (Seen::Unknown, false),
+            (Seen::Unknown, true),
+            (Seen::Holds, true),
+        ];
+        let mut state = StepState::default();
+        let mut done = Vec::new();
+        for (seen, deadline_has_passed) in looks {
+            let (next, due) = after_a_look(state, seen, false, deadline_has_passed);
+            state = next;
+            done.push(due);
+        }
+        assert_eq!(done, [Due::Nothing, Due::Nothing, Due::TheStep]);
+
+        // Unknown until after the deadline, then found not holding: the else, then.
+        let mut state = StepState::default();
+        let (next, due) = after_a_look(state, Seen::Unknown, false, true);
+        assert_eq!(due, Due::Nothing);
+        state = next;
+        let (_, due) = after_a_look(state, Seen::DoesNot, false, true);
+        assert_eq!(due, Due::TheElse);
     }
 }

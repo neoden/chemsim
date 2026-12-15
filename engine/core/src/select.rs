@@ -463,7 +463,8 @@ fn atoms_named(world: &World, name: &str) -> Result<Vec<usize>> {
         if world.is_present(index) {
             return Ok(vec![index]);
         }
-        return Err(Error::selector(format!("atom {name} has left the world")));
+        let has_left = Error::selector(format!("atom {name} has left the world"));
+        return Err(has_left.not_now());
     }
     if world.fragments.iter().any(|fragment| fragment.name == name) {
         return fragment_atoms(world, name);

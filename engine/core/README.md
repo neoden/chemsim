@@ -53,7 +53,7 @@ world (whether `water` names a fragment of it) is told when it is used.
   `Session::intervene` takes an `Action`, and whatever is refused comes back as an `Error`.
 - `src/json.rs` is for hosts that send and receive text: it reads their JSON into those
   types, calls the session, and writes the result back. Every refusal has one shape there:
-  `{ at, error, kind, candidates? }`.
+  `{ at, error, consequence, kind, candidates? }`.
 
 ## Every amount comes with its unit
 
@@ -182,8 +182,37 @@ temperature, say).
 - **A molecule's own bonds are not events.** `add` reports the change of composition, not a
   "bond formed" for every bond the molecule came with.
 - **The query for the angle of an axis is `axis_angle`,** not `axis`: it answers an angle.
-- **A refusal says whose it is.** In JSON it has `kind`: `scenario`, `action` and `selector`
-  are mistakes in what was asked; `calculator` is the calculator failing.
+- **A refusal says what to do about it.** It has a `consequence`: `mistake` (what was asked
+  is wrong: change it), `not_now` (it cannot be done as the world is now: the atom has left,
+  the mark is made already) or `engine_failed` (the same request may be answered the next
+  time). `kind` says where it came from. Every refusal of an action begins with the name of
+  the action.
+- **A program is not held to an agent's standard.** An agent that is refused reads why and
+  tries something else; a program cannot. So in a program a question about what is no more,
+  or whose answer has no value now, does not hold; an action that cannot be done as the
+  world is now is left out and reported; only a mistake, or a failed calculation in an
+  action, stops the run. A program that is wrong from its first moment does not start:
+  `start` refuses it.
+- **The names a program gives are its own.** A live action that makes a mark the program
+  makes, or adds a fragment under a name the program gives, is refused: the agent can choose
+  another name, the program could only fail.
+- **A step of the program is in one of three states** (waiting, holding, over), and goes from
+  one to another by one rule (`program::after_a_look`), tested for every case. Not knowing
+  changes nothing: it does not make a repeating step fire again, and it does not do an
+  `else`.
+- **`is` is read against what it compares,** as `below` and `above` are: `true` or `false`
+  for a yes or no, a number for a number, a composition for a composition. Two amounts are
+  compared with `below` and `above`. A text for a yes or no is refused when the program is
+  read.
+- **An answer is a type, not a document.** Each query has an answer of its own type; what a
+  condition may name in it and how it is read come from one list. A value that is not there
+  now (no impact parameter at rest, no thermal energy without a thermostat) passes no test
+  and is no mistake.
+- **`["molecules"]`** answers the names an `add` may use; an unknown name is refused with
+  the known ones.
+- **What costs calculations:** `interaction`, and the report of a placement, take four (the
+  whole world for the charges of the parts, the two together, each alone); `shake` without
+  `charges` takes one more than with them.
 - **The command fails when the run does.** `chemsim run` exits with a failure when the run
   stalled or failed, after writing what it was asked to write.
 - **A world always knows its bonds.** They are judged when the world is made and whenever
@@ -231,8 +260,9 @@ temperature, say).
   and the end went by the clock of the world and `within_fs` by the start of the run, so a
   program run on a world saved at 500 fs did its early steps at once.
 - **A condition that cannot be asked is a mistake, not a "no".** A condition that names an
-  atom the world does not have, a field the answer does not have, or a limit of another kind
-  fails the run, as an action would. In the JavaScript engine it counted as not holding: its
+  atom the world never had fails the run, as an action would; one that names a field the
+  answer does not have, or a limit of another kind, is refused when the program is read. In
+  the JavaScript engine it counted as not holding: its
   `else` was done at the deadline, and `not` made a "yes" of it.
 - **A condition has a third answer: it cannot be told now.** When the calculator fails on a
   question, the condition is neither true nor false at that boundary. Nothing fires, `not`
@@ -271,7 +301,8 @@ What the program checks at the start is the shape of everything in it. Whether i
 exist in the world it will meet is known only when its steps come. A step that then names
 what the world does not have fails the run, be it in an action or in a condition, and the
 failure says where: `program.steps[1].when: ["distance","lefft","right"]: "lefft" is neither
-an atom nor a fragment of this world`.
+an atom nor a fragment of this world`. If that happens at the very start, the scenario does
+not start.
 
 ## The documents of the format are not updated yet
 

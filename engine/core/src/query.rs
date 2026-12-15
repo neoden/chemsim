@@ -11,7 +11,7 @@
 //! before.
 
 use serde::Serialize;
-use serde_json::{json, Map, Value};
+use serde_json::Value;
 
 use crate::bonds::{composition, formula, BOND_RULE};
 use crate::calculator::{Calculator, Calculators, Computed};
@@ -20,8 +20,8 @@ use crate::integrate::{
     add_wall, kinetic_energy, request_for, temperature, Calculation, RequestOptions,
 };
 use crate::quantity::{
-    Angle, AngleUnit, Energy, EnergyUnit, Force, ForceUnit, Length, LengthUnit, Temperature,
-    TemperatureUnit, Unit, Velocity, VelocityUnit,
+    Angle, AngleUnit, Energy, EnergyUnit, Force, ForceUnit, Length, LengthUnit, Quantity,
+    Temperature, TemperatureUnit, Unit, Velocity, VelocityUnit,
 };
 use crate::select::{
     atoms_of_point, axis, point, resolve, resolve_one, AxisSpec, PointSpec, Reading, Selector,
@@ -38,7 +38,8 @@ const PARTS_RULE: &str = "charges of the parts: the Mulliken charges of the whol
      over each part and rounded; unpaired electrons: 0 or 1 by the parity of the electron count";
 
 /// The kinds of query, as they are written.
-pub const QUERY_KINDS: [&str; 20] = [
+pub const QUERY_KINDS: [&str; 21] = [
+    "molecules",
     "world",
     "model",
     "run",
@@ -103,6 +104,8 @@ pub enum Query {
     /// The run: its state, when it started and its marks. A session answers it; a condition
     /// of a program cannot ask it.
     Run,
+    /// The names of the molecules an `add` may name. A session answers it.
+    Molecules,
 }
 
 impl Query {
@@ -128,86 +131,119 @@ impl Query {
             Query::World => "world",
             Query::Model => "model",
             Query::Run => "run",
+            Query::Molecules => "molecules",
             Query::Temperature => "temperature",
         }
     }
 
-    /// What the answer looks like, as far as it can be told before asking. A program is
-    /// checked against it when it is read: a field the answer does not have, or a limit of
-    /// another kind, is refused at the start and not at some boundary.
+    /// What the answer is, as far as a condition of a program is concerned. It is told
+    /// before asking, so a program is checked against it when it is read. The fields of an
+    /// answer come from the same list the answer itself is read by ([`FieldOf`]).
     pub fn shape(&self) -> Shape {
-        const LENGTH: Part = Part::Quantity(LengthUnit::MEASURES);
-        const ANGLE: Part = Part::Quantity(AngleUnit::MEASURES);
-        const ENERGY: Part = Part::Quantity(EnergyUnit::MEASURES);
         match self {
-            Query::Distance(..) => Shape::One(LENGTH),
-            Query::Angle(..) | Query::Dihedral(..) | Query::AxisAngle(..) => Shape::One(ANGLE),
+            Query::Distance(..) => Shape::One(Part::Quantity(LengthUnit::MEASURES)),
+            Query::Angle(..) | Query::Dihedral(..) | Query::AxisAngle(..) => {
+                Shape::One(Part::Quantity(AngleUnit::MEASURES))
+            }
             Query::Temperature => Shape::One(Part::Quantity(TemperatureUnit::MEASURES)),
+            Query::Bond(..) => Shape::One(Part::YesNo),
+            Query::Composition => Shape::One(Part::Text),
             Query::Position(_)
-            | Query::Bond(..)
             | Query::Bonds(_)
-            | Query::Composition
             | Query::Pieces
             | Query::Near(..)
             | Query::Contacts(_) => Shape::One(Part::Other),
-            Query::Interaction(..) => Shape::Fields(&[
-                ("energy", ENERGY),
-                ("force", Part::Quantity(ForceUnit::MEASURES)),
-                ("force_in_words", Part::Other),
-                ("charges", Part::Other),
-                ("unpaired", Part::Other),
-            ]),
-            Query::Collision(..) => Shape::Fields(&[
-                ("distance", LENGTH),
-                ("closing_speed", Part::Quantity(VelocityUnit::MEASURES)),
-                ("kinetic", ENERGY),
-                ("kinetic_along_line", ENERGY),
-                ("impact", LENGTH),
-                ("thermal", ENERGY),
-            ]),
+            Query::Interaction(..) => Shape::of_fields(Interaction::FIELDS),
+            Query::Collision(..) => Shape::of_fields(Collision::FIELDS),
+            Query::Part(_) => Shape::of_fields(PartState::FIELDS),
+            Query::Energy => Shape::of_fields(Energies::FIELDS),
+            Query::World => Shape::of_fields(WorldDescription::FIELDS),
             Query::Charges(_) => Shape::ByAtom(Part::Number),
-            Query::Part(_) => {
-                Shape::Fields(&[("charge", Part::Number), ("unpaired", Part::Number)])
-            }
-            Query::Energy => Shape::Fields(&[
-                ("potential", ENERGY),
-                ("kinetic", ENERGY),
-                ("total", ENERGY),
-            ]),
-            Query::World => Shape::Fields(&[
-                ("charge", Part::Number),
-                ("unpaired", Part::Number),
-                ("atoms", Part::Other),
-                ("fragments", Part::Other),
-                ("gone", Part::Other),
-            ]),
-            Query::Model | Query::Run => Shape::Unknown,
+            Query::Model | Query::Run | Query::Molecules => Shape::NotForConditions,
         }
     }
 }
 
-/// What an answer, or a field of one, is.
+/// What an answer, or a field of one, is to a condition.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Part {
     /// An amount of something: what it measures, as a unit says it (`"a length"`).
     Quantity(&'static str),
     /// A plain number: a charge, a count.
     Number,
-    /// A word, a yes or no, a list: something `below` and `above` cannot compare.
+    /// Yes or no.
+    YesNo,
+    /// A text: a composition.
+    Text,
+    /// A list, or a whole object: nothing a condition can compare.
     Other,
 }
 
 /// What the answer of a query looks like.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Shape {
     /// The answer is one thing.
     One(Part),
     /// The answer is an object with these fields.
-    Fields(&'static [(&'static str, Part)]),
+    Fields(Vec<(&'static str, Part)>),
     /// The answer is an object with a field for each atom it was asked about, by its id.
     ByAtom(Part),
-    /// Not told beforehand.
-    Unknown,
+    /// The answer is about the session, and a condition of a program cannot ask for it.
+    NotForConditions,
+}
+
+impl Shape {
+    fn of_fields<T>(fields: &[FieldOf<T>]) -> Shape {
+        Shape::Fields(
+            fields
+                .iter()
+                .map(|field| (field.name, field.part))
+                .collect(),
+        )
+    }
+}
+
+/// What a condition reads out of an answer: the answer itself, or one field of it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Fact {
+    /// An amount, in the engine's own unit of its kind.
+    Quantity {
+        measures: &'static str,
+        amount: f64,
+    },
+    Number(f64),
+    YesNo(bool),
+    Text(String),
+    /// There is no such value now: two bodies at rest have no impact parameter, a world
+    /// without a thermostat has no thermal energy. Nothing is wrong; no comparison holds.
+    Absent,
+    /// A list or a whole object.
+    Other,
+}
+
+impl Fact {
+    fn quantity<U: Unit>(quantity: &Quantity<U>) -> Fact {
+        Fact::Quantity {
+            measures: U::MEASURES,
+            amount: quantity.in_engine_units(),
+        }
+    }
+
+    fn optional_quantity<U: Unit>(quantity: &Option<Quantity<U>>) -> Fact {
+        match quantity {
+            Some(quantity) => Fact::quantity(quantity),
+            None => Fact::Absent,
+        }
+    }
+}
+
+/// One field of an answer: its name, what it is, and how it is read. The same list tells
+/// what an answer has before it is asked for ([`Query::shape`]) and reads it once it is
+/// there ([`Found::fact`]), so the two cannot disagree.
+pub struct FieldOf<T> {
+    pub name: &'static str,
+    pub part: Part,
+    pub read: fn(&T) -> Fact,
 }
 
 /// The arguments of a query as they were written, read one by one.
@@ -320,6 +356,7 @@ impl Query {
             "world" => Query::World,
             "model" => Query::Model,
             "run" => Query::Run,
+            "molecules" => Query::Molecules,
             _ => {
                 return Err(Error::selector(format!(
                     "unknown query \"{kind}\"; known: {}",
@@ -334,11 +371,10 @@ impl Query {
 
 /// What the engine answers.
 ///
-/// An answer that is an amount is a quantity, `{ "unit": "A", "amount": 2.8 }`, and so is
-/// every amount inside an answer that is a list or an object.
+/// Every amount in an answer is a quantity, `{ "unit": "A", "amount": 2.8 }`.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Answer {
-    pub answer: Value,
+    pub answer: Found,
     /// By what rule the engine read the world, where it had to.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rule: Option<String>,
@@ -350,7 +386,7 @@ pub struct Answer {
 }
 
 impl Answer {
-    fn plain(answer: Value) -> Answer {
+    pub fn plain(answer: Found) -> Answer {
         Answer {
             answer,
             rule: None,
@@ -359,21 +395,240 @@ impl Answer {
         }
     }
 
-    /// An answer that is one quantity.
-    fn quantity<T: Serialize>(quantity: T) -> Answer {
-        Answer::plain(to_json(&quantity))
-    }
-
     fn in_degrees(radians: f64) -> Answer {
-        Answer::quantity(Angle::radians_as_degrees(radians))
+        Answer::plain(Found::Angle(Angle::radians_as_degrees(radians)))
     }
 
-    fn with_rule(answer: Value, rule: &str) -> Answer {
+    fn with_rule(answer: Found, rule: &str) -> Answer {
         Answer {
             rule: Some(rule.to_string()),
             ..Answer::plain(answer)
         }
     }
+
+    /// The answer as it is written in JSON.
+    pub fn written(&self) -> Value {
+        to_json(&self.answer)
+    }
+}
+
+/// What was found: each kind of query has an answer of its own type.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum Found {
+    /// Where atoms are: one unit for all of them, and the positions by atom id.
+    Positions(Quantity<LengthUnit, ByAtom<Vec3>>),
+    Length(Length),
+    Angle(Angle),
+    Temperature(Temperature),
+    YesNo(bool),
+    /// The bonded pairs.
+    Bonds(Vec<[String; 2]>),
+    Composition(String),
+    Pieces(Vec<Piece>),
+    Near(Vec<NearAtom>),
+    Contacts(Vec<Contact>),
+    Interaction(Interaction),
+    Collision(Collision),
+    Charges(ByAtom<f64>),
+    Part(PartState),
+    Energies(Energies),
+    World(WorldDescription),
+    Model(Box<crate::model::Model>),
+    Run(RunDescription),
+    /// Names: of the molecules an `add` may name.
+    Names(Vec<String>),
+}
+
+impl Found {
+    /// What a condition gets from this answer: the answer itself, or the field it names.
+    /// A field the answer does not have is refused; that is a mistake of whoever named it.
+    pub fn fact(&self, field: Option<&str>) -> std::result::Result<Fact, String> {
+        match self {
+            Found::Length(length) => the_whole(field, Fact::quantity(length)),
+            Found::Angle(angle) => the_whole(field, Fact::quantity(angle)),
+            Found::Temperature(temperature) => the_whole(field, Fact::quantity(temperature)),
+            Found::YesNo(yes) => the_whole(field, Fact::YesNo(*yes)),
+            Found::Composition(text) => the_whole(field, Fact::Text(text.clone())),
+            Found::Interaction(found) => the_field(found, Interaction::FIELDS, field),
+            Found::Collision(found) => the_field(found, Collision::FIELDS, field),
+            Found::Part(found) => the_field(found, PartState::FIELDS, field),
+            Found::Energies(found) => the_field(found, Energies::FIELDS, field),
+            Found::World(found) => the_field(found, WorldDescription::FIELDS, field),
+            Found::Charges(by_atom) => match field {
+                None => Ok(Fact::Other),
+                Some(id) => match by_atom.of(id) {
+                    Some(charge) => Ok(Fact::Number(*charge)),
+                    None => Err(format!("the answer has no atom \"{id}\"")),
+                },
+            },
+            Found::Positions(_)
+            | Found::Bonds(_)
+            | Found::Pieces(_)
+            | Found::Near(_)
+            | Found::Contacts(_)
+            | Found::Model(_)
+            | Found::Run(_)
+            | Found::Names(_) => the_whole(field, Fact::Other),
+        }
+    }
+}
+
+/// The answer itself, for an answer that has no fields.
+fn the_whole(field: Option<&str>, fact: Fact) -> std::result::Result<Fact, String> {
+    match field {
+        None => Ok(fact),
+        Some(field) => Err(format!("the answer has no fields, and no \"{field}\"")),
+    }
+}
+
+/// One field of an answer that has fields; without a name, the whole object.
+fn the_field<T>(
+    found: &T,
+    fields: &[FieldOf<T>],
+    field: Option<&str>,
+) -> std::result::Result<Fact, String> {
+    let Some(name) = field else {
+        return Ok(Fact::Other);
+    };
+    match fields.iter().find(|known| known.name == name) {
+        Some(known) => Ok((known.read)(found)),
+        None => {
+            let names: Vec<&str> = fields.iter().map(|known| known.name).collect();
+            Err(format!(
+                "the answer has no field \"{name}\"; it has: {}",
+                names.join(", ")
+            ))
+        }
+    }
+}
+
+/// Values by atom id, in the order of the atoms in the world. Written as an object.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ByAtom<T>(pub Vec<(String, T)>);
+
+impl<T> ByAtom<T> {
+    pub fn of(&self, id: &str) -> Option<&T> {
+        let found = self.0.iter().find(|(known, _)| known == id);
+        found.map(|(_, value)| value)
+    }
+}
+
+impl<T: Serialize> Serialize for ByAtom<T> {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        serializer.collect_map(self.0.iter().map(|(id, value)| (id, value)))
+    }
+}
+
+/// One piece of the world: atoms joined by bonds.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Piece {
+    pub formula: String,
+    pub atoms: Vec<String>,
+}
+
+/// An atom near a point.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct NearAtom {
+    pub id: String,
+    pub distance: Length,
+}
+
+/// The energy of the world.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Energies {
+    /// The calculator's energy plus the wall's.
+    pub potential: Energy,
+    pub kinetic: Energy,
+    pub total: Energy,
+}
+
+impl Energies {
+    const FIELDS: &'static [FieldOf<Energies>] = &[
+        FieldOf {
+            name: "potential",
+            part: Part::Quantity(EnergyUnit::MEASURES),
+            read: |found| Fact::quantity(&found.potential),
+        },
+        FieldOf {
+            name: "kinetic",
+            part: Part::Quantity(EnergyUnit::MEASURES),
+            read: |found| Fact::quantity(&found.kinetic),
+        },
+        FieldOf {
+            name: "total",
+            part: Part::Quantity(EnergyUnit::MEASURES),
+            read: |found| Fact::quantity(&found.total),
+        },
+    ];
+}
+
+/// What the world has, for somebody who is about to name things in it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct WorldDescription {
+    pub charge: i64,
+    pub unpaired: i64,
+    /// The atoms that are in the world.
+    pub atoms: Vec<WorldAtom>,
+    /// The fragments, each with the atoms it still has in the world.
+    pub fragments: Vec<WorldFragment>,
+    /// The ids of the atoms that have left.
+    pub gone: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct WorldAtom {
+    pub id: String,
+    pub element: crate::units::Element,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct WorldFragment {
+    pub name: String,
+    pub atoms: Vec<String>,
+}
+
+impl WorldDescription {
+    const FIELDS: &'static [FieldOf<WorldDescription>] = &[
+        FieldOf {
+            name: "charge",
+            part: Part::Number,
+            read: |found| Fact::Number(found.charge as f64),
+        },
+        FieldOf {
+            name: "unpaired",
+            part: Part::Number,
+            read: |found| Fact::Number(found.unpaired as f64),
+        },
+        FieldOf {
+            name: "atoms",
+            part: Part::Other,
+            read: |_| Fact::Other,
+        },
+        FieldOf {
+            name: "fragments",
+            part: Part::Other,
+            read: |_| Fact::Other,
+        },
+        FieldOf {
+            name: "gone",
+            part: Part::Other,
+            read: |_| Fact::Other,
+        },
+    ];
+}
+
+/// The run: its state, when it started, its marks, and whether its program names an end.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct RunDescription {
+    #[serde(flatten)]
+    pub state: crate::run::RunState,
+    pub started: crate::world::Moment,
+    pub marks: std::collections::BTreeMap<String, crate::world::Moment>,
+    pub has_an_end: bool,
 }
 
 /// Answers a query about the world at this boundary.
@@ -393,19 +648,24 @@ pub fn ask(
     match query {
         Query::Position(selector) => {
             // One unit for all of them: the amount is the positions by atom id.
-            let mut positions = Map::new();
+            let mut positions = Vec::new();
             for index in resolve(world, &reading, selector)? {
                 let angstrom = world.positions[index].map(bohr_to_angstrom);
-                positions.insert(world.atoms[index].id.clone(), json!(angstrom));
+                positions.push((world.atoms[index].id.clone(), angstrom));
             }
-            Ok(Answer::plain(json!({ "unit": "A", "amount": positions })))
+            let positions = Quantity {
+                unit: LengthUnit::Angstrom,
+                amount: ByAtom(positions),
+            };
+            Ok(Answer::plain(Found::Positions(positions)))
         }
         Query::Distance(first, second) => {
             let separation = distance(
                 point(world, &reading, first)?,
                 point(world, &reading, second)?,
             );
-            Ok(Answer::quantity(Length::bohr_as_angstrom(separation)))
+            let separation = Length::bohr_as_angstrom(separation);
+            Ok(Answer::plain(Found::Length(separation)))
         }
         Query::Angle(first, vertex, second) => {
             let vertex = point(world, &reading, vertex)?;
@@ -429,7 +689,7 @@ pub fn ask(
             let separation = distance(world.positions[first], world.positions[second]);
             Ok(Answer {
                 distance: Some(Length::bohr_as_angstrom(separation)),
-                ..Answer::with_rule(json!(reading.bonds.has(first, second)), BOND_RULE)
+                ..Answer::with_rule(Found::YesNo(reading.bonds.has(first, second)), BOND_RULE)
             })
         }
         Query::Bonds(selector) => {
@@ -437,7 +697,7 @@ pub fn ask(
                 Some(selector) => Some(resolve(world, &reading, selector)?),
                 None => None,
             };
-            let pairs: Vec<[&str; 2]> = reading
+            let pairs: Vec<[String; 2]> = reading
                 .bonds
                 .pairs()
                 .filter(|(first, second)| match &touching {
@@ -446,28 +706,28 @@ pub fn ask(
                 })
                 .map(|(first, second)| {
                     [
-                        world.atoms[first].id.as_str(),
-                        world.atoms[second].id.as_str(),
+                        world.atoms[first].id.clone(),
+                        world.atoms[second].id.clone(),
                     ]
                 })
                 .collect();
-            Ok(Answer::with_rule(json!(pairs), BOND_RULE))
+            Ok(Answer::with_rule(Found::Bonds(pairs), BOND_RULE))
         }
         Query::Composition => Ok(Answer::with_rule(
-            json!(composition(&world.atoms, &reading.pieces)),
+            Found::Composition(composition(&world.atoms, &reading.pieces)),
             BOND_RULE,
         )),
         Query::Pieces => {
-            let pieces: Vec<Value> = reading
+            let pieces: Vec<Piece> = reading
                 .pieces
                 .list
                 .iter()
-                .map(|piece| {
-                    let piece_formula = formula(&world.atoms, piece);
-                    json!({ "formula": piece_formula, "atoms": world.ids_of(piece) })
+                .map(|piece| Piece {
+                    formula: formula(&world.atoms, piece),
+                    atoms: world.ids_of(piece),
                 })
                 .collect();
-            Ok(Answer::with_rule(json!(pieces), BOND_RULE))
+            Ok(Answer::with_rule(Found::Pieces(pieces), BOND_RULE))
         }
         Query::Near(centre, radius) => answer_near(world, &reading, centre, radius.in_bohr()),
         Query::Contacts(sets) => answer_contacts(world, &reading, sets.as_ref()),
@@ -478,12 +738,13 @@ pub fn ask(
                 "{PARTS_RULE}; force: half the difference of the total forces on the two sets \
                  along the line of their centroids"
             );
-            Ok(Answer::with_rule(to_json(&found), &rule))
+            Ok(Answer::with_rule(Found::Interaction(found), &rule))
         }
         Query::Collision(first, second) => {
             let (first, second) = two_sets(world, &reading, first, second.as_ref())?;
             require_two_separate_sets(&first, &second)?;
-            Ok(Answer::plain(to_json(&collision(world, &first, &second))))
+            let found = collision(world, &first, &second);
+            Ok(Answer::plain(Found::Collision(found)))
         }
         Query::Charges(selector) => {
             let chosen = resolve(world, &reading, selector)?;
@@ -496,24 +757,25 @@ pub fn ask(
                 Some(world.unpaired),
             )?;
             // The calculation has the atoms that are in the world, in their order.
-            let mut charges = Map::new();
+            let mut charges = Vec::new();
             for (charge, &index) in computed.charges.iter().zip(&computed_atoms) {
                 if chosen.contains(&index) {
-                    charges.insert(world.atoms[index].id.clone(), json!(charge));
+                    charges.push((world.atoms[index].id.clone(), *charge));
                 }
             }
             Ok(Answer::with_rule(
-                Value::Object(charges),
+                Found::Charges(ByAtom(charges)),
                 "Mulliken charges of the whole world",
             ))
         }
         Query::Part(selector) => answer_part(world, &reading, side, selector),
         Query::Energy => answer_energy(world, calculation, side),
-        Query::World => Ok(Answer::plain(describe_world(world))),
-        Query::Model => Ok(Answer::plain(world.model.to_json())),
-        Query::Run => Err(Error::selector(
-            "the run is asked of a session; here there is only a world",
-        )),
+        Query::World => Ok(Answer::plain(Found::World(describe_world(world)))),
+        Query::Model => Ok(Answer::plain(Found::Model(Box::new(world.model.clone())))),
+        Query::Run | Query::Molecules => Err(Error::selector(format!(
+            "\"{}\" is asked of a session; here there is only a world",
+            query.kind()
+        ))),
         Query::Temperature => {
             let kelvin = if world.present_count() > 1 {
                 temperature(&world.velocities, &world.masses(), &world.present_indices())
@@ -522,45 +784,49 @@ pub fn ask(
             };
             Ok(Answer {
                 rule: Some("kinetic energy over 3N - 3 degrees of freedom".into()),
-                ..Answer::quantity(Temperature::kelvin(kelvin))
+                ..Answer::plain(Found::Temperature(Temperature::kelvin(kelvin)))
             })
         }
     }
 }
 
-/// What the world has, for somebody who is about to name things in it.
-fn describe_world(world: &World) -> Value {
+fn describe_world(world: &World) -> WorldDescription {
     let mut atoms = Vec::new();
     let mut gone = Vec::new();
     for (index, atom) in world.atoms.iter().enumerate() {
         if world.is_present(index) {
-            atoms.push(json!({ "id": atom.id, "element": atom.element }));
+            atoms.push(WorldAtom {
+                id: atom.id.clone(),
+                element: atom.element,
+            });
         } else {
-            gone.push(atom.id.as_str());
+            gone.push(atom.id.clone());
         }
     }
     // A fragment is listed with the atoms it still has in the world.
     let mut fragments = Vec::new();
     for fragment in &world.fragments {
-        let still_here: Vec<&str> = fragment
-            .atoms
-            .iter()
-            .filter(|id| {
-                world
-                    .index_of(id)
-                    .is_some_and(|index| world.is_present(index))
-            })
-            .map(String::as_str)
-            .collect();
-        fragments.push(json!({ "name": fragment.name, "atoms": still_here }));
+        let is_still_here = |id: &&String| {
+            let index = world.index_of(id);
+            index.is_some_and(|index| world.is_present(index))
+        };
+        fragments.push(WorldFragment {
+            name: fragment.name.clone(),
+            atoms: fragment
+                .atoms
+                .iter()
+                .filter(is_still_here)
+                .cloned()
+                .collect(),
+        });
     }
-    json!({
-        "charge": world.charge,
-        "unpaired": world.unpaired,
-        "atoms": atoms,
-        "fragments": fragments,
-        "gone": gone,
-    })
+    WorldDescription {
+        charge: world.charge,
+        unpaired: world.unpaired,
+        atoms,
+        fragments,
+        gone,
+    }
 }
 
 fn to_json<T: Serialize>(value: &T) -> Value {
@@ -627,14 +893,14 @@ fn answer_near(
         }
     }
     found.sort_by(|left, right| left.1.total_cmp(&right.1));
-    let listed: Vec<Value> = found
+    let listed: Vec<NearAtom> = found
         .into_iter()
-        .map(|(id, separation)| {
-            let separation = Length::bohr_as_angstrom(separation);
-            json!({ "id": id, "distance": separation })
+        .map(|(id, separation)| NearAtom {
+            id,
+            distance: Length::bohr_as_angstrom(separation),
         })
         .collect();
-    Ok(Answer::plain(json!(listed)))
+    Ok(Answer::plain(Found::Near(listed)))
 }
 
 /// Two sets of atoms; the second, when it is not given, is everything outside the first.
@@ -753,7 +1019,7 @@ fn answer_contacts(
             between_pieces
         }
     };
-    Ok(Answer::with_rule(to_json(&found), CONTACT_RULE))
+    Ok(Answer::with_rule(Found::Contacts(found), CONTACT_RULE))
 }
 
 /// A calculation on some atoms of the world, with a charge and spin of their own, that leaves
@@ -784,6 +1050,21 @@ fn compute_on_the_side(
 pub struct PartState {
     pub charge: i64,
     pub unpaired: i64,
+}
+
+impl PartState {
+    const FIELDS: &'static [FieldOf<PartState>] = &[
+        FieldOf {
+            name: "charge",
+            part: Part::Number,
+            read: |found| Fact::Number(found.charge as f64),
+        },
+        FieldOf {
+            name: "unpaired",
+            part: Part::Number,
+            read: |found| Fact::Number(found.unpaired as f64),
+        },
+    ];
 }
 
 /// What the parts of some atoms are, read from one calculation of all of them together.
@@ -886,6 +1167,9 @@ fn round_half_up(value: f64) -> i64 {
 }
 
 /// How two sets of atoms act on each other.
+///
+/// It costs four calculations where the two are not the whole world (the whole world, for
+/// their charges, then the two together and each alone), and three where they are.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Interaction {
     /// E(A + B) − E(A) − E(B): negative when they hold together.
@@ -897,6 +1181,36 @@ pub struct Interaction {
     /// The charges the two sets were computed with on their own.
     pub charges: [i64; 2],
     pub unpaired: [i64; 2],
+}
+
+impl Interaction {
+    const FIELDS: &'static [FieldOf<Interaction>] = &[
+        FieldOf {
+            name: "energy",
+            part: Part::Quantity(EnergyUnit::MEASURES),
+            read: |found| Fact::quantity(&found.energy),
+        },
+        FieldOf {
+            name: "force",
+            part: Part::Quantity(ForceUnit::MEASURES),
+            read: |found| Fact::quantity(&found.force),
+        },
+        FieldOf {
+            name: "force_in_words",
+            part: Part::Text,
+            read: |found| Fact::Text(found.force_in_words.to_string()),
+        },
+        FieldOf {
+            name: "charges",
+            part: Part::Other,
+            read: |_| Fact::Other,
+        },
+        FieldOf {
+            name: "unpaired",
+            part: Part::Other,
+            read: |_| Fact::Other,
+        },
+    ];
 }
 
 pub fn interaction(
@@ -999,6 +1313,43 @@ pub struct Collision {
     pub thermal: Option<Energy>,
 }
 
+impl Collision {
+    const FIELDS: &'static [FieldOf<Collision>] = &[
+        FieldOf {
+            name: "distance",
+            part: Part::Quantity(LengthUnit::MEASURES),
+            read: |found| Fact::quantity(&found.distance),
+        },
+        FieldOf {
+            name: "closing_speed",
+            part: Part::Quantity(VelocityUnit::MEASURES),
+            read: |found| Fact::quantity(&found.closing_speed),
+        },
+        FieldOf {
+            name: "kinetic",
+            part: Part::Quantity(EnergyUnit::MEASURES),
+            read: |found| Fact::quantity(&found.kinetic),
+        },
+        FieldOf {
+            name: "kinetic_along_line",
+            part: Part::Quantity(EnergyUnit::MEASURES),
+            read: |found| Fact::quantity(&found.kinetic_along_line),
+        },
+        // Two bodies at rest relative to each other aim nowhere.
+        FieldOf {
+            name: "impact",
+            part: Part::Quantity(LengthUnit::MEASURES),
+            read: |found| Fact::optional_quantity(&found.impact),
+        },
+        // A world without a thermostat has no temperature to give a scale by.
+        FieldOf {
+            name: "thermal",
+            part: Part::Quantity(EnergyUnit::MEASURES),
+            read: |found| Fact::optional_quantity(&found.thermal),
+        },
+    ];
+}
+
 pub fn collision(world: &World, first: &[usize], second: &[usize]) -> Collision {
     let masses = world.masses();
     let a = centre_of_mass(world, first, &masses);
@@ -1048,7 +1399,7 @@ fn answer_part(
             charge: world.charge,
             unpaired: world.unpaired,
         };
-        return Ok(Answer::with_rule(to_json(&whole), "the whole world"));
+        return Ok(Answer::with_rule(Found::Part(whole), "the whole world"));
     }
 
     let parts = read_parts(world, side, &[&part, &rest])?;
@@ -1059,7 +1410,7 @@ fn answer_part(
     Ok(Answer {
         warning: still_bonded
             .then(|| "the part is still bonded to the rest: the hint means little".to_string()),
-        ..Answer::with_rule(to_json(&parts.parts[0]), PARTS_RULE)
+        ..Answer::with_rule(Found::Part(parts.parts[0]), PARTS_RULE)
     })
 }
 
@@ -1078,14 +1429,16 @@ fn answer_energy(
         let wall_energy = add_wall(&world.model, &world.positions, &mut unused_forces, &present);
         potential = Some(computed.energy + wall_energy);
     }
+    // Only a world without atoms is still without an energy here, and its energy is zero.
+    let potential = potential.unwrap_or(0.0);
     let kinetic = kinetic_energy(&world.velocities, &world.masses(), &present);
-    let answer = json!({
-        "potential": potential.map(Energy::hartree),
-        "kinetic": Energy::hartree(kinetic),
-        "total": potential.map(|energy| Energy::hartree(energy + kinetic)),
-    });
+    let energies = Energies {
+        potential: Energy::hartree(potential),
+        kinetic: Energy::hartree(kinetic),
+        total: Energy::hartree(potential + kinetic),
+    };
     Ok(Answer::with_rule(
-        answer,
+        Found::Energies(energies),
         "potential: the calculator plus the wall",
     ))
 }
@@ -1096,6 +1449,7 @@ mod tests {
     use crate::calculator::Computed;
     use crate::integrate::tests::Springs;
     use crate::select::tests::ammonia_and_borane;
+    use serde_json::json;
 
     fn calculators() -> Calculators {
         Calculators::from_factory(&|| Box::new(Springs::new()))
@@ -1108,7 +1462,7 @@ mod tests {
 
     /// The amount of an answer that is one quantity, which must be in this unit.
     fn amount(world: &mut World, query: Value, unit: &str) -> f64 {
-        let found = answer(world, query).answer;
+        let found = answer(world, query).written();
         assert_eq!(found["unit"], json!(unit), "{found}");
         found["amount"].as_f64().unwrap()
     }
@@ -1133,14 +1487,14 @@ mod tests {
     #[test]
     fn positions_are_given_in_angstrom_by_atom() {
         let mut world = ammonia_and_borane();
-        let found = answer(&mut world, json!(["position", "bh3"])).answer;
+        let found = answer(&mut world, json!(["position", "bh3"])).written();
         assert_eq!(found["unit"], json!("A"), "one unit for all of them");
         let boron = &found["amount"]["B1"];
         assert!((boron[0].as_f64().unwrap() - 3.2).abs() < 1e-12, "{boron}");
         assert_eq!(found["amount"].as_object().unwrap().len(), 4);
 
         // What is read can be written back: a position is a point.
-        let one = answer(&mut world, json!(["position", "H4"])).answer;
+        let one = answer(&mut world, json!(["position", "H4"])).written();
         let as_a_point = json!({ "unit": one["unit"], "amount": one["amount"]["H4"] });
         let back = amount(&mut world, json!(["distance", "H4", as_a_point]), "A");
         assert!(back < 1e-12);
@@ -1150,17 +1504,17 @@ mod tests {
     fn bonds_and_pieces_are_read() {
         let mut world = ammonia_and_borane();
         assert_eq!(
-            answer(&mut world, json!(["bonds", "N1"])).answer,
+            answer(&mut world, json!(["bonds", "N1"])).written(),
             json!([["N1", "H1"], ["N1", "H2"], ["N1", "H3"]])
         );
         assert_eq!(
-            answer(&mut world, json!(["composition"])).answer,
+            answer(&mut world, json!(["composition"])).written(),
             json!("H3N + BH3")
         );
         let bond = answer(&mut world, json!(["bond", "N1", "B1"]));
-        assert_eq!(bond.answer, json!(false));
+        assert_eq!(bond.written(), json!(false));
         assert!((bond.distance.unwrap().in_angstrom() - 3.2).abs() < 1e-12);
-        let pieces = answer(&mut world, json!(["pieces"])).answer;
+        let pieces = answer(&mut world, json!(["pieces"])).written();
         assert_eq!(
             pieces[1],
             json!({ "formula": "BH3", "atoms": ["B1", "H4", "H5", "H6"] })
@@ -1171,7 +1525,7 @@ mod tests {
     fn near_lists_the_atoms_around_a_point_and_not_the_point_itself() {
         let mut world = ammonia_and_borane();
         let radius = json!({ "unit": "A", "amount": 1.5 });
-        let near = answer(&mut world, json!(["near", "B1", radius])).answer;
+        let near = answer(&mut world, json!(["near", "B1", radius])).written();
         assert_eq!(near[0]["distance"]["unit"], json!("A"));
         let ids: Vec<&str> = near
             .as_array()
@@ -1194,7 +1548,7 @@ mod tests {
     #[test]
     fn contacts_come_most_overlapping_first() {
         let mut world = ammonia_and_borane();
-        let contacts = answer(&mut world, json!(["contacts", "nh3", "bh3"])).answer;
+        let contacts = answer(&mut world, json!(["contacts", "nh3", "bh3"])).written();
         let list = contacts.as_array().unwrap();
         assert_eq!(list.len(), 5);
         assert_eq!(list[0]["atoms"], json!(["N1", "B1"]));
@@ -1235,7 +1589,7 @@ mod tests {
         for atom in 4..8 {
             world.velocities[atom] = [-1e-4, 0.0, 0.0];
         }
-        let found = answer(&mut world, json!(["collision", "nh3", "bh3"])).answer;
+        let found = answer(&mut world, json!(["collision", "nh3", "bh3"])).written();
         assert_eq!(found["closing_speed"]["unit"], json!("A_ps"));
         assert!(found["closing_speed"]["amount"].as_f64().unwrap() > 0.0);
         assert_eq!(found["kinetic_along_line"]["unit"], json!("kcal_mol"));
@@ -1309,7 +1663,7 @@ mod tests {
         // Two atoms of the eight: the nitrogen, which holds the charge, and one hydrogen.
         let query = Query::from_json(&json!(["interaction", "N1", "H1"])).unwrap();
         let found = ask(&mut world, None, &mut calculators, &query).unwrap();
-        assert_eq!(found.answer["charges"], json!([1, 0]));
+        assert_eq!(found.written()["charges"], json!([1, 0]));
 
         // The whole world is asked first, with its charge; then the two together, with the
         // charge they have in it, and each alone.
@@ -1320,7 +1674,7 @@ mod tests {
     #[test]
     fn the_world_and_the_model_can_be_asked_for() {
         let mut world = ammonia_and_borane();
-        let found = answer(&mut world, json!(["world"])).answer;
+        let found = answer(&mut world, json!(["world"])).written();
         assert_eq!(found["charge"], json!(0));
         assert_eq!(found["unpaired"], json!(0));
         assert_eq!(found["atoms"][0], json!({ "id": "N1", "element": "N" }));
@@ -1331,7 +1685,7 @@ mod tests {
         );
         assert_eq!(found["gone"], json!([]));
 
-        let model = answer(&mut world, json!(["model"])).answer;
+        let model = answer(&mut world, json!(["model"])).written();
         assert_eq!(
             model["dynamics"]["thermostat"]["temperature"],
             json!({ "unit": "K", "amount": 300.0 })
@@ -1341,7 +1695,7 @@ mod tests {
     #[test]
     fn contacts_of_one_set_that_is_everything_are_refused() {
         let mut world = ammonia_and_borane();
-        let between = answer(&mut world, json!(["contacts", "nh3", "bh3"])).answer;
+        let between = answer(&mut world, json!(["contacts", "nh3", "bh3"])).written();
         assert_eq!(between.as_array().unwrap().len(), 5);
 
         // One list is one set, and here it is the whole world.
@@ -1355,70 +1709,77 @@ mod tests {
     }
 
     #[test]
-    fn what_is_said_of_an_answer_beforehand_is_what_the_answer_is() {
+    fn the_fields_a_condition_may_name_are_the_fields_an_answer_is_written_with() {
         let mut world = ammonia_and_borane();
         // The borane moves, so that the collision has every one of its fields.
         for atom in 4..8 {
             world.velocities[atom] = [-1e-4, 1e-5, 0.0];
         }
-        let fits = |value: &Value, part: Part| match part {
-            Part::Quantity(measures) => {
-                let found = crate::quantity::in_engine_units(value);
-                found.map(|(kind, _)| kind) == Some(measures)
-            }
-            Part::Number => value.is_number(),
-            Part::Other => crate::quantity::in_engine_units(value).is_none(),
-        };
-
         let queries = [
-            json!(["distance", "N1", "B1"]),
-            json!(["angle", "H1", "N1", "B1"]),
-            json!(["dihedral", "H1", "N1", "B1", "H4"]),
-            json!(["axis_angle", "nh3.lp", "B1"]),
-            json!(["temperature"]),
-            json!(["bond", "N1", "B1"]),
-            json!(["composition"]),
             json!(["interaction", "nh3", "bh3"]),
             json!(["collision", "nh3", "bh3"]),
-            json!(["charges", "nh3"]),
             json!(["part", "nh3"]),
             json!(["energy"]),
             json!(["world"]),
         ];
         for written in queries {
             let query = Query::from_json(&written).unwrap();
-            let found = ask(&world, None, &mut calculators(), &query)
+            let found = ask(&world, None, &mut calculators(), &query).unwrap();
+            let Shape::Fields(fields) = query.shape() else {
+                panic!("{written} has fields");
+            };
+            // The names a condition goes by are the names the answer is written with.
+            let said: Vec<&str> = fields.iter().map(|(name, _)| *name).collect();
+            let as_written = found.written();
+            let there: Vec<&str> = as_written
+                .as_object()
                 .unwrap()
-                .answer;
-            match query.shape() {
-                Shape::One(part) => assert!(fits(&found, part), "{written}: {found}"),
-                Shape::Fields(fields) => {
-                    let said: Vec<&str> = fields.iter().map(|(name, _)| *name).collect();
-                    let there: Vec<&str> = found
-                        .as_object()
-                        .unwrap()
-                        .keys()
-                        .map(String::as_str)
-                        .collect();
-                    assert_eq!(there, said, "{written}");
-                    for (name, part) in fields {
-                        assert!(fits(&found[*name], *part), "{written}.{name}: {found}");
-                    }
-                }
-                Shape::ByAtom(part) => {
-                    for (id, value) in found.as_object().unwrap() {
-                        assert!(fits(value, part), "{written}.{id}: {found}");
-                    }
-                }
-                Shape::Unknown => {}
+                .keys()
+                .map(String::as_str)
+                .collect();
+            assert_eq!(there, said, "{written}");
+
+            // And each field reads as what it was said to be.
+            for (name, part) in fields {
+                let fact = found.answer.fact(Some(name)).unwrap();
+                let fits = match (part, &fact) {
+                    (Part::Quantity(said), Fact::Quantity { measures, .. }) => said == *measures,
+                    (Part::Number, Fact::Number(_)) => true,
+                    (Part::YesNo, Fact::YesNo(_)) => true,
+                    (Part::Text, Fact::Text(_)) => true,
+                    (Part::Other, Fact::Other) => true,
+                    _ => false,
+                };
+                assert!(fits, "{written}.{name} is {fact:?}, said to be {part:?}");
             }
         }
     }
 
     #[test]
+    fn a_value_that_is_not_there_now_is_absent_and_not_a_mistake() {
+        // At rest two bodies aim nowhere, and without a thermostat there is no scale.
+        let mut world = ammonia_and_borane();
+        world.model.dynamics.thermostat = None;
+        let query = Query::from_json(&json!(["collision", "nh3", "bh3"])).unwrap();
+        let found = ask(&world, None, &mut calculators(), &query).unwrap();
+        assert_eq!(found.answer.fact(Some("impact")), Ok(Fact::Absent));
+        assert_eq!(found.answer.fact(Some("thermal")), Ok(Fact::Absent));
+        assert!(matches!(
+            found.answer.fact(Some("distance")),
+            Ok(Fact::Quantity { .. })
+        ));
+        // A field the answer never has is another matter.
+        let no_such = found.answer.fact(Some("speed")).unwrap_err();
+        assert!(
+            no_such.contains("it has: distance, closing_speed"),
+            "{no_such}"
+        );
+    }
+
+    #[test]
     fn at_rest_there_is_no_impact_parameter() {
         let mut world = ammonia_and_borane();
-        let found = answer(&mut world, json!(["collision", "nh3", "bh3"])).answer;
+        let found = answer(&mut world, json!(["collision", "nh3", "bh3"])).written();
         assert_eq!(found["impact"], Value::Null);
         assert_eq!(
             found["kinetic"],
@@ -1429,7 +1790,7 @@ mod tests {
     #[test]
     fn the_energy_of_a_changed_world_is_computed_on_the_side() {
         let mut world = ammonia_and_borane();
-        let energy = answer(&mut world, json!(["energy"])).answer;
+        let energy = answer(&mut world, json!(["energy"])).written();
         assert!(energy["potential"]["amount"].as_f64().unwrap() > 0.0);
         assert_eq!(energy["kinetic"], json!({ "unit": "Eh", "amount": 0.0 }));
     }
@@ -1444,7 +1805,7 @@ mod tests {
         let query = Query::from_json(&json!(["energy"])).unwrap();
         let found = ask(&mut world, Some(&computed), &mut calculators(), &query).unwrap();
         assert_eq!(
-            found.answer["potential"],
+            found.written()["potential"],
             json!({ "unit": "Eh", "amount": -7.5 })
         );
     }

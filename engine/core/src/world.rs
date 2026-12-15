@@ -418,7 +418,10 @@ impl World {
         ids.iter()
             .map(|id| match self.index_of(id) {
                 Some(index) if self.is_present(index) => Ok(index),
-                Some(_) => Err(Error::action(format!("atom {id} has left the world"))),
+                Some(_) => {
+                    let has_left = Error::action(format!("atom {id} has left the world"));
+                    Err(has_left.not_now())
+                }
                 None => Err(Error::action(format!("no atom {id}"))),
             })
             .collect()

@@ -12,6 +12,7 @@ use serde::Serialize;
 use crate::action::ResolvedAction;
 use crate::model::Model;
 use crate::parameters::ParameterValues;
+use crate::program::StepState;
 use crate::world::{Moment, WorldSection};
 
 /// Whether a run goes on, and if not, why.
@@ -110,7 +111,9 @@ pub struct Boundary {
     pub triggered: Vec<Triggered>,
     /// What the program did here.
     pub applied: Vec<JournalEntry>,
-    /// Queries of the program's conditions that could not be answered.
+    /// What the program could not do or tell here, and the run goes on all the same: a
+    /// question the calculator failed on, an action that was left out because the world is
+    /// not as it was planned (a mark made already, an atom that has left).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub errors: Vec<String>,
     /// The state of the run after this boundary.
@@ -121,14 +124,13 @@ pub struct Boundary {
 /// How far one step of the program has got.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct StepProgress {
-    /// The step will not happen again.
-    pub finished: bool,
-    /// Its condition held at the previous boundary.
-    pub held_before: bool,
-    /// Its condition has come true at least once, so its deadline was met.
-    pub has_come: bool,
-    /// Since when each question of its condition has held (see `Condition::holds`).
+    /// Where the step stands (see [`crate::program::after_a_look`]).
+    pub state: StepState,
+    /// Since when each question of its condition has held (see `Condition::look`).
     pub since: BTreeMap<String, Moment>,
+    /// What could not be asked or told at the last boundary. It is reported when it
+    /// changes, not at every boundary it lasts.
+    pub troubles: Vec<String>,
 }
 
 /// What a run began with: enough to tell its whole history as a scenario.

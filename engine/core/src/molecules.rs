@@ -35,7 +35,16 @@ pub fn put_in_named_molecules(written: &Value, molecules: &NamedMolecules) -> Re
             }
             if let Some(name) = name_of_molecule_to_add(fields) {
                 let molecule = molecules.get(name).ok_or_else(|| {
-                    Error::action(format!("add: no molecule \"{name}\" in the scenario"))
+                    let known: Vec<&str> = molecules.keys().map(String::as_str).collect();
+                    let listed = if known.is_empty() {
+                        "it names none".to_string()
+                    } else {
+                        format!("it has: {}", known.join(", "))
+                    };
+                    Error::action(format!(
+                        "add: no molecule \"{name}\" in the scenario; {listed}. A molecule can \
+                         also be given outright, with its elements and positions"
+                    ))
                 })?;
                 // The molecule keeps the name it was asked for by, unless it has one of its own:
                 // the fragment it is added as is called that by default.
@@ -123,6 +132,10 @@ mod tests {
     fn an_unknown_name_is_refused() {
         let written = json!({ "op": "add", "molecule": "water" });
         let error = put_in_named_molecules(&written, &molecules()).unwrap_err();
-        assert_eq!(error.message, "add: no molecule \"water\" in the scenario");
+        assert_eq!(
+            error.message,
+            "add: no molecule \"water\" in the scenario; it has: h2. A molecule can also be given \
+             outright, with its elements and positions"
+        );
     }
 }

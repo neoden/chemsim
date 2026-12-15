@@ -20,7 +20,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::action::Action;
-use crate::error::{Error, ErrorKind, Result};
+use crate::error::{Consequence, Error, ErrorKind, Result};
 use crate::molecules::put_in_named_molecules;
 use crate::parameters::ParameterValues;
 use crate::query::Query;
@@ -83,9 +83,12 @@ pub fn boundary(boundary: &Boundary) -> Value {
     written
 }
 
-/// A refusal as JSON. `kind` says whose it is: what was asked could not be read or does not
-/// fit the world (`scenario`, `action`, `selector`), or the calculator failed (`calculator`),
-/// which the same request may not do again.
+/// A refusal as JSON.
+///
+/// `consequence` says what to do about it: `mistake` (what was asked is wrong: change it),
+/// `not_now` (it cannot be done as the world is now: nothing was written wrong) or
+/// `engine_failed` (the same request may be answered the next time). `kind` says where the
+/// refusal came from: `scenario`, `action`, `selector` or `calculator`.
 fn refusal(at: Moment, error: &Error) -> Value {
     let kind = match error.kind {
         ErrorKind::Scenario => "scenario",
@@ -93,7 +96,14 @@ fn refusal(at: Moment, error: &Error) -> Value {
         ErrorKind::Selector => "selector",
         ErrorKind::Calculator => "calculator",
     };
-    let mut written = json!({ "at": at, "error": error.message, "kind": kind });
+    let consequence = match error.consequence {
+        Consequence::Mistake => "mistake",
+        Consequence::NotNow => "not_now",
+        Consequence::EngineFailed => "engine_failed",
+    };
+    let mut written = json!({
+        "at": at, "error": error.message, "kind": kind, "consequence": consequence
+    });
     if !error.candidates.is_empty() {
         written["candidates"] = json!(error.candidates);
     }
@@ -147,6 +157,7 @@ mod tests {
         assert_eq!(ambiguous["at"], json!({ "step": 0, "time": fs(0.0) }));
         // A refusal says whose it is: a mistake in what was asked, or the calculator's.
         assert_eq!(ambiguous["kind"], json!("selector"));
+        assert_eq!(ambiguous["consequence"], json!("mistake"));
 
         let unknown_action = intervene(&mut session, &json!({ "op": "fly" }), "ai", true);
         assert!(unknown_action["error"]

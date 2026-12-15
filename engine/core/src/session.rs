@@ -26,12 +26,12 @@ use serde::Serialize;
 use crate::action::{perform, Action, Outcome, Report, ResolvedAction};
 use crate::bonds::{bond_changes, composition, BondGraph};
 use crate::calculator::{Calculator, Calculators, Failure, Shell};
-use crate::error::{Error, Result};
+use crate::error::{Consequence, Error, Result};
 use crate::integrate::{evaluate, request_for, step, Calculation, RequestOptions};
 use crate::molecules::NamedMolecules;
-use crate::program::{time_has_come, Program, ProgramStep, Trigger};
+use crate::program::{after_a_look, time_has_come, Due, Program, ProgramStep, StepState, Trigger};
 use crate::quantity::{Duration, Energy, Length};
-use crate::query::{ask, Answer, Query};
+use crate::query::{ask, Answer, Found, Query, RunDescription};
 use crate::run::{
     Beginning, Boundary, Done, Event, EventKind, JournalEntry, Run, RunState, Triggered,
 };
@@ -89,7 +89,7 @@ impl Engine {
                     let outcome =
                         perform(&mut world, &mut calculators, action, false).map_err(|error| {
                             error
-                                .in_context(&format!("setup[{number}] ({})", action.name()))
+                                .in_context(&format!("setup[{number}]"))
                                 .as_scenario_error()
                         })?;
                     setup.extend(outcome.resolved);
@@ -140,6 +140,11 @@ impl Engine {
         // The program sees the world before the first step: what it does at time zero is
         // done here, so that every boundary taken afterwards is one step further.
         session.at_start = session.run_program_at_boundary(Vec::new());
+        // A program that is wrong from its first moment is a scenario that cannot be run:
+        // whoever starts it is told so, and does not get a session that is dead already.
+        if let RunState::Failed { failure } = &session.run.state {
+            return Err(Error::scenario(failure.clone()));
+        }
         Ok(session)
     }
 
@@ -399,8 +404,14 @@ impl Session {
 
     /// Answers a query about the world at this boundary.
     pub fn observe(&mut self, query: &Query) -> Result<Answer> {
-        if matches!(query, Query::Run) {
-            return Ok(self.describe_run());
+        // What is about the session, the session answers; the rest is about the world.
+        match query {
+            Query::Run => return Ok(self.describe_run()),
+            Query::Molecules => {
+                let names = self.molecules.keys().cloned().collect();
+                return Ok(Answer::plain(Found::Names(names)));
+            }
+            _ => {}
         }
         ask(
             &mut self.world,
@@ -418,6 +429,7 @@ impl Session {
         by: &str,
         want_report: bool,
     ) -> Result<Intervention> {
+        self.refuse_names_of_the_program(action)?;
         let applied = self.apply(action, by, want_report)?;
         Ok(Intervention {
             at: self.world.moment(),
@@ -425,6 +437,28 @@ impl Session {
             events: applied.events,
             report: applied.outcome.report,
         })
+    }
+
+    /// Refuses a live action that takes a name the program of the run gives: a mark it
+    /// makes, a fragment it adds. The one who is refused can choose another name; the
+    /// program, finding its name taken, could only fail.
+    fn refuse_names_of_the_program(&self, action: &Action) -> Result<()> {
+        match action {
+            Action::Mark(mark) if self.program.makes_mark(&mark.name) => {
+                Err(Error::action(format!(
+                    "mark: the program of this run makes the mark \"{}\": choose another name",
+                    mark.name
+                )))
+            }
+            Action::Add(add) => match &add.fragment_name {
+                Some(name) if self.program.names_fragment(name) => Err(Error::action(format!(
+                    "add: the program of this run adds a fragment called \"{name}\": choose \
+                     another name"
+                ))),
+                _ => Ok(()),
+            },
+            _ => Ok(()),
+        }
     }
 
     pub fn frame(&self) -> Frame {
@@ -502,19 +536,14 @@ impl Session {
         Some(calculation.potential_energy)
     }
 
-    /// The answer to the query `run`: the state of the run, when it started, its marks, and
-    /// whether its program names an end.
+    /// The answer to the query `run`.
     fn describe_run(&self) -> Answer {
-        let mut answer = serde_json::to_value(&self.run.state).expect("a state is plain data");
-        answer["started"] = serde_json::json!(self.run.started_at);
-        answer["marks"] = serde_json::json!(self.run.marks);
-        answer["has_an_end"] = serde_json::json!(self.has_an_end());
-        Answer {
-            answer,
-            rule: None,
-            distance: None,
-            warning: None,
-        }
+        Answer::plain(Found::Run(RunDescription {
+            state: self.run.state.clone(),
+            started: self.run.started_at,
+            marks: self.run.marks.clone(),
+            has_an_end: self.has_an_end(),
+        }))
     }
 
     /// The world as a scenario with an empty program: hand it on, or start from it again.
@@ -634,10 +663,12 @@ impl Session {
             // A mark names one moment. Made again it would name nothing new, and whoever
             // made it would not know.
             if let Some(made) = self.run.marks.get(&mark.name) {
-                return Err(Error::action(format!(
-                    "mark \"{}\" was made at {} fs: a mark is made once",
+                let made_already = Error::action(format!(
+                    "mark: \"{}\" was made at {} fs: a mark is made once",
                     mark.name, made.time_fs
-                )));
+                ));
+                // Nothing is wrong with the request: the moment is named already.
+                return Err(made_already.not_now());
             }
             self.run.marks.insert(mark.name.clone(), at);
             let entries = vec![entry(Done::Mark(mark.name.clone()))];
@@ -708,7 +739,7 @@ impl Session {
 
         let program = Arc::clone(&self.program);
         for (number, program_step) in program.steps.iter().enumerate() {
-            if self.run.progress[number].finished {
+            if self.run.progress[number].state == StepState::Over {
                 continue;
             }
             if let Err(error) = self.run_program_step(number, program_step, &mut boundary) {
@@ -751,15 +782,15 @@ impl Session {
         match &program_step.trigger {
             Trigger::AtTime { at_fs } => {
                 if time_has_come(since_start_fs, *at_fs) {
-                    self.run.progress[number].finished = true;
-                    self.apply_all(actions, "do", author, boundary)?;
+                    self.run.progress[number].state = StepState::Over;
+                    self.apply_all(number, actions, "do", author, boundary)?;
                 }
             }
             Trigger::AfterMark { mark, plus_fs } => {
                 let time_of_mark = self.run.marks.get(mark).map(|made| made.time_fs);
                 if time_of_mark.is_some_and(|made_fs| time_has_come(now_fs - made_fs, *plus_fs)) {
-                    self.run.progress[number].finished = true;
-                    self.apply_all(actions, "do", author, boundary)?;
+                    self.run.progress[number].state = StepState::Over;
+                    self.apply_all(number, actions, "do", author, boundary)?;
                 }
             }
             Trigger::When {
@@ -768,18 +799,26 @@ impl Session {
                 deadline,
             } => {
                 let progress = &mut self.run.progress[number];
-                let holds = condition.holds(
-                    &mut self.world,
-                    self.calculation.as_ref(),
-                    &mut self.calculators,
-                    &mut progress.since,
-                    "",
-                    &mut boundary.errors,
-                );
-                // `None`: the calculator could not tell. That is not a yes, and not the
-                // moment the condition stopped holding either: nothing happens.
-                let holds = holds.map_err(|error| error.in_context("when"))?;
-                let holds = holds == Some(true);
+                let mut troubles = Vec::new();
+                let seen = condition
+                    .look(
+                        &self.world,
+                        self.calculation.as_ref(),
+                        &mut self.calculators,
+                        &mut progress.since,
+                        "",
+                        &mut troubles,
+                    )
+                    .map_err(|error| error.in_context("when"))?;
+                // A trouble that lasts is reported when it begins, not at every boundary.
+                if troubles != progress.troubles {
+                    let place = format!("program.steps[{number}].when");
+                    for trouble in &troubles {
+                        boundary.errors.push(format!("{place}: {trouble}"));
+                    }
+                    progress.troubles = troubles;
+                }
+
                 // The earliest moment any part of the condition began to hold.
                 let began_at =
                     progress
@@ -793,34 +832,32 @@ impl Session {
                                 earliest
                             }
                         });
-                let fires = holds && (*once || !progress.held_before);
-                progress.held_before = holds;
+                let deadline_has_passed = deadline
+                    .as_ref()
+                    .is_some_and(|deadline| time_has_come(since_start_fs, deadline.within_fs));
+                let repeats = !*once;
+                let (state, due) = after_a_look(progress.state, seen, repeats, deadline_has_passed);
+                progress.state = state;
 
-                if fires {
-                    progress.has_come = true;
-                    boundary.triggered.push(Triggered {
-                        condition: number,
-                        began_at: Some(began_at),
-                        deadline_passed: false,
-                    });
-                    if *once {
-                        progress.finished = true;
+                match (due, deadline) {
+                    (Due::Nothing, _) => {}
+                    (Due::TheStep, _) => {
+                        boundary.triggered.push(Triggered {
+                            condition: number,
+                            began_at: Some(began_at),
+                            deadline_passed: false,
+                        });
+                        self.apply_all(number, actions, "do", author, boundary)?;
                     }
-                    self.apply_all(actions, "do", author, boundary)?;
-                } else if let Some(deadline) = deadline {
-                    // The deadline is for the condition to come true at all. Once it has,
-                    // the deadline is met for good, whatever the condition does afterwards.
-                    let is_missed =
-                        !progress.has_come && time_has_come(since_start_fs, deadline.within_fs);
-                    if is_missed {
-                        progress.finished = true;
+                    (Due::TheElse, Some(deadline)) => {
                         boundary.triggered.push(Triggered {
                             condition: number,
                             began_at: None,
                             deadline_passed: true,
                         });
-                        self.apply_all(&deadline.otherwise, "else", author, boundary)?;
+                        self.apply_all(number, &deadline.otherwise, "else", author, boundary)?;
                     }
+                    (Due::TheElse, None) => unreachable!("no deadline has passed without one"),
                 }
             }
         }
@@ -829,8 +866,14 @@ impl Session {
 
     /// Applies the actions of a step of the program: those of its `do` or of its `else`,
     /// which `list` names. An action that cannot be done is refused with its place.
+    ///
+    /// A program cannot be told "no" and try something else, as a person or an agent can.
+    /// So an action that cannot be done as the world is now (the mark is made already, the
+    /// atom has left) is left out and reported, and the run goes on. An action that is a
+    /// mistake, or one the calculator failed on, stops the run.
     fn apply_all(
         &mut self,
+        step: usize,
         actions: &[Action],
         list: &str,
         by: &str,
@@ -838,15 +881,22 @@ impl Session {
     ) -> Result<()> {
         for (number, action) in actions.iter().enumerate() {
             let place = if actions.len() == 1 {
-                format!("{list} ({})", action.name())
+                list.to_string()
             } else {
-                format!("{list}[{number}] ({})", action.name())
+                format!("{list}[{number}]")
             };
-            let applied = self
-                .apply(action, by, false)
-                .map_err(|error| error.in_context(&place))?;
-            boundary.applied.extend(applied.entries);
-            boundary.events.extend(applied.events);
+            match self.apply(action, by, false) {
+                Ok(applied) => {
+                    boundary.applied.extend(applied.entries);
+                    boundary.events.extend(applied.events);
+                }
+                Err(error) if error.consequence == Consequence::NotNow => {
+                    let left_out =
+                        format!("program.steps[{step}].{place}: left out: {}", error.message);
+                    boundary.errors.push(left_out);
+                }
+                Err(error) => return Err(error.in_context(&place)),
+            }
         }
         Ok(())
     }
@@ -899,7 +949,7 @@ mod tests {
         let answer = session
             .observe(&query(json!(["distance", "left", "right"])))
             .unwrap();
-        answer.answer["amount"].as_f64().unwrap()
+        answer.written()["amount"].as_f64().unwrap()
     }
 
     fn push_left_at_right() -> Action {
@@ -935,7 +985,7 @@ mod tests {
         let error = start_with(&scenario, &[]).err().unwrap();
         assert_eq!(
             error.message,
-            "setup[1] (add): two fragments are called left, or differ only by case"
+            "setup[1]: add: two fragments are called left, or differ only by case"
         );
     }
 
@@ -1072,7 +1122,7 @@ mod tests {
         };
         assert_eq!(
             failure,
-            "program.steps[0].do (push): \"middle\" is neither an atom nor a fragment of this world"
+            "program.steps[0].do: push: \"middle\" is neither an atom nor a fragment of this world"
         );
         assert_eq!(&last.errors[0], failure);
         assert!(
@@ -1086,7 +1136,7 @@ mod tests {
     }
 
     #[test]
-    fn a_condition_that_cannot_be_asked_fails_the_run_and_does_not_do_its_else() {
+    fn a_program_that_is_wrong_from_the_start_does_not_start() {
         let mut scenario = two_hydrogens();
         // "lefft" is a slip of the pen: the world has "left".
         scenario["program"] = json!({
@@ -1101,30 +1151,231 @@ mod tests {
                 }
             ]
         });
+        // Whoever starts it is told: there is no session that is dead already.
+        let refused = start_with(&scenario, &[]).err().unwrap();
+        assert!(
+            refused
+                .message
+                .starts_with("program.steps[1].when: [\"distance\",\"lefft\",\"right\"]: "),
+            "{}",
+            refused.message
+        );
+        assert!(
+            refused.message.contains("neither an atom nor a fragment"),
+            "{}",
+            refused.message
+        );
+    }
+
+    #[test]
+    fn the_names_a_program_gives_are_its_own() {
+        let mut scenario = two_hydrogens();
+        scenario["program"] = json!({
+            "end": { "at": fs(4) },
+            "steps": [
+                { "at": fs(1), "do": { "op": "mark", "name": "pushed" } },
+                { "at": fs(2), "do": {
+                    "op": "add", "molecule": "h2", "as": "third", "center": angstrom([0, 9, 0])
+                } }
+            ]
+        });
+        let mut session = start(&scenario);
+
+        // An agent who takes one of them is refused, and can choose another.
+        let mark = action(json!({ "op": "mark", "name": "pushed" }));
+        let refused = session.intervene(&mark, "ai", false).unwrap_err();
+        assert_eq!(
+            refused.message,
+            "mark: the program of this run makes the mark \"pushed\": choose another name"
+        );
+        let add = json!({
+            "op": "add", "molecule": "h2", "as": "Third", "center": angstrom([0, 12, 0])
+        });
+        let add = crate::json::read_action(&session, &add).unwrap();
+        let refused = session.intervene(&add, "ai", false).unwrap_err();
+        assert!(
+            refused.message.contains("adds a fragment called \"Third\""),
+            "{}",
+            refused.message
+        );
+
+        // A name that is simply taken is refused as a mistake of the action, by its name.
+        let taken = json!({
+            "op": "add", "molecule": "h2", "as": "left", "center": angstrom([0, 12, 0])
+        });
+        let taken = crate::json::read_action(&session, &taken).unwrap();
+        let refused = session.intervene(&taken, "ai", false).unwrap_err();
+        assert!(refused
+            .message
+            .starts_with("add: two fragments are called left"));
+        assert_eq!(refused.kind, crate::error::ErrorKind::Action);
+
+        // So the program finds its names free, and the run goes to its end.
+        run_to_the_end(&mut session);
+        assert_eq!(session.state(), &RunState::Ended);
+        assert_eq!(session.run().marks()["pushed"].time_fs, 1.0);
+        assert_eq!(session.world().present_count(), 6);
+    }
+
+    #[test]
+    fn a_program_that_makes_a_mark_twice_leaves_the_second_out_and_goes_on() {
+        let mut scenario = two_hydrogens();
+        scenario["program"] = json!({
+            "end": { "at": fs(4) },
+            "steps": [
+                { "at": fs(1), "do": { "op": "mark", "name": "seen" } },
+                { "at": fs(2), "do": [
+                    { "op": "mark", "name": "seen" },
+                    { "op": "set", "thermostat": { "temperature": kelvin(350) } }
+                ] }
+            ]
+        });
         let mut session = start(&scenario);
         let boundaries = run_to_the_end(&mut session);
 
-        // It fails at the start, where the condition is first asked: no step is taken.
-        assert!(boundaries.is_empty());
-        assert!(matches!(
-            session.boundary_at_start().run,
-            RunState::Failed { .. }
-        ));
-        let RunState::Failed { failure } = session.state() else {
-            panic!("the run failed, not ended: {:?}", session.state());
-        };
-        assert!(
-            failure.starts_with("program.steps[1].when: [\"distance\",\"lefft\",\"right\"]: "),
-            "{failure}"
+        assert_eq!(session.state(), &RunState::Ended);
+        assert_eq!(
+            session.run().marks()["seen"].time_fs,
+            1.0,
+            "the first one stands"
         );
-        assert!(
-            failure.contains("neither an atom nor a fragment"),
-            "{failure}"
+        let thermostat = session.world().model().dynamics.thermostat.clone().unwrap();
+        assert_eq!(
+            thermostat.temperature_kelvin(),
+            350.0,
+            "the rest of the step was done"
         );
+        let reported: Vec<&String> = boundaries.iter().flat_map(|b| &b.errors).collect();
+        let left_out = "program.steps[1].do[0]: left out: mark: \"seen\" was made at 1 fs: a mark \
+                        is made once";
+        assert_eq!(reported, [left_out]);
+    }
+
+    #[test]
+    fn a_condition_on_a_value_that_is_not_there_does_not_hold_and_harms_nothing() {
+        let mut scenario = two_hydrogens();
+        // Without a thermostat a collision has no thermal energy to compare with.
+        scenario["model"]["dynamics"]["thermostat"] = json!(null);
+        scenario["setup"].as_array_mut().unwrap().pop();
+        scenario["program"] = json!({
+            "end": { "at": fs(4) },
+            "steps": [{
+                "when": {
+                    "ask": ["collision", "left", "right"], "field": "thermal",
+                    "above": kcal_mol(0)
+                },
+                "within": fs(2),
+                "do": { "op": "mark", "name": "warm" },
+                "else": { "op": "mark", "name": "no scale" }
+            }, {
+                // At rest the two aim nowhere: there is no impact parameter either.
+                "when": {
+                    "ask": ["collision", "left", "right"], "field": "impact",
+                    "below": angstrom(1)
+                },
+                "do": { "op": "mark", "name": "aimed" }
+            }]
+        });
+        let mut session = start(&scenario);
+        let boundaries = run_to_the_end(&mut session);
+
+        assert_eq!(session.state(), &RunState::Ended);
+        let marks = session.run().marks();
+        assert!(marks.contains_key("no scale") && !marks.contains_key("warm"));
+        assert!(boundaries.iter().all(|boundary| boundary.errors.is_empty()));
+    }
+
+    /// Springs whose questions on the side (those asked afresh) fail when `fails` says so,
+    /// by the number of the question. The steps of the run are never afresh and never fail.
+    struct SideFails {
+        springs: Springs,
+        questions: usize,
+        fails: fn(usize) -> bool,
+    }
+
+    impl Calculator for SideFails {
+        fn compute(&mut self, request: &Request) -> std::result::Result<Computed, Failure> {
+            if request.fresh {
+                let number = self.questions;
+                self.questions += 1;
+                if (self.fails)(number) {
+                    return Err(Failure {
+                        message: "did not converge".into(),
+                        converged: false,
+                    });
+                }
+            }
+            self.springs.compute(request)
+        }
+    }
+
+    fn start_where_questions_fail(scenario: &Value, fails: fn(usize) -> bool) -> Session {
+        let engine = Engine::new(move || {
+            Box::new(SideFails {
+                springs: Springs::new(),
+                questions: 0,
+                fails,
+            })
+        });
+        let scenario = Scenario::from_json(scenario, &ParameterValues::new()).unwrap();
+        engine.start(scenario).unwrap()
+    }
+
+    /// A condition that needs the calculator and always holds when it can be told.
+    fn charge_is_small() -> Value {
+        json!({ "ask": ["charges", "H1"], "field": "H1", "below": 5 })
+    }
+
+    #[test]
+    fn a_step_that_repeats_is_done_once_for_a_condition_that_held_through_a_failure() {
+        let mut scenario = two_hydrogens();
+        scenario["program"] = json!({
+            "end": { "at": fs(5) },
+            "steps": [{
+                "when": charge_is_small(), "repeat": true,
+                "do": { "op": "set", "thermostat": { "temperature": kelvin(350) } }
+            }]
+        });
+        // The calculator cannot answer at the fourth boundary, and can again after it.
+        let mut session = start_where_questions_fail(&scenario, |number| number == 3);
+        let mut boundaries = vec![session.boundary_at_start().clone()];
+        boundaries.extend(run_to_the_end(&mut session));
+
+        let times_done: usize = boundaries.iter().map(|b| b.triggered.len()).sum();
+        assert_eq!(times_done, 1, "it held all along: once");
+        let reported: Vec<&String> = boundaries.iter().flat_map(|b| &b.errors).collect();
+        assert_eq!(reported.len(), 1, "{reported:?}");
+        assert!(reported[0].contains("did not converge"), "{reported:?}");
+    }
+
+    #[test]
+    fn a_deadline_does_not_do_its_else_while_the_calculator_cannot_tell() {
+        let mut scenario = two_hydrogens();
+        scenario["program"] = json!({
+            "end": { "at": fs(5) },
+            "steps": [{
+                "when": charge_is_small(), "within": fs(1),
+                "do": { "op": "mark", "name": "came" },
+                "else": { "op": "mark", "name": "never came" }
+            }]
+        });
+        // No answer until after the deadline; then the condition is found to hold.
+        let mut session = start_where_questions_fail(&scenario, |number| number < 5);
+        let mut boundaries = vec![session.boundary_at_start().clone()];
+        boundaries.extend(run_to_the_end(&mut session));
+
+        let marks = session.run().marks();
         assert!(
-            session.run().marks().is_empty(),
-            "neither `do` nor `else` was done"
+            !marks.contains_key("never came"),
+            "it was never known not to hold"
         );
+        assert_eq!(
+            marks["came"].time_fs, 2.5,
+            "the first boundary it could be told at"
+        );
+        // A trouble that lasts is told when it begins, not at every boundary.
+        let reported: usize = boundaries.iter().map(|b| b.errors.len()).sum();
+        assert_eq!(reported, 1);
     }
 
     #[test]
@@ -1155,7 +1406,7 @@ mod tests {
         let again = session.intervene(&mark, "user", false).unwrap_err();
         assert_eq!(
             again.message,
-            "mark \"pushed\" was made at 0 fs: a mark is made once"
+            "mark: \"pushed\" was made at 0 fs: a mark is made once"
         );
         assert_eq!(session.run().marks()["pushed"].time_fs, 0.0);
     }
@@ -1166,7 +1417,7 @@ mod tests {
         let mark = action(json!({ "op": "mark", "name": "here" }));
         session.intervene(&mark, "user", false).unwrap();
 
-        let run = session.observe(&query(json!(["run"]))).unwrap().answer;
+        let run = session.observe(&query(json!(["run"]))).unwrap().written();
         assert_eq!(run["state"], json!("running"));
         assert_eq!(run["has_an_end"], json!(true));
         assert_eq!(run["marks"]["here"]["step"], json!(0));
@@ -1176,11 +1427,11 @@ mod tests {
         );
 
         run_to_the_end(&mut session);
-        let run = session.observe(&query(json!(["run"]))).unwrap().answer;
+        let run = session.observe(&query(json!(["run"]))).unwrap().written();
         assert_eq!(run["state"], json!("ended"));
 
         // What the world has, a session answers as it answers any query.
-        let world = session.observe(&query(json!(["world"]))).unwrap().answer;
+        let world = session.observe(&query(json!(["world"]))).unwrap().written();
         assert_eq!(world["fragments"][0]["name"], json!("left"));
     }
 
@@ -1571,7 +1822,7 @@ mod tests {
 
         let composition = with_gone.observe(&query(json!(["composition"]))).unwrap();
         assert_eq!(
-            composition.answer,
+            composition.written(),
             json!("2 H2"),
             "what left is not counted"
         );

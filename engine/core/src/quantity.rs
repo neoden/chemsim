@@ -146,6 +146,12 @@ impl<U: Unit, A: Amount> Quantity<U, A> {
             .scaled(from.times * to.over, from.over * to.times)
     }
 
+    /// The amount in the unit of its kind the engine computes in (bohr for a length).
+    pub fn in_engine_units(&self) -> A {
+        let factor = self.unit.in_engine_units();
+        self.amount.scaled(factor.times, factor.over)
+    }
+
     /// The same quantity written in another unit.
     pub fn converted_to(&self, unit: U) -> Quantity<U, A> {
         Quantity::new(self.in_unit(unit), unit)

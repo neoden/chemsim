@@ -240,7 +240,8 @@ fn apply_add(
     }));
     let mut fragments_after = world.fragments.clone();
     fragments_after.push(fragment);
-    check_names(&atoms_after, &fragments_after)?;
+    // A name that is taken is a mistake of whoever chose it for this action.
+    check_names(&atoms_after, &fragments_after).map_err(|error| Error::action(error.message))?;
 
     for position in positions {
         world.positions.push(*position);
