@@ -53,11 +53,13 @@
   }
  },
  "model": {
-  "engine": {
-   "method": "GFN2-xTB",
-   "scf_accuracy": 0.1,
-   "electronic_temperature": { "unit": "K", "amount": 300 },
-   "solvent": null
+  "calculator": {
+   "name": "GFN2-xTB",
+   "settings": {
+    "scf_accuracy": 0.1,
+    "electronic_temperature": { "unit": "K", "amount": 300 },
+    "solvent": null
+   }
   },
   "dynamics": {
    "integrator": "BAOAB",
@@ -91,53 +93,53 @@
  },
  "setup": [
   {
-   "op": "add",
+   "action": "add",
    "molecule": "nh3",
    "as": "nh3",
    "center": { "unit": "A", "amount": [0, 0, 0] }
   },
   {
-   "op": "add",
+   "action": "add",
    "molecule": "bh3",
    "as": "bh3",
    "center": { "unit": "A", "amount": [5, 0, 0] }
   },
   {
-   "op": "shake",
+   "action": "shake",
    "molecules": ["nh3", "bh3"],
    "temperature": { "$param": "T" },
    "duration": { "$param": "shake" },
    "seed": { "$param": "seed_shake" }
   },
   {
-   "op": "orient",
+   "action": "orient",
    "what": "nh3",
-   "axis": "nh3.lp",
+   "axis": { "lone_pair_of": "nh3" },
    "toward": "B1"
   },
   {
-   "op": "orient",
+   "action": "orient",
    "what": "bh3",
-   "axis": "bh3.normal",
+   "axis": { "normal_of": "bh3" },
    "toward": "N1"
   },
   {
-   "op": "place",
+   "action": "place",
    "what": "bh3",
    "anchor": "B1",
    "at": {
     "from": "N1",
-    "along": "nh3.lp",
+    "along": { "lone_pair_of": "nh3" },
     "distance": { "$param": "distance" }
    }
   },
   {
-   "op": "thermalize",
+   "action": "thermalize",
    "temperature": { "$param": "T" },
    "seed": { "$param": "seed_velocities" }
   },
   {
-   "op": "push",
+   "action": "push",
    "what": "nh3",
    "toward": "bh3",
    "energy": { "$param": "energy" },
@@ -145,42 +147,32 @@
    "side": "H4"
   }
  ],
- "program": {
-  "end": {
-   "any": [
-    {
-     "after_mark": "bonded",
-     "plus": { "unit": "fs", "amount": 300 }
-    },
-    {
-     "at": { "unit": "fs", "amount": 2000 }
-    }
-   ]
-  },
-  "steps": [
-   {
-    "when": {
-     "ask": ["bond", "N1", "B1"],
-     "is": true,
-     "hold": { "unit": "fs", "amount": 100 }
-    },
-    "do": {
-     "op": "mark",
-     "name": "bonded"
-    }
+ "events": [
+  {
+   "name": "bonded",
+   "when": {
+    "ask": { "query": "bond", "between": ["N1", "B1"] },
+    "is": true,
+    "hold": { "unit": "fs", "amount": 100 }
    },
-   {
-    "after_mark": "bonded",
-    "plus": { "unit": "fs", "amount": 200 },
-    "do": {
-     "op": "set",
-     "thermostat": {
-      "temperature": { "unit": "K", "amount": 600 }
-     }
-    }
-   }
-  ]
- },
+   "pause": true
+  },
+  {
+   "name": "settled",
+   "when": {
+    "after": "bonded",
+    "plus": { "unit": "fs", "amount": 300 }
+   },
+   "pause": true
+  },
+  {
+   "name": "time is up",
+   "when": {
+    "elapsed": { "unit": "fs", "amount": 2000 }
+   },
+   "pause": true
+  }
+ ],
  "studies": [
   {
    "name": "how often",
@@ -190,7 +182,7 @@
     }
    },
    "measure": {
-    "reached_mark": "bonded",
+    "reached_event": "bonded",
     "within": { "unit": "fs", "amount": 1000 }
    }
   },
@@ -202,7 +194,7 @@
     }
    },
    "measure": {
-    "reached_mark": "bonded",
+    "reached_event": "bonded",
     "within": { "unit": "fs", "amount": 1000 }
    }
   },
@@ -220,7 +212,7 @@
     }
    },
    "measure": {
-    "reached_mark": "bonded",
+    "reached_event": "bonded",
     "within": { "unit": "fs", "amount": 1000 }
    }
   },
@@ -238,7 +230,7 @@
     }
    },
    "measure": {
-    "reached_mark": "bonded",
+    "reached_event": "bonded",
     "within": { "unit": "fs", "amount": 1000 }
    }
   }

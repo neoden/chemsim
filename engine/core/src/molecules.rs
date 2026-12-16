@@ -17,8 +17,7 @@ pub type NamedMolecules = BTreeMap<String, Molecule>;
 
 /// A copy of `written` in which every `add` that names a molecule has the molecule itself.
 ///
-/// `written` may be one action, a list of them, or anything that holds actions, such as the
-/// program of a scenario.
+/// `written` may be one action, a list of them, or anything that holds actions.
 pub fn put_in_named_molecules(written: &Value, molecules: &NamedMolecules) -> Result<Value> {
     match written {
         Value::Array(items) => {
@@ -61,7 +60,7 @@ pub fn put_in_named_molecules(written: &Value, molecules: &NamedMolecules) -> Re
 
 /// The name an `add` action gives instead of a molecule, if these are the fields of one.
 fn name_of_molecule_to_add(fields: &Map<String, Value>) -> Option<&str> {
-    let is_add = fields.get("op").and_then(Value::as_str) == Some("add");
+    let is_add = fields.get("action").and_then(Value::as_str) == Some("add");
     if !is_add {
         return None;
     }
@@ -71,7 +70,7 @@ fn name_of_molecule_to_add(fields: &Map<String, Value>) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::quantity::written::{angstrom, fs};
+    use crate::quantity::written::angstrom;
     use serde_json::json;
 
     fn hydrogen() -> Value {
@@ -95,33 +94,30 @@ mod tests {
 
     #[test]
     fn a_name_is_replaced_by_the_molecule() {
-        let written = json!({ "op": "add", "molecule": "h2", "as": "left" });
+        let written = json!({ "action": "add", "molecule": "h2", "as": "left" });
         let replaced = put_in_named_molecules(&written, &molecules()).unwrap();
         assert_eq!(replaced["molecule"], named_hydrogen());
         assert_eq!(replaced["as"], json!("left"));
     }
 
     #[test]
-    fn names_are_replaced_inside_a_program() {
-        let program = json!({
-            "steps": [{
-                "at": fs(10),
-                "do": [{ "op": "mark", "name": "h2" }, { "op": "add", "molecule": "h2" }]
-            }]
-        });
-        let replaced = put_in_named_molecules(&program, &molecules()).unwrap();
-        let actions = &replaced["steps"][0]["do"];
+    fn names_are_replaced_in_a_list_of_actions() {
+        let actions = json!([
+            { "action": "remove", "what": "h2", "charge": 0 },
+            { "action": "add", "molecule": "h2" }
+        ]);
+        let replaced = put_in_named_molecules(&actions, &molecules()).unwrap();
         assert_eq!(
-            actions[0],
-            json!({ "op": "mark", "name": "h2" }),
+            replaced[0],
+            json!({ "action": "remove", "what": "h2", "charge": 0 }),
             "only add is touched"
         );
-        assert_eq!(actions[1]["molecule"], named_hydrogen());
+        assert_eq!(replaced[1]["molecule"], named_hydrogen());
     }
 
     #[test]
     fn a_molecule_given_in_full_stays_as_it_is() {
-        let written = json!({ "op": "add", "molecule": hydrogen() });
+        let written = json!({ "action": "add", "molecule": hydrogen() });
         assert_eq!(
             put_in_named_molecules(&written, &molecules()).unwrap(),
             written
@@ -130,7 +126,7 @@ mod tests {
 
     #[test]
     fn an_unknown_name_is_refused() {
-        let written = json!({ "op": "add", "molecule": "water" });
+        let written = json!({ "action": "add", "molecule": "water" });
         let error = put_in_named_molecules(&written, &molecules()).unwrap_err();
         assert_eq!(
             error.message,

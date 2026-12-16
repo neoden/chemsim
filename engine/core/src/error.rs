@@ -5,7 +5,7 @@ use std::fmt;
 /// Where a refusal comes from. The engine treats them alike; the kind is for whoever reads it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ErrorKind {
-    /// The scenario itself is wrong: its format, model, parameters or program.
+    /// The scenario itself is wrong: its format, model, parameters or events.
     Scenario,
     /// An action could not be carried out on the world as it is.
     Action,
@@ -23,7 +23,7 @@ pub enum Consequence {
     /// had, a field that does not exist, a unit of another kind. The author must change it.
     Mistake,
     /// What was asked is well formed, and cannot be done as the world is now: the atom it
-    /// names has left, the mark it makes is made already. Nobody wrote anything wrong.
+    /// names has left, a placement would bond what was not meant to. Nobody wrote anything wrong.
     NotNow,
     /// The engine could not compute. The same request may be answered the next time.
     EngineFailed,
@@ -90,7 +90,7 @@ impl Error {
         self
     }
 
-    /// The same refusal as one of a scenario (its setup, its program).
+    /// The same refusal as one of a scenario (its setup, its events).
     pub fn as_scenario_error(mut self) -> Error {
         self.kind = ErrorKind::Scenario;
         self

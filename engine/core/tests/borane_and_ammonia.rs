@@ -6,10 +6,10 @@
 //!     cargo test --test borane_and_ammonia
 #![cfg(feature = "axtb")]
 
-use chemsim_engine::axtb_calculator::AxtbCalculator;
-use chemsim_engine::json;
+use chemsim_engine::api;
 use chemsim_engine::parameters::ParameterValues;
 use chemsim_engine::run::{EventKind, RunState};
+use chemsim_engine::scenario::Scenario;
 use chemsim_engine::session::{Engine, Session};
 use serde_json::{json, Value};
 
@@ -35,13 +35,25 @@ fn example() -> Value {
     serde_json::from_str(&text).expect("the example scenario is JSON")
 }
 
+/// Asks a query, written as the tool `query` takes it.
+fn observe(session: &mut Session, query: &Value) -> Value {
+    api::call(session, "test", "query", query)
+}
+
+/// Does an action, written as the tool `act` takes it.
+fn intervene(session: &mut Session, action: &Value, by: &str, want_report: bool) -> Value {
+    let mut written = action.clone();
+    written["report"] = json!(want_report);
+    api::call(session, by, "act", &written)
+}
+
 fn try_to_start(scenario: &Value, given: &[(&str, f64)]) -> chemsim_engine::Result<Session> {
-    let engine = Engine::new(|| Box::new(AxtbCalculator::new()));
+    let engine = Engine::new();
     let given: ParameterValues = given
         .iter()
         .map(|(name, value)| (name.to_string(), *value))
         .collect();
-    json::start(&engine, scenario, &given)
+    engine.start(Scenario::from_json(scenario, &given)?)
 }
 
 fn start(scenario: &Value, given: &[(&str, f64)]) -> Session {
@@ -56,13 +68,13 @@ fn refusal(scenario: &Value, given: &[(&str, f64)]) -> String {
 }
 
 fn number(session: &mut Session, query: Value) -> f64 {
-    let observation = json::observe(session, &query);
+    let observation = observe(session, &query);
     observation["answer"]["amount"]
         .as_f64()
         .unwrap_or_else(|| panic!("{query} gave {observation}"))
 }
 
-fn run_to_the_end(session: &mut Session) {
+fn run_until_it_stops(session: &mut Session) {
     while session.next_boundary().is_some() {}
 }
 
@@ -80,20 +92,40 @@ fn the_example_builds_the_world_it_describes() {
     );
 
     // place and orient do what they say.
-    assert!((number(&mut session, json!(["distance", "B1", "N1"])) - 3.2).abs() < 1e-9);
-    assert!(number(&mut session, json!(["axis_angle", "nh3.lp", "B1"])) < 1e-6);
-    assert!(number(&mut session, json!(["axis_angle", "bh3.normal", "N1"])) < 1e-6);
+    assert!(
+        (number(
+            &mut session,
+            json!({ "query": "distance", "from": "B1", "to": "N1" })
+        ) - 3.2)
+            .abs()
+            < 1e-9
+    );
+    assert!(
+        number(
+            &mut session,
+            json!({ "query": "axis_angle", "axis": { "lone_pair_of": "nh3" }, "to": "B1" })
+        ) < 1e-6
+    );
+    assert!(
+        number(
+            &mut session,
+            json!({ "query": "axis_angle", "axis": { "normal_of": "bh3" }, "to": "N1" })
+        ) < 1e-6
+    );
 
     // push with energy 0 sets the relative motion of the centres to zero.
-    let collision = json::observe(&mut session, &json!(["collision", "nh3", "bh3"]));
+    let collision = observe(
+        &mut session,
+        &json!({ "query": "collision", "of": "nh3", "with": "bh3" }),
+    );
     assert!(collision["answer"]["kinetic"]["amount"].as_f64().unwrap() < 1e-12);
 
     assert_eq!(
-        json::observe(&mut session, &json!(["bonds", "N1"]))["answer"],
+        observe(&mut session, &json!({ "query": "bonds", "of": "N1" }))["answer"],
         json!([["N1", "H1"], ["N1", "H2"], ["N1", "H3"]])
     );
     assert_eq!(
-        json::observe(&mut session, &json!(["composition"]))["answer"],
+        observe(&mut session, &json!({ "query": "composition" }))["answer"],
         json!("H3N + BH3")
     );
 }
@@ -101,7 +133,7 @@ fn the_example_builds_the_world_it_describes() {
 #[test]
 fn questions_about_electrons_are_answered_by_the_calculator() {
     let mut session = start(&example(), &[]);
-    let charges = json::observe(&mut session, &json!(["charges", "nh3"]));
+    let charges = observe(&mut session, &json!({ "query": "charges", "of": "nh3" }));
     assert!(
         charges["answer"]["N1"].as_f64().unwrap() < 0.0,
         "nitrogen is negative"
@@ -111,11 +143,14 @@ fn questions_about_electrons_are_answered_by_the_calculator() {
         "its hydrogens are positive"
     );
 
-    let part = json::observe(&mut session, &json!(["part", "bh3"]));
+    let part = observe(&mut session, &json!({ "query": "part", "of": "bh3" }));
     assert_eq!(part["answer"], json!({ "charge": 0, "unpaired": 0 }));
 
     // 3.2 Å apart along the lone pair the two already attract.
-    let interaction = json::observe(&mut session, &json!(["interaction", "nh3", "bh3"]));
+    let interaction = observe(
+        &mut session,
+        &json!({ "query": "interaction", "of": "nh3", "with": "bh3" }),
+    );
     assert!(
         interaction["answer"]["energy"]["amount"].as_f64().unwrap() < 0.0,
         "{interaction}"
@@ -125,11 +160,17 @@ fn questions_about_electrons_are_answered_by_the_calculator() {
 #[test]
 fn a_query_that_needs_one_atom_lists_the_candidates() {
     let mut session = start(&example(), &[]);
-    let ambiguous = json::observe(&mut session, &json!(["bond", "H bonded to N1", "B1"]));
+    let ambiguous = observe(
+        &mut session,
+        &json!({ "query": "bond", "between": [{ "bonded_to": "N1", "element": "H" }, "B1"] }),
+    );
     assert!(ambiguous["error"].as_str().unwrap().contains("ambiguous"));
     assert_eq!(ambiguous["candidates"], json!(["H1", "H2", "H3"]));
 
-    let planar = json::observe(&mut session, &json!(["axis_angle", "bh3.lp", "N1"]));
+    let planar = observe(
+        &mut session,
+        &json!({ "query": "axis_angle", "axis": { "lone_pair_of": "bh3" }, "to": "N1" }),
+    );
     assert!(
         planar["error"].as_str().unwrap().contains("planar"),
         "{planar}"
@@ -147,8 +188,18 @@ fn parameters_are_checked_and_used() {
         &scenario,
         &[("distance", 2.8), ("energy", 5.0), ("impact", 0.5)],
     );
-    assert!((number(&mut session, json!(["distance", "B1", "N1"])) - 2.8).abs() < 1e-9);
-    let observation = json::observe(&mut session, &json!(["collision", "nh3", "bh3"]));
+    assert!(
+        (number(
+            &mut session,
+            json!({ "query": "distance", "from": "B1", "to": "N1" })
+        ) - 2.8)
+            .abs()
+            < 1e-9
+    );
+    let observation = observe(
+        &mut session,
+        &json!({ "query": "collision", "of": "nh3", "with": "bh3" }),
+    );
     let collision = &observation["answer"];
     assert!((collision["kinetic"]["amount"].as_f64().unwrap() - 5.0).abs() < 1e-9);
     assert!((collision["impact"]["amount"].as_f64().unwrap() - 0.5).abs() < 1e-9);
@@ -158,11 +209,17 @@ fn parameters_are_checked_and_used() {
     );
 }
 
+fn paused_on(name: &str) -> RunState {
+    RunState::Paused {
+        on: vec![name.to_string()],
+    }
+}
+
 #[test]
-fn pushed_together_the_two_bond_and_the_program_marks_it() {
+fn pushed_together_the_two_bond_and_the_run_pauses_to_show_it() {
     let mut session = start(&example(), &[("distance", 2.8), ("energy", 5.0)]);
-    run_to_the_end(&mut session);
-    assert_eq!(session.state(), &RunState::Ended);
+    run_until_it_stops(&mut session);
+    assert_eq!(session.state(), &paused_on("bonded"));
 
     let boron_nitrogen_bond_formed = EventKind::BondFormed {
         atoms: ["N1".to_string(), "B1".to_string()],
@@ -175,28 +232,26 @@ fn pushed_together_the_two_bond_and_the_program_marks_it() {
         .expect("the B-N bond forms");
     assert!(first_bond.at.time_fs < 100.0);
 
-    // The mark needs the bond to have held for 100 fs, and the run ends 300 fs after it.
-    let bonded = *session
-        .run()
-        .marks()
-        .get("bonded")
-        .expect("the program marks the bond");
+    // The event needs the bond to have held for 100 fs. The world stands where it happened.
+    let bonded = session.run().happened()["bonded"];
     assert!(bonded.time_fs >= 100.0);
-    assert!((session.world().time_fs() - (bonded.time_fs + 300.0)).abs() < 1e-9);
+    assert_eq!(session.world().time_fs(), bonded.time_fs);
     assert_eq!(
-        json::observe(&mut session, &json!(["composition"]))["answer"],
+        observe(&mut session, &json!({ "query": "composition" }))["answer"],
         json!("BH6N")
     );
 
-    // 200 fs after the mark the program heats the adduct.
-    let thermostat = session
-        .world()
-        .model()
-        .dynamics
-        .thermostat
-        .as_ref()
-        .unwrap();
-    assert_eq!(thermostat.temperature_kelvin(), 600.0);
+    // Whoever looks decides what to do with the adduct: here it is heated, and the run is
+    // told to go on. It pauses again 300 fs after the bond.
+    let heat = json!({ "action": "set", "thermostat": { "temperature": kelvin(600) } });
+    let done = intervene(&mut session, &heat, "ai", false);
+    assert!(done.get("error").is_none(), "{done}");
+    assert!(session.resume());
+    run_until_it_stops(&mut session);
+    assert_eq!(session.state(), &paused_on("settled"));
+    assert!((session.world().time_fs() - (bonded.time_fs + 300.0)).abs() < 1e-9);
+    let run = observe(&mut session, &json!({ "query": "status" }));
+    assert_eq!(run["answer"]["waiting_for"], json!(["time is up"]));
 }
 
 #[test]
@@ -247,24 +302,28 @@ fn a_frame_gives_the_orbitals_and_looking_at_them_does_not_change_the_run() {
 #[test]
 fn the_same_scenario_runs_the_same_twice_and_its_journal_replays_it() {
     let mut scenario = example();
-    scenario["program"] = json!({
-        "end": { "at": fs(120) },
-        "steps": [
-            { "at": fs(40), "do": { "op": "set", "thermostat": { "temperature": kelvin(500) } } },
-            {
-                "when": { "ask": ["distance", "B1", "N1"], "below": angstrom(3.0), "hold": fs(5) },
-                "do": { "op": "mark", "name": "close" }
-            }
-        ]
-    });
-    // A live action by an AI in the middle of the run.
+    scenario["events"] = json!([
+        { "name": "a while", "when": { "elapsed": fs(40) }, "pause": true },
+        {
+            "name": "close", "pause": false,
+            "when": { "ask": { "query": "distance", "from": "B1", "to": "N1" }, "below": angstrom(3.0), "hold": fs(5) }
+        },
+        { "name": "time is up", "when": { "elapsed": fs(120) }, "pause": true }
+    ]);
+    // Two live actions in the middle of the run: one by a person at a pause, one by an AI
+    // while the run goes.
     let run_with_a_push = || {
         let mut session = start(&scenario, &[]);
+        run_until_it_stops(&mut session);
+        assert_eq!(session.world().time_fs(), 40.0);
+        let heat = json!({ "action": "set", "thermostat": { "temperature": kelvin(500) } });
+        let done = intervene(&mut session, &heat, "user", false);
+        assert!(done.get("error").is_none(), "{done}");
+        session.resume();
         while let Some(boundary) = session.next_boundary() {
             if boundary.at.time_fs == 60.0 {
-                let push =
-                    json!({ "op": "push", "what": "nh3", "toward": "bh3", "energy": kcal_mol(3) });
-                let done = json::intervene(&mut session, &push, "ai", false);
+                let push = json!({ "action": "push", "what": "nh3", "toward": "bh3", "energy": kcal_mol(3) });
+                let done = intervene(&mut session, &push, "ai", false);
                 assert!(done.get("error").is_none(), "{done}");
             }
         }
@@ -279,21 +338,13 @@ fn the_same_scenario_runs_the_same_twice_and_its_journal_replays_it() {
     assert_eq!(first.run().journal(), second.run().journal());
 
     let journal = first.journal();
-    let authors: Vec<&str> = journal
-        .program
-        .steps
-        .iter()
-        .map(|step| step.by.as_str())
-        .collect();
-    assert!(
-        authors.contains(&"scenario") && authors.contains(&"ai"),
-        "{authors:?}"
-    );
+    let authors: Vec<&str> = journal.replay.iter().map(|step| step.by.as_str()).collect();
+    assert_eq!(authors, ["user", "ai"]);
 
     // The journal goes through text, as it would between programs, and is run as a scenario.
     let written = serde_json::to_string(&journal).unwrap();
     let mut replay = start(&serde_json::from_str(&written).unwrap(), &[]);
-    run_to_the_end(&mut replay);
+    run_until_it_stops(&mut replay);
     assert_eq!(replay.world().time_fs(), first.world().time_fs());
     assert_eq!(
         replay.world().positions(),
@@ -352,10 +403,28 @@ fn shaking_gives_thermal_molecules_in_the_same_arrangement() {
     let mut rigid = start(&example(), &[]);
     let mut shaken = start(&example(), &[("shake", 200.0)]);
 
-    assert!((number(&mut shaken, json!(["distance", "B1", "N1"])) - 3.2).abs() < 1e-9);
-    assert!(number(&mut shaken, json!(["axis_angle", "nh3.lp", "B1"])) < 1e-6);
-    let bond_rigid = number(&mut rigid, json!(["distance", "N1", "H1"]));
-    let bond_shaken = number(&mut shaken, json!(["distance", "N1", "H1"]));
+    assert!(
+        (number(
+            &mut shaken,
+            json!({ "query": "distance", "from": "B1", "to": "N1" })
+        ) - 3.2)
+            .abs()
+            < 1e-9
+    );
+    assert!(
+        number(
+            &mut shaken,
+            json!({ "query": "axis_angle", "axis": { "lone_pair_of": "nh3" }, "to": "B1" })
+        ) < 1e-6
+    );
+    let bond_rigid = number(
+        &mut rigid,
+        json!({ "query": "distance", "from": "N1", "to": "H1" }),
+    );
+    let bond_shaken = number(
+        &mut shaken,
+        json!({ "query": "distance", "from": "N1", "to": "H1" }),
+    );
     assert!(
         bond_rigid != bond_shaken,
         "the N-H bond is as long as before: {bond_rigid} A"
@@ -373,12 +442,17 @@ fn shaking_gives_thermal_molecules_in_the_same_arrangement() {
 fn a_live_action_reports_what_it_left_behind() {
     let mut session = start(&example(), &[]);
     let turn = json!({
-        "op": "orient", "what": "nh3",
+        "action": "orient", "what": "nh3",
         "axis": { "from": "N1", "to": "H1" }, "toward": "B1"
     });
-    let turned = json::intervene(&mut session, &turn, "ai", true);
-    assert_eq!(turned["resolved"][0]["op"], json!("rotate"));
-    assert!(number(&mut session, json!(["angle", "H1", "N1", "B1"])) < 1e-6);
+    let turned = intervene(&mut session, &turn, "ai", true);
+    assert_eq!(turned["resolved"][0]["action"], json!("rotate"));
+    assert!(
+        number(
+            &mut session,
+            json!({ "query": "angle", "from": "H1", "at": "N1", "to": "B1" })
+        ) < 1e-6
+    );
     assert_eq!(
         turned["report"]["contacts"][0]["atoms"],
         json!(["H1", "B1"])
@@ -391,19 +465,89 @@ fn a_live_action_reports_what_it_left_behind() {
     // What cannot be read is refused, and the world stays as it was.
     let before = session.world().positions().to_vec();
     let a_list_as_a_direction = json!({
-        "op": "place", "what": "bh3",
+        "action": "place", "what": "bh3",
         "at": { "from": "N1", "along": ["H1", "N1"], "distance": angstrom(3) }
     });
-    let refused = json::intervene(&mut session, &a_list_as_a_direction, "ai", true);
+    let refused = intervene(&mut session, &a_list_as_a_direction, "ai", true);
     assert!(refused["error"].as_str().unwrap().contains("not a list"));
 
     let a_misspelled_selector = json!({
-        "op": "push", "what": "nh3", "toward": "bonded too N1", "energy": kcal_mol(3)
+        "action": "push", "what": "nh3", "toward": { "bonded_too": "N1" }, "energy": kcal_mol(3)
     });
-    let refused = json::intervene(&mut session, &a_misspelled_selector, "ai", true);
+    let refused = intervene(&mut session, &a_misspelled_selector, "ai", true);
     assert!(refused["error"]
         .as_str()
         .unwrap()
-        .contains("unknown selector"));
+        .contains("is not a selector"));
     assert_eq!(session.world().positions(), before);
+}
+
+#[test]
+fn the_settings_of_gfn2_xtb_are_read_by_it_and_can_be_changed_in_the_run() {
+    let with_settings = |settings: Value| {
+        let mut scenario = example();
+        scenario["model"]["calculator"]["settings"] = settings;
+        scenario
+    };
+    let settings = example()["model"]["calculator"]["settings"].clone();
+
+    let mut misspelled = settings.clone();
+    misspelled["scf_acuracy"] = json!(0.1);
+    assert_eq!(
+        refusal(&with_settings(misspelled), &[]),
+        "model: unknown field `calculator.settings.scf_acuracy`; it may have: scf_accuracy, \
+         electronic_temperature, solvent"
+    );
+    let mut negative = settings.clone();
+    negative["scf_accuracy"] = json!(-1);
+    assert_eq!(
+        refusal(&with_settings(negative), &[]),
+        "model: calculator.settings.scf_accuracy must be a positive number"
+    );
+    let mut in_water = settings.clone();
+    in_water["solvent"] = json!("water");
+    assert!(refusal(&with_settings(in_water), &[]).contains("has no solvents here"));
+    let mut bare_number = settings.clone();
+    bare_number["electronic_temperature"] = json!(300);
+    assert!(refusal(&with_settings(bare_number), &[]).starts_with(
+        "model: calculator.settings.electronic_temperature: a temperature is written"
+    ));
+    let without = json!({ "scf_accuracy": 0.1, "solvent": null });
+    assert_eq!(
+        refusal(&with_settings(without), &[]),
+        "model: missing field `calculator.settings.electronic_temperature`"
+    );
+
+    // Hotter electrons give another energy: the setting reaches the calculation.
+    let mut session = start(&example(), &[]);
+    let energy = |session: &mut Session| {
+        let answer = observe(session, &json!({ "query": "energy" }));
+        answer["answer"]["potential"]["amount"].as_f64().unwrap()
+    };
+    let cold = energy(&mut session);
+    let hotter = json!({
+        "action": "set",
+        "calculator": { "settings": { "electronic_temperature": kelvin(5000) } }
+    });
+    let done = intervene(&mut session, &hotter, "ai", false);
+    assert!(done.get("error").is_none(), "{done}");
+    let hot = energy(&mut session);
+    assert!((hot - cold).abs() > 1e-6, "{cold} Eh and {hot} Eh");
+
+    // The model says what the world is computed with now; the other settings stayed.
+    let model = observe(&mut session, &json!({ "query": "model" }));
+    let now = &model["answer"]["calculator"];
+    assert_eq!(now["name"], json!("GFN2-xTB"));
+    assert_eq!(now["settings"]["electronic_temperature"], kelvin(5000));
+    assert_eq!(now["settings"]["scf_accuracy"], json!(0.1));
+
+    let wrong = json!({ "action": "set", "calculator": { "settings": { "solvent": "water" } } });
+    let refused = intervene(&mut session, &wrong, "ai", false);
+    assert!(
+        refused["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("set: calculator.settings.solvent: "),
+        "{refused}"
+    );
 }

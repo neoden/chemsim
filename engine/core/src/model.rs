@@ -1,48 +1,40 @@
-//! The model: how the world is computed. The quantum method, the integrator and its
-//! thermostat, the wall, and the algorithm of the random streams.
+//! The model: how the world is computed. The calculator and its settings, the integrator
+//! and its thermostat, the wall, and the algorithm of the random streams.
 //!
 //! A model is read from JSON and checked once. A model that exists is one the engine can run.
 //!
-//! Names that can take only certain values (the method, the integrator, the kind of
-//! thermostat, the random algorithm) are types with exactly those values, so that a name the
-//! engine does not have cannot be read at all. Amounts are quantities, kept in the unit they
+//! Names that can take only certain values (the integrator, the kind of thermostat, the
+//! random algorithm) are types with exactly those values, so that a name the engine does not
+//! have cannot be read at all. The calculator is the exception: which ones there are is not
+//! fixed here but registered with the engine, so its name is checked when a session starts,
+//! and its settings are read by the calculator itself (see [`crate::calculator`]). Amounts are quantities, kept in the unit they
 //! were written in, so that a model is saved exactly as it was given.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::calculator::Settings;
 use crate::error::{Error, Result};
 use crate::fields::Fields;
 use crate::quantity::{Duration, Length, Stiffness, Temperature};
+use crate::shape::{Described, Field, Kind};
 use crate::vector::Vec3;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Model {
-    pub engine: QuantumMethod,
+    pub calculator: CalculatorChoice,
     pub dynamics: Dynamics,
     pub wall: Option<Wall>,
     pub rng: RandomSource,
 }
 
-/// The quantum-chemical methods the engine has.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Method {
-    #[serde(rename = "GFN2-xTB")]
-    Gfn2Xtb,
-}
-
-/// The solvents the engine has: none. A model says `"solvent": null`, which is vacuum.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Solvent {}
-
-/// The quantum-chemical method and how accurately it is solved.
+/// Which calculator gives the energy and the forces, and how it is set.
 #[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct QuantumMethod {
-    pub method: Method,
-    /// A multiplier of the calculator's own thresholds: 1 is its default, smaller is tighter.
-    pub scf_accuracy: f64,
-    pub electronic_temperature: Temperature,
-    pub solvent: Option<Solvent>,
+pub struct CalculatorChoice {
+    /// The name a kind of calculator is registered under.
+    pub name: String,
+    /// The settings of that kind, as they are written. Only the kind reads them.
+    pub settings: Settings,
 }
 
 /// The schemes of a time step the engine has.
@@ -138,20 +130,55 @@ pub struct RandomSource {
     pub algorithm: RandomAlgorithm,
 }
 
+impl Described for Integrator {
+    const KIND: Kind = Kind::OneOf(&["BAOAB"]);
+}
+
+impl Described for ThermostatKind {
+    const KIND: Kind = Kind::OneOf(&["langevin"]);
+}
+
+impl Described for RandomAlgorithm {
+    const KIND: Kind = Kind::OneOf(&["mulberry32"]);
+}
+
 impl Model {
+    pub const FIELDS: &'static [Field] = &[
+        Field::required(
+            "calculator",
+            Kind::Object(CalculatorChoice::FIELDS),
+            "what gives the energy of the atoms and the forces on them",
+        ),
+        Field::required(
+            "dynamics",
+            Kind::Object(Dynamics::FIELDS),
+            "how the atoms are moved",
+        ),
+        Field::optional(
+            "wall",
+            Kind::OrNull(&Kind::Object(Wall::FIELDS)),
+            "a soft spherical wall that keeps the atoms together, or null for none",
+        ),
+        Field::required(
+            "rng",
+            Kind::Object(RandomSource::FIELDS),
+            "where the random numbers come from",
+        ),
+    ];
+
     /// Reads and checks a model.
     pub fn from_json(value: &Value) -> Result<Model> {
         Model::read(value).map_err(|error| Error::scenario(format!("model: {}", error.message)))
     }
 
     fn read(value: &Value) -> Result<Model> {
-        let fields = Fields::of(value, "", &["engine", "dynamics", "wall", "rng"])?;
+        let fields = Fields::of(value, "", Model::FIELDS)?;
         let wall = match fields.written("wall") {
             None | Some(Value::Null) => None,
             Some(written) => Some(Wall::from_json(written, "wall")?),
         };
         let model = Model {
-            engine: fields.required_with("engine", QuantumMethod::from_json)?,
+            calculator: fields.required_with("calculator", CalculatorChoice::from_json)?,
             dynamics: fields.required_with("dynamics", Dynamics::from_json)?,
             wall,
             rng: fields.required_with("rng", RandomSource::from_json)?,
@@ -164,16 +191,11 @@ impl Model {
         serde_json::to_value(self).expect("a model is plain data")
     }
 
-    /// Refuses amounts the engine cannot run with.
+    /// Refuses amounts the engine cannot run with. The settings of the calculator are not
+    /// checked here: the calculator checks them when it is made.
     pub fn check(&self) -> Result<()> {
         let refuse = |message: &str| Err(Error::scenario(message));
 
-        if !is_positive(self.engine.scf_accuracy) {
-            return refuse("engine.scf_accuracy must be a positive number");
-        }
-        if !is_not_negative(self.engine.electronic_temperature.in_kelvin()) {
-            return refuse("engine.electronic_temperature must not be negative");
-        }
         if !is_positive(self.dynamics.dt_fs()) {
             return refuse("dynamics.dt must be a positive time");
         }
@@ -197,27 +219,43 @@ impl Model {
     }
 }
 
-impl QuantumMethod {
-    fn from_json(value: &Value, path: &str) -> Result<QuantumMethod> {
-        const FIELDS: [&str; 4] = [
-            "method",
-            "scf_accuracy",
-            "electronic_temperature",
-            "solvent",
-        ];
-        let fields = Fields::of(value, path, &FIELDS)?;
-        Ok(QuantumMethod {
-            method: fields.required("method")?,
-            scf_accuracy: fields.required("scf_accuracy")?,
-            electronic_temperature: fields.required("electronic_temperature")?,
-            solvent: fields.or_default("solvent")?,
+impl CalculatorChoice {
+    pub const FIELDS: &'static [Field] = &[
+        Field::required(
+            "name",
+            Kind::Text,
+            "the name of a calculator the engine has; the query `calculator` lists them",
+        ),
+        Field::required(
+            "settings",
+            Kind::Anything,
+            "the settings of that calculator, all of them. Which there are depends on the \
+             calculator; write {} for one that has none",
+        ),
+    ];
+
+    fn from_json(value: &Value, path: &str) -> Result<CalculatorChoice> {
+        let fields = Fields::of(value, path, CalculatorChoice::FIELDS)?;
+        Ok(CalculatorChoice {
+            name: fields.required("name")?,
+            settings: fields.required("settings")?,
         })
     }
 }
 
 impl Dynamics {
+    pub const FIELDS: &'static [Field] = &[
+        Field::required("integrator", Integrator::KIND, "the scheme of a time step"),
+        Field::required("dt", <Duration>::KIND, "the time step"),
+        Field::optional(
+            "thermostat",
+            Kind::OrNull(&Kind::Object(Thermostat::FIELDS)),
+            "what holds the temperature, or null for none: the energy is then conserved",
+        ),
+    ];
+
     fn from_json(value: &Value, path: &str) -> Result<Dynamics> {
-        let fields = Fields::of(value, path, &["integrator", "dt", "thermostat"])?;
+        let fields = Fields::of(value, path, Dynamics::FIELDS)?;
         let thermostat = match fields.written("thermostat") {
             None | Some(Value::Null) => None,
             Some(written) => Some(Thermostat::from_json(
@@ -234,9 +272,32 @@ impl Dynamics {
 }
 
 impl Thermostat {
+    pub const FIELDS: &'static [Field] = &[
+        Field::required("type", ThermostatKind::KIND, "the kind of thermostat"),
+        Field::required(
+            "temperature",
+            <Temperature>::KIND,
+            "the temperature it holds",
+        ),
+        Field::required(
+            "tau",
+            <Duration>::KIND,
+            "how quickly it acts: the time over which a velocity is forgotten",
+        ),
+        Field::required(
+            "remove_drift",
+            Kind::YesNo,
+            "take away the drift of the whole after the kicks, which do not conserve momentum",
+        ),
+        Field::required(
+            "seed",
+            Kind::Count,
+            "what the stream of random kicks begins from",
+        ),
+    ];
+
     fn from_json(value: &Value, path: &str) -> Result<Thermostat> {
-        const FIELDS: [&str; 5] = ["type", "temperature", "tau", "remove_drift", "seed"];
-        let fields = Fields::of(value, path, &FIELDS)?;
+        let fields = Fields::of(value, path, Thermostat::FIELDS)?;
         Ok(Thermostat {
             kind: fields.required("type")?,
             temperature: fields.required("temperature")?,
@@ -248,8 +309,22 @@ impl Thermostat {
 }
 
 impl Wall {
+    pub const FIELDS: &'static [Field] = &[
+        Field::required("center", <Length<Vec3>>::KIND, "the centre of the wall"),
+        Field::required(
+            "radius",
+            <Length>::KIND,
+            "the radius beyond which a nucleus is pulled back",
+        ),
+        Field::required(
+            "k",
+            <Stiffness>::KIND,
+            "how hard it pulls back for every unit of length squared beyond the radius",
+        ),
+    ];
+
     fn from_json(value: &Value, path: &str) -> Result<Wall> {
-        let fields = Fields::of(value, path, &["center", "radius", "k"])?;
+        let fields = Fields::of(value, path, Wall::FIELDS)?;
         Ok(Wall {
             center: fields.required("center")?,
             radius: fields.required("radius")?,
@@ -259,8 +334,14 @@ impl Wall {
 }
 
 impl RandomSource {
+    pub const FIELDS: &'static [Field] = &[Field::required(
+        "algorithm",
+        RandomAlgorithm::KIND,
+        "the algorithm of the random streams",
+    )];
+
     fn from_json(value: &Value, path: &str) -> Result<RandomSource> {
-        let fields = Fields::of(value, path, &["algorithm"])?;
+        let fields = Fields::of(value, path, RandomSource::FIELDS)?;
         Ok(RandomSource {
             algorithm: fields.required("algorithm")?,
         })
@@ -282,12 +363,7 @@ pub(crate) mod tests {
 
     pub(crate) fn example_model_json() -> Value {
         json!({
-            "engine": {
-                "method": "GFN2-xTB",
-                "scf_accuracy": 0.1,
-                "electronic_temperature": { "unit": "K", "amount": 300 },
-                "solvent": null
-            },
+            "calculator": { "name": "springs", "settings": {} },
             "dynamics": {
                 "integrator": "BAOAB",
                 "dt": { "unit": "fs", "amount": 0.5 },
@@ -391,20 +467,36 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn names_the_engine_does_not_have_cannot_be_read() {
-        let mut method = example_model_json();
-        method["engine"]["method"] = json!("GFN1-xTB");
-        assert!(
-            refusal(&method).contains("engine.method"),
-            "{}",
-            refusal(&method)
+    fn the_calculator_is_a_name_and_its_settings_kept_as_written() {
+        let mut json = example_model_json();
+        json["calculator"] = json!({
+            "name": "GFN2-xTB",
+            "settings": { "scf_accuracy": 0.1, "solvent": null }
+        });
+        let model = Model::from_json(&json).unwrap();
+        assert_eq!(model.calculator.name, "GFN2-xTB");
+        // What the settings mean is for the calculator: the model keeps and writes them.
+        assert_eq!(model.to_json()["calculator"], json["calculator"]);
+
+        let mut without_settings = example_model_json();
+        without_settings["calculator"] = json!({ "name": "springs" });
+        assert_eq!(
+            refusal(&without_settings),
+            "model: missing field `calculator.settings`"
         );
-        assert!(refusal(&method).contains("GFN1-xTB"));
+        let mut flat = example_model_json();
+        flat["calculator"] = json!({ "name": "springs", "settings": {}, "scf_accuracy": 0.1 });
+        assert!(
+            refusal(&flat).starts_with(
+                "model: unknown field `calculator.scf_accuracy`; it may have: name, settings"
+            ),
+            "{}",
+            refusal(&flat)
+        );
+    }
 
-        let mut solvent = example_model_json();
-        solvent["engine"]["solvent"] = json!("water");
-        assert!(Model::from_json(&solvent).is_err());
-
+    #[test]
+    fn names_the_engine_does_not_have_cannot_be_read() {
         let mut integrator = example_model_json();
         integrator["dynamics"]["integrator"] = json!("Verlet");
         assert!(Model::from_json(&integrator).is_err());

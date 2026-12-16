@@ -10,16 +10,18 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::calculator::Settings;
 use crate::error::{require, Error, Result};
 use crate::fields::Fields;
 use crate::model::{Thermostat, ThermostatKind, Wall};
 use crate::quantity::{Angle, Duration, Length, Stiffness, Temperature, Velocity};
+use crate::shape::{Described, Field, Kind};
 use crate::units::Element;
 use crate::vector::{add, rotate_about_axis, subtract, Vec3};
 use crate::world::{check_names, check_spin, is_valid_name, Atom, Fragment, World};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ResolvedAction {
     /// New atoms, as one fragment. Written `add_atoms`: `add` is the action that brings a
     /// molecule, and no action is written in two forms.
@@ -72,9 +74,89 @@ pub struct ResolvedAtom {
     pub element: Element,
 }
 
+const WORLD_CHARGE_ABOUT: &str = "the charge of the whole world after the action";
+const WORLD_UNPAIRED_ABOUT: &str = "the unpaired electrons of the whole world after the action";
+const ATOMS_ABOUT: &str = "the ids of the atoms it is done to";
+
+const RESOLVED_ATOM: &[Field] = &[
+    Field::required("id", Kind::Text, "the id the atom has"),
+    Field::required("element", Kind::Element, "its element"),
+];
+
+/// The resolved actions that are written only by the engine, each with its fields: what a
+/// journal has, and the setup of a journal. (`set` is written the same resolved or not.)
+pub const RESOLVED_ACTIONS: &[(&str, &[Field])] = &[
+    (
+        "add_atoms",
+        &[
+            Field::required("as", Kind::Text, "the name of the fragment the atoms make"),
+            Field::required(
+                "atoms",
+                Kind::List(&Kind::Object(RESOLVED_ATOM)),
+                "the new atoms",
+            ),
+            Field::required(
+                "positions",
+                <Length<Vec<Vec3>>>::KIND,
+                "where they are, one position for each",
+            ),
+            Field::required("world_charge", Kind::Integer, WORLD_CHARGE_ABOUT),
+            Field::required("world_unpaired", Kind::Integer, WORLD_UNPAIRED_ABOUT),
+        ],
+    ),
+    (
+        "remove_atoms",
+        &[
+            Field::required("atoms", Kind::List(&Kind::Text), ATOMS_ABOUT),
+            Field::required("world_charge", Kind::Integer, WORLD_CHARGE_ABOUT),
+            Field::required("world_unpaired", Kind::Integer, WORLD_UNPAIRED_ABOUT),
+        ],
+    ),
+    (
+        "translate",
+        &[
+            Field::required("atoms", Kind::List(&Kind::Text), ATOMS_ABOUT),
+            Field::required("by", <Length<Vec3>>::KIND, "the shift"),
+        ],
+    ),
+    (
+        "rotate",
+        &[
+            Field::required("atoms", Kind::List(&Kind::Text), ATOMS_ABOUT),
+            Field::required(
+                "center",
+                <Length<Vec3>>::KIND,
+                "the point they are turned about",
+            ),
+            Field::required(
+                "axis",
+                Kind::ListOf(&Kind::Number, 3),
+                "the direction of the axis to turn about: a vector of length one",
+            ),
+            Field::required("angle", <Angle>::KIND, "how far they are turned"),
+        ],
+    ),
+    (
+        "set_state",
+        &[
+            Field::required("atoms", Kind::List(&Kind::Text), ATOMS_ABOUT),
+            Field::optional(
+                "positions",
+                <Length<Vec<Vec3>>>::KIND,
+                "their new positions, one for each",
+            ),
+            Field::optional(
+                "velocities",
+                <Velocity<Vec<Vec3>>>::KIND,
+                "their new velocities, one for each",
+            ),
+        ],
+    ),
+];
+
 impl ResolvedAction {
     pub fn from_json(value: &Value) -> Result<ResolvedAction> {
-        let op = value.get("op").and_then(Value::as_str).unwrap_or("?");
+        let op = value.get("action").and_then(Value::as_str).unwrap_or("?");
         let action: ResolvedAction = serde_json::from_value(value.clone())
             .map_err(|error| Error::action(format!("{op} (resolved): {error}")))?;
         Ok(action)
@@ -325,7 +407,7 @@ fn apply_set_state(
 #[derive(Clone, Debug, PartialEq, Default, Serialize)]
 pub struct ModelPatch {
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub engine: Option<QuantumMethodPatch>,
+    pub calculator: Option<CalculatorPatch>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dynamics: Option<DynamicsPatch>,
     /// Short for `dynamics.thermostat`.
@@ -383,12 +465,11 @@ impl<T: Serialize> Serialize for Change<T> {
     }
 }
 
+/// A change to the settings of the calculator: the settings it names take these values, and
+/// the others stay. Which calculator it is cannot be changed in a run.
 #[derive(Clone, Debug, PartialEq, Default, Serialize)]
-pub struct QuantumMethodPatch {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub scf_accuracy: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub electronic_temperature: Option<Temperature>,
+pub struct CalculatorPatch {
+    pub settings: Settings,
 }
 
 #[derive(Clone, Debug, PartialEq, Default, Serialize)]
@@ -426,18 +507,45 @@ pub struct WallPatch {
 
 impl ModelPatch {
     /// Reads a patch from the fields of a `set` action. A refusal names the field.
-    pub fn from_json(value: &Value) -> Result<ModelPatch> {
-        const FIELDS: [&str; 6] = [
-            "engine",
+    /// The fields of `set`: only what is to change is written.
+    pub const FIELDS: &'static [Field] = &[
+        Field::optional(
+            "calculator",
+            Kind::Object(CalculatorPatch::FIELDS),
+            "new settings of the calculator. The calculators are made anew with them, and \
+             begin the electrons from scratch",
+        ),
+        Field::optional(
             "dynamics",
+            Kind::Object(DynamicsPatch::FIELDS),
+            "how the atoms are moved",
+        ),
+        Field::optional(
             "thermostat",
+            Kind::OrNull(&Kind::Object(ThermostatPatch::FIELDS)),
+            "short for dynamics.thermostat: the fields to change, or null to take it away",
+        ),
+        Field::optional(
             "wall",
+            Kind::OrNull(&Kind::Object(WallPatch::FIELDS)),
+            "the soft spherical wall: the fields to change, or null to take it away",
+        ),
+        Field::optional(
             "world_charge",
+            Kind::Integer,
+            "the charge of the whole world",
+        ),
+        Field::optional(
             "world_unpaired",
-        ];
-        let fields = Fields::of(value, "", &FIELDS)?;
+            Kind::Integer,
+            "the number of unpaired electrons of the whole world",
+        ),
+    ];
+
+    pub fn from_json(value: &Value) -> Result<ModelPatch> {
+        let fields = Fields::of(value, "", ModelPatch::FIELDS)?;
         Ok(ModelPatch {
-            engine: fields.optional_with("engine", QuantumMethodPatch::from_json)?,
+            calculator: fields.optional_with("calculator", CalculatorPatch::from_json)?,
             dynamics: fields.optional_with("dynamics", DynamicsPatch::from_json)?,
             thermostat: Change::of_field(&fields, "thermostat", ThermostatPatch::from_json)?,
             wall: Change::of_field(&fields, "wall", WallPatch::from_json)?,
@@ -447,19 +555,42 @@ impl ModelPatch {
     }
 }
 
-impl QuantumMethodPatch {
-    fn from_json(value: &Value, path: &str) -> Result<QuantumMethodPatch> {
-        let fields = Fields::of(value, path, &["scf_accuracy", "electronic_temperature"])?;
-        Ok(QuantumMethodPatch {
-            scf_accuracy: fields.optional("scf_accuracy")?,
-            electronic_temperature: fields.optional("electronic_temperature")?,
+impl CalculatorPatch {
+    pub const FIELDS: &'static [Field] = &[Field::required(
+        "settings",
+        Kind::Anything,
+        "the settings to change, by their names; the others stay. Which settings there are \
+         depends on the calculator: the query `calculator` describes them",
+    )];
+
+    fn from_json(value: &Value, path: &str) -> Result<CalculatorPatch> {
+        // Which calculator it is, is not a setting: said in words rather than as a field
+        // that is unknown.
+        if value.get("name").is_some() {
+            return Err(Error::action(format!(
+                "{path}.name cannot be changed in a run: a world computed by another calculator \
+                 is another scenario. Only its settings can be changed"
+            )));
+        }
+        let fields = Fields::of(value, path, CalculatorPatch::FIELDS)?;
+        Ok(CalculatorPatch {
+            settings: fields.required("settings")?,
         })
     }
 }
 
 impl DynamicsPatch {
+    pub const FIELDS: &'static [Field] = &[
+        Field::optional("dt", <Duration>::KIND, "the time step"),
+        Field::optional(
+            "thermostat",
+            Kind::OrNull(&Kind::Object(ThermostatPatch::FIELDS)),
+            "the fields of the thermostat to change, or null to take it away",
+        ),
+    ];
+
     fn from_json(value: &Value, path: &str) -> Result<DynamicsPatch> {
-        let fields = Fields::of(value, path, &["dt", "thermostat"])?;
+        let fields = Fields::of(value, path, DynamicsPatch::FIELDS)?;
         Ok(DynamicsPatch {
             dt: fields.optional("dt")?,
             thermostat: Change::of_field(&fields, "thermostat", ThermostatPatch::from_json)?,
@@ -468,9 +599,34 @@ impl DynamicsPatch {
 }
 
 impl ThermostatPatch {
+    /// The fields of a thermostat, each optional: a thermostat that is there changes in
+    /// those written; where there is none, all of them make a new one.
+    pub const FIELDS: &'static [Field] = &[
+        Field::optional("type", ThermostatKind::KIND, "the kind of thermostat"),
+        Field::optional(
+            "temperature",
+            <Temperature>::KIND,
+            "the temperature it holds",
+        ),
+        Field::optional(
+            "tau",
+            <Duration>::KIND,
+            "how quickly it acts: the time over which a velocity is forgotten",
+        ),
+        Field::optional(
+            "remove_drift",
+            Kind::YesNo,
+            "take away the drift of the whole after the kicks",
+        ),
+        Field::optional(
+            "seed",
+            Kind::Count,
+            "start a new stream of random kicks from this seed",
+        ),
+    ];
+
     fn from_json(value: &Value, path: &str) -> Result<ThermostatPatch> {
-        const FIELDS: [&str; 5] = ["type", "temperature", "tau", "remove_drift", "seed"];
-        let fields = Fields::of(value, path, &FIELDS)?;
+        let fields = Fields::of(value, path, ThermostatPatch::FIELDS)?;
         Ok(ThermostatPatch {
             kind: fields.optional("type")?,
             temperature: fields.optional("temperature")?,
@@ -482,8 +638,22 @@ impl ThermostatPatch {
 }
 
 impl WallPatch {
+    pub const FIELDS: &'static [Field] = &[
+        Field::optional("center", <Length<Vec3>>::KIND, "the centre of the wall"),
+        Field::optional(
+            "radius",
+            <Length>::KIND,
+            "the radius beyond which it pushes back",
+        ),
+        Field::optional(
+            "k",
+            <Stiffness>::KIND,
+            "how hard it pushes back for every unit of length squared beyond the radius",
+        ),
+    ];
+
     fn from_json(value: &Value, path: &str) -> Result<WallPatch> {
-        let fields = Fields::of(value, path, &["center", "radius", "k"])?;
+        let fields = Fields::of(value, path, WallPatch::FIELDS)?;
         Ok(WallPatch {
             center: fields.optional("center")?,
             radius: fields.optional("radius")?,
@@ -503,16 +673,25 @@ impl<'de> Deserialize<'de> for ModelPatch {
 }
 
 impl ModelPatch {
+    /// The settings the calculator has after this change, if the change is to them: the
+    /// settings it names take their new values, the others stay as they are in `now`.
+    ///
+    /// Whether they are settings the calculator can have, only the calculator can say:
+    /// whoever applies the change makes the calculators anew with them first.
+    pub fn calculator_settings_after(&self, now: &Settings) -> Option<Settings> {
+        let patch = self.calculator.as_ref()?;
+        let mut settings = now.clone();
+        for (name, value) in &patch.settings {
+            settings.insert(name.clone(), value.clone());
+        }
+        Some(settings)
+    }
+
     fn apply(&self, world: &mut World) -> Result<()> {
         let mut model = world.model.clone();
 
-        if let Some(engine) = &self.engine {
-            if let Some(accuracy) = engine.scf_accuracy {
-                model.engine.scf_accuracy = accuracy;
-            }
-            if let Some(temperature) = engine.electronic_temperature {
-                model.engine.electronic_temperature = temperature;
-            }
+        if let Some(settings) = self.calculator_settings_after(&model.calculator.settings) {
+            model.calculator.settings = settings;
         }
         if let Some(dynamics) = &self.dynamics {
             if let Some(dt) = dynamics.dt {
@@ -559,7 +738,7 @@ impl ModelPatch {
     /// Whether the change makes the energy and the forces other than they were: another way
     /// of computing, another wall, other electrons. The thermostat and the time step do not.
     fn changes_the_energy(&self) -> bool {
-        self.engine.is_some()
+        self.calculator.is_some()
             || !self.wall.is_keep()
             || self.world_charge.is_some()
             || self.world_unpaired.is_some()
@@ -679,7 +858,7 @@ mod tests {
     #[test]
     fn a_resolved_action_is_written_as_it_is_read() {
         let rotate = json!({
-            "op": "rotate", "atoms": ["H1"], "center": bohr(json!([0.0, 0.0, 0.0])),
+            "action": "rotate", "atoms": ["H1"], "center": bohr(json!([0.0, 0.0, 0.0])),
             "axis": [0.0, 0.0, 1.0], "angle": { "unit": "rad", "amount": 0.5 }
         });
         assert_eq!(
@@ -687,11 +866,11 @@ mod tests {
             rotate
         );
 
-        let set = json!({ "op": "set", "thermostat": null });
+        let set = json!({ "action": "set", "thermostat": null });
         assert_eq!(ResolvedAction::from_json(&set).unwrap().to_json(), set);
 
         let velocities = json!({
-            "op": "set_state", "atoms": ["O1"],
+            "action": "set_state", "atoms": ["O1"],
             "velocities": { "unit": "au", "amount": [[0.0, 0.0, 1e-4]] }
         });
         assert_eq!(
@@ -703,7 +882,7 @@ mod tests {
     #[test]
     fn an_unknown_field_of_a_resolved_action_is_refused() {
         let error = ResolvedAction::from_json(
-            &json!({ "op": "translate", "atoms": ["H1"], "by_bohr": [0, 0, 1] }),
+            &json!({ "action": "translate", "atoms": ["H1"], "by_bohr": [0, 0, 1] }),
         )
         .unwrap_err();
         assert!(
@@ -718,14 +897,14 @@ mod tests {
         let mut world = water();
         apply(
             &mut world,
-            json!({ "op": "translate", "atoms": ["O1"], "by": bohr(json!([0.0, 0.0, 2.0])) }),
+            json!({ "action": "translate", "atoms": ["O1"], "by": bohr(json!([0.0, 0.0, 2.0])) }),
         )
         .unwrap();
         assert_eq!(world.positions[0], [0.0, 0.0, 2.0]);
 
         let before = world.positions[1];
         let half_turn_about_z = json!({
-            "op": "rotate", "atoms": ["H1"], "center": bohr(json!([0.0, 0.0, 0.0])),
+            "action": "rotate", "atoms": ["H1"], "center": bohr(json!([0.0, 0.0, 0.0])),
             "axis": [0.0, 0.0, 1.0], "angle": { "unit": "rad", "amount": PI }
         });
         apply(&mut world, half_turn_about_z).unwrap();
@@ -736,13 +915,13 @@ mod tests {
     fn a_resolved_action_may_be_written_in_other_units() {
         let mut world = water();
         let one_angstrom_up = json!({
-            "op": "translate", "atoms": ["O1"], "by": { "unit": "A", "amount": [0.0, 0.0, 1.0] }
+            "action": "translate", "atoms": ["O1"], "by": { "unit": "A", "amount": [0.0, 0.0, 1.0] }
         });
         apply(&mut world, one_angstrom_up).unwrap();
         assert!((bohr_to_angstrom(world.positions[0][2]) - 1.0).abs() < 1e-12);
 
         let quarter_turn = json!({
-            "op": "rotate", "atoms": ["H1"], "center": bohr(json!([0.0, 0.0, 0.0])),
+            "action": "rotate", "atoms": ["H1"], "center": bohr(json!([0.0, 0.0, 0.0])),
             "axis": [0.0, 0.0, 1.0], "angle": { "unit": "deg", "amount": 90 }
         });
         let before = world.positions[1];
@@ -758,23 +937,23 @@ mod tests {
                 .changes_the_energy()
         };
         let moved =
-            json!({ "op": "translate", "atoms": ["H1"], "by": bohr(json!([0.1, 0.0, 0.0])) });
+            json!({ "action": "translate", "atoms": ["H1"], "by": bohr(json!([0.1, 0.0, 0.0])) });
         assert!(changes(moved));
-        assert!(changes(json!({ "op": "set", "world_charge": 1 })));
-        assert!(changes(json!({ "op": "set", "wall": null })));
+        assert!(changes(json!({ "action": "set", "world_charge": 1 })));
+        assert!(changes(json!({ "action": "set", "wall": null })));
 
         let velocities = json!({
-            "op": "set_state", "atoms": ["H1"],
+            "action": "set_state", "atoms": ["H1"],
             "velocities": { "unit": "au", "amount": [[1e-4, 0.0, 0.0]] }
         });
         assert!(!changes(velocities), "velocities do not change the forces");
-        let hotter = json!({ "op": "set", "thermostat": { "temperature": kelvin(600.0) } });
+        let hotter = json!({ "action": "set", "thermostat": { "temperature": kelvin(600.0) } });
         assert!(!changes(hotter));
     }
 
     fn extra_hydrogen() -> Value {
         json!({
-            "op": "add_atoms", "as": "extra", "world_charge": 0, "world_unpaired": 1,
+            "action": "add_atoms", "as": "extra", "world_charge": 0, "world_unpaired": 1,
             "atoms": [{ "id": "H3", "element": "H" }],
             "positions": bohr(json!([[0.0, 5.0, 0.0]]))
         })
@@ -782,7 +961,7 @@ mod tests {
 
     fn remove(ids: Value, unpaired: i64) -> Value {
         json!({
-            "op": "remove_atoms", "atoms": ids, "world_charge": 0, "world_unpaired": unpaired
+            "action": "remove_atoms", "atoms": ids, "world_charge": 0, "world_unpaired": unpaired
         })
     }
 
@@ -831,7 +1010,7 @@ mod tests {
         assert!(again.message.contains("not reused"), "{}", again.message);
 
         let moved =
-            json!({ "op": "translate", "atoms": ["H3"], "by": bohr(json!([0.0, 0.0, 1.0])) });
+            json!({ "action": "translate", "atoms": ["H3"], "by": bohr(json!([0.0, 0.0, 1.0])) });
         let error = apply(&mut world, moved).unwrap_err();
         assert_eq!(error.message, "atom H3 has left the world");
         let twice = apply(&mut world, remove(json!(["H3"]), 0)).unwrap_err();
@@ -874,7 +1053,7 @@ mod tests {
         let mut world = water();
         apply(
             &mut world,
-            json!({ "op": "set", "thermostat": { "temperature": kelvin(600.0) } }),
+            json!({ "action": "set", "thermostat": { "temperature": kelvin(600.0) } }),
         )
         .unwrap();
         let thermostat = world.model.dynamics.thermostat.clone().unwrap();
@@ -884,7 +1063,7 @@ mod tests {
 
         apply(
             &mut world,
-            json!({ "op": "set", "dynamics": { "dt": fs(0.25), "thermostat": null } }),
+            json!({ "action": "set", "dynamics": { "dt": fs(0.25), "thermostat": null } }),
         )
         .unwrap();
         assert_eq!(world.model.dynamics.dt_fs(), 0.25);
@@ -898,14 +1077,14 @@ mod tests {
         world.thermostat_stream = Some(777);
 
         // Another temperature is the same thermostat: its kicks go on where they were.
-        let hotter = json!({ "op": "set", "thermostat": { "temperature": kelvin(600.0) } });
+        let hotter = json!({ "action": "set", "thermostat": { "temperature": kelvin(600.0) } });
         apply(&mut world, hotter).unwrap();
         assert_eq!(world.thermostat_stream, Some(777));
 
         // A seed begins a new stream.
         apply(
             &mut world,
-            json!({ "op": "set", "thermostat": { "seed": 9 } }),
+            json!({ "action": "set", "thermostat": { "seed": 9 } }),
         )
         .unwrap();
         assert_eq!(seed_of(&world), 9);
@@ -914,12 +1093,12 @@ mod tests {
         world.thermostat_stream = Some(777);
         apply(
             &mut world,
-            json!({ "op": "set", "dynamics": { "thermostat": null } }),
+            json!({ "action": "set", "dynamics": { "thermostat": null } }),
         )
         .unwrap();
         assert_eq!(world.thermostat_stream, None);
 
-        let old_field = json!({ "op": "set", "thermostat": { "rng_state": 5 } });
+        let old_field = json!({ "action": "set", "thermostat": { "rng_state": 5 } });
         let message = apply(&mut world, old_field).unwrap_err().message;
         assert!(
             message.contains("unknown field `thermostat.rng_state`"),
@@ -938,16 +1117,17 @@ mod tests {
     #[test]
     fn set_puts_up_a_wall_and_takes_it_away() {
         let mut world = water();
-        apply(&mut world, json!({ "op": "set", "wall": a_wall() })).unwrap();
+        apply(&mut world, json!({ "action": "set", "wall": a_wall() })).unwrap();
         assert_eq!(world.model.wall.as_ref().unwrap().radius.amount, 3.0);
 
-        let wider = json!({ "op": "set", "wall": { "radius": { "unit": "bohr", "amount": 8.0 } } });
+        let wider =
+            json!({ "action": "set", "wall": { "radius": { "unit": "bohr", "amount": 8.0 } } });
         apply(&mut world, wider).unwrap();
         let wall = world.model.wall.as_ref().unwrap();
         assert_eq!(wall.radius_bohr(), 8.0, "in whatever unit it was given");
         assert_eq!(wall.k.amount, 200.0, "the rest is kept");
 
-        apply(&mut world, json!({ "op": "set", "wall": null })).unwrap();
+        apply(&mut world, json!({ "action": "set", "wall": null })).unwrap();
         assert!(world.model.wall.is_none());
     }
 
@@ -955,17 +1135,17 @@ mod tests {
     fn a_patch_of_the_wrong_shape_is_refused_when_it_is_read() {
         let refusal = |patch: Value| ResolvedAction::from_json(&patch).unwrap_err().message;
         // Each refusal names the field that is wrong, with the path to it.
-        let bare_number = refusal(json!({ "op": "set", "dynamics": { "dt": 0.25 } }));
+        let bare_number = refusal(json!({ "action": "set", "dynamics": { "dt": 0.25 } }));
         assert!(
             bare_number.contains("dynamics.dt: a time is written with its unit"),
             "{bare_number}"
         );
-        let wrong_unit = refusal(json!({ "op": "set", "wall": { "radius": kelvin(5.0) } }));
+        let wrong_unit = refusal(json!({ "action": "set", "wall": { "radius": kelvin(5.0) } }));
         assert!(
             wrong_unit.contains("wall.radius: \"K\" is not a unit of length"),
             "{wrong_unit}"
         );
-        let unknown = refusal(json!({ "op": "set", "wall": { "radius_A": 5 } }));
+        let unknown = refusal(json!({ "action": "set", "wall": { "radius_A": 5 } }));
         assert!(
             unknown.contains("unknown field `wall.radius_A`"),
             "{unknown}"
@@ -974,20 +1154,21 @@ mod tests {
             unknown.contains("center, radius, k"),
             "it says what a wall has: {unknown}"
         );
-        let wrong_kind = refusal(json!({ "op": "set", "thermostat": { "type": "nose" } }));
+        let wrong_kind = refusal(json!({ "action": "set", "thermostat": { "type": "nose" } }));
         assert!(
             wrong_kind.contains("thermostat.type: unknown variant `nose`"),
             "{wrong_kind}"
         );
-        let nested = refusal(json!({ "op": "set", "dynamics": { "thermostat": { "tau": [] } } }));
+        let nested =
+            refusal(json!({ "action": "set", "dynamics": { "thermostat": { "tau": [] } } }));
         assert!(nested.contains("dynamics.thermostat.tau"), "{nested}");
     }
 
     #[test]
     fn a_new_thermostat_or_wall_must_be_complete() {
         let mut world = water();
-        apply(&mut world, json!({ "op": "set", "thermostat": null })).unwrap();
-        let incomplete = json!({ "op": "set", "thermostat": { "temperature": kelvin(300.0) } });
+        apply(&mut world, json!({ "action": "set", "thermostat": null })).unwrap();
+        let incomplete = json!({ "action": "set", "thermostat": { "temperature": kelvin(300.0) } });
         let error = apply(&mut world, incomplete).unwrap_err();
         assert!(
             error.message.contains("no thermostat to change"),
@@ -995,14 +1176,14 @@ mod tests {
             error.message
         );
 
-        let complete = json!({ "op": "set", "thermostat": {
+        let complete = json!({ "action": "set", "thermostat": {
             "type": "langevin", "temperature": kelvin(300.0), "tau": fs(50.0),
             "remove_drift": true, "seed": 4
         } });
         apply(&mut world, complete).unwrap();
         assert_eq!(world.model.dynamics.thermostat.as_ref().unwrap().seed, 4);
 
-        let half_a_wall = json!({ "op": "set", "wall": { "radius": bohr(json!(6.0)) } });
+        let half_a_wall = json!({ "action": "set", "wall": { "radius": bohr(json!(6.0)) } });
         let error = apply(&mut world, half_a_wall).unwrap_err();
         assert!(error.message.contains("no wall to change"));
     }
@@ -1012,20 +1193,20 @@ mod tests {
         let mut world = water();
         let unknown = apply(
             &mut world,
-            json!({ "op": "set", "temperature": kelvin(300.0) }),
+            json!({ "action": "set", "temperature": kelvin(300.0) }),
         );
         let message = unknown.unwrap_err().message;
         assert!(message.contains("unknown field `temperature`"), "{message}");
 
         let negative = apply(
             &mut world,
-            json!({ "op": "set", "dynamics": { "dt": fs(-1.0) } }),
+            json!({ "action": "set", "dynamics": { "dt": fs(-1.0) } }),
         );
         assert_eq!(
             negative.unwrap_err().message,
             "set: dynamics.dt must be a positive time"
         );
-        let spin = apply(&mut world, json!({ "op": "set", "world_unpaired": 1 })).unwrap_err();
+        let spin = apply(&mut world, json!({ "action": "set", "world_unpaired": 1 })).unwrap_err();
         assert!(
             spin.message.contains("the world after set"),
             "{}",

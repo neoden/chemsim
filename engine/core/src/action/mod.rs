@@ -17,9 +17,6 @@
 //! | `push`, `thermalize`, `shake` | `set_state` |
 //! | `set` | `set` |
 //!
-//! `mark` names a moment of a run. It changes nothing in the world and is handled by the
-//! session, which keeps the run.
-//!
 //! Every amount in an action is a quantity with its unit (see [`crate::quantity`]), and a
 //! field that is wrong is refused by name: `push: energy: "kcal" is not a unit of energy`.
 
@@ -27,7 +24,7 @@ mod perform;
 mod resolved;
 
 pub use perform::{perform, Outcome, Placement, Report};
-pub use resolved::{apply_resolved, ModelPatch, ResolvedAction, ResolvedAtom};
+pub use resolved::{apply_resolved, ModelPatch, ResolvedAction, ResolvedAtom, RESOLVED_ACTIONS};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -35,22 +32,169 @@ use serde_json::Value;
 use crate::error::{Error, Result};
 use crate::fields::Fields;
 use crate::quantity::{Duration, Energy, Length, Temperature};
-use crate::select::{AxisSpec, PointSpec, Selector};
+use crate::select::{AxisSpec, PointSpec, Selector, AXIS, POINT, SELECTOR};
+use crate::shape::{Definition, Described, Field, Kind};
 use crate::units::Element;
 use crate::vector::Vec3;
 
-/// The actions that are interpreted, as they are written.
-pub const ACTION_NAMES: [&str; 9] = [
-    "add",
-    "remove",
-    "place",
-    "orient",
-    "push",
-    "thermalize",
-    "shake",
-    "set",
-    "mark",
+/// One kind of action: what it is called, what it does, the fields it takes, what it
+/// reports.
+pub struct ActionKind {
+    pub name: &'static str,
+    /// What the action does, in words for whoever chooses one.
+    pub about: &'static str,
+    /// What its report says, in words.
+    pub report: &'static str,
+    /// How its report is written. An action that has nothing to report writes `null`.
+    pub report_kind: Kind,
+    pub fields: &'static [Field],
+    /// Fields that make sense in a world of ammonia (`nh3`) and borane (`bh3`), as JSON.
+    pub example: &'static str,
+}
+
+/// Every action that is interpreted against the world. An action is read by this list, and
+/// an agent is shown it.
+pub const ACTIONS: &[ActionKind] = &[
+    ActionKind {
+        name: "add",
+        about: "Brings a molecule into the world as a new fragment. The engine names the new \
+                atoms: the symbol of the element and the next number no atom of that element \
+                has had (H7, H8).",
+        report: "the new fragment and atoms, and what placing them left behind",
+        report_kind: Kind::Object(perform::ADDED),
+        fields: Add::FIELDS,
+        example: r#"{ "molecule": { "charge": 0, "elements": ["H", "H"], "positions": { "unit": "A", "amount": [[0, 0, 0], [0.74, 0, 0]] } }, "center": { "unit": "A", "amount": [0, 6, 0] }, "as": "hydrogen" }"#,
+    },
+    ActionKind {
+        name: "remove",
+        about: "Takes atoms out of the world. They stay listed, as gone, and their ids are \
+                never given again.",
+        report: "the atoms that left, and the charge and spin of the world now",
+        report_kind: Kind::Object(perform::REMOVED),
+        fields: Remove::FIELDS,
+        example: r#"{ "what": "bh3", "charge": 0 }"#,
+    },
+    ActionKind {
+        name: "place",
+        about: "Moves atoms, without turning them, so that a point of theirs lands at a target.",
+        report: "what placing the atoms left behind",
+        report_kind: Kind::Object(perform::PLACED),
+        fields: Place::FIELDS,
+        example: r#"{ "what": "bh3", "at": { "from": "N1", "distance": { "unit": "A", "amount": 4 }, "along": { "lone_pair_of": "nh3" } } }"#,
+    },
+    ActionKind {
+        name: "orient",
+        about: "Turns atoms about the point an axis starts from, so that the axis points at a \
+                target.",
+        report: "how far the atoms were turned, and what that left behind",
+        report_kind: Kind::Object(perform::ORIENTED),
+        fields: Orient::FIELDS,
+        example: r#"{ "what": "bh3", "axis": { "normal_of": "bh3" }, "toward": "N1" }"#,
+    },
+    ActionKind {
+        name: "push",
+        about: "Sends atoms at a target with a collision energy. Only the pushed atoms change: \
+                their centre of mass gets the velocity that carries it at the target.",
+        report: "how the two move now",
+        report_kind: Kind::Object(perform::PUSHED),
+        fields: Push::FIELDS,
+        example: r#"{ "what": "nh3", "toward": "bh3", "energy": { "unit": "kcal_mol", "amount": 3 } }"#,
+    },
+    ActionKind {
+        name: "thermalize",
+        about: "Gives atoms thermal velocities at exactly a temperature, without drift.",
+        report: "the temperature that was given",
+        report_kind: Kind::Object(perform::THERMALIZED),
+        fields: Thermalize::FIELDS,
+        example: r#"{ "temperature": { "unit": "K", "amount": 300 }, "seed": 7 }"#,
+    },
+    ActionKind {
+        name: "shake",
+        about: "Shakes molecules, each on its own, at a temperature for a while, and lays each \
+                back onto its place: they get a thermal inner geometry and motion and keep \
+                their arrangement.",
+        report: "what was shaken and what was not",
+        report_kind: Kind::Object(perform::SHAKEN),
+        fields: Shake::FIELDS,
+        example: r#"{ "molecules": ["nh3", "bh3"], "temperature": { "unit": "K", "amount": 300 }, "duration": { "unit": "fs", "amount": 20 }, "seed": 1 }"#,
+    },
+    ActionKind {
+        name: "set",
+        about: "Changes how the world is computed: the settings of the calculator, the time \
+                step, the thermostat, the wall, or the charge and spin of the whole world. Only \
+                what is to change is written.",
+        report: "nothing",
+        report_kind: Kind::Nothing,
+        fields: ModelPatch::FIELDS,
+        example: r#"{ "thermostat": { "temperature": { "unit": "K", "amount": 350 } } }"#,
+    },
 ];
+
+/// The field that says which action an object is: `"action": "push"`.
+fn action_field(name: &'static str) -> Field {
+    // A list of one word for each action, kept for as long as the program runs.
+    static NAMES: std::sync::LazyLock<Vec<[&'static str; 1]>> = std::sync::LazyLock::new(|| {
+        let interpreted = ACTIONS.iter().map(|kind| [kind.name]);
+        let resolved = RESOLVED_ACTIONS.iter().map(|(name, _)| [*name]);
+        interpreted.chain(resolved).collect()
+    });
+    let only_this = NAMES
+        .iter()
+        .find(|only| only[0] == name)
+        .expect("the action is in the list");
+    Field::required("action", Kind::OneOf(only_this), "which action this is")
+}
+
+/// The tables of the actions as they are written whole: `action`, which names the action, then
+/// its fields. The actions a host writes come first, then the resolved ones the engine
+/// writes into a journal.
+static WRITTEN_ACTIONS: std::sync::LazyLock<Vec<Vec<Field>>> = std::sync::LazyLock::new(|| {
+    let interpreted = ACTIONS.iter().map(|kind| (kind.name, kind.fields));
+    let resolved = RESOLVED_ACTIONS.iter().copied();
+    let mut tables = Vec::new();
+    for (name, fields) in interpreted.chain(resolved) {
+        let mut table = vec![action_field(name)];
+        table.extend_from_slice(fields);
+        tables.push(table);
+    }
+    tables
+});
+
+/// The fields of an action as it is written whole: `action`, which names it, then its own.
+/// For an action that is interpreted or a resolved one, by its name.
+pub fn written_fields(name: &str) -> Option<&'static [Field]> {
+    let is_this_action = |table: &&Vec<Field>| match table[0].kind {
+        Kind::OneOf(only) => only[0] == name,
+        _ => false,
+    };
+    WRITTEN_ACTIONS
+        .iter()
+        .find(is_this_action)
+        .map(Vec::as_slice)
+}
+
+fn tables_of_actions() -> Vec<&'static [Field]> {
+    WRITTEN_ACTIONS.iter().map(Vec::as_slice).collect()
+}
+
+fn one_of_the_actions() -> Kind {
+    Kind::OneObjectOf(tables_of_actions)
+}
+
+/// How an action is written whole, as a setup has it: one of the actions, by its `action`.
+pub const ACTION: Definition = Definition {
+    name: "action",
+    about: "Something done to the world: `action` says what, the other fields are its own. A \
+            resolved action (add_atoms, remove_atoms, translate, rotate, set_state) is one the \
+            engine wrote into a journal, with explicit atoms and amounts.",
+    kind: one_of_the_actions,
+};
+
+/// The names of the actions, for a refusal.
+fn names_of_actions() -> String {
+    let names: Vec<&str> = ACTIONS.iter().map(|kind| kind.name).collect();
+    names.join(", ")
+}
 
 /// The resolved actions, as they are written.
 pub const RESOLVED_NAMES: [&str; 6] = [
@@ -72,7 +216,6 @@ pub enum Action {
     Thermalize(Thermalize),
     Shake(Shake),
     Set(ModelPatch),
-    Mark(Mark),
     /// An action that is resolved already, as a journal has it.
     Resolved(ResolvedAction),
 }
@@ -244,43 +387,37 @@ pub struct Shake {
     pub unpaired: Option<Vec<i64>>,
 }
 
-/// Names a moment of the run.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Mark {
-    pub name: String,
-}
-
 impl Action {
     /// Reads an action. A refusal starts with the name of the action and names the field.
     pub fn from_json(value: &Value) -> Result<Action> {
-        let not_an_action =
-            || Error::action(format!("an action is an object with \"op\", not {value}"));
+        let not_an_action = || {
+            Error::action(format!(
+                "an action is an object with \"action\", not {value}"
+            ))
+        };
         let object = value.as_object().ok_or_else(not_an_action)?;
         let op = object
-            .get("op")
+            .get("action")
             .and_then(Value::as_str)
             .ok_or_else(not_an_action)?;
 
         let mut written = object.clone();
-        written.remove("op");
+        written.remove("action");
 
-        let fields = |known: &[&str]| Fields::of_map(&written, "", known);
+        let fields = |table: &'static [Field]| Fields::of_map(&written, "", table);
         let read = || -> Result<Action> {
             Ok(match op {
-                "add" => Action::Add(Add::from_fields(&fields(&Add::FIELDS)?)?),
-                "remove" => Action::Remove(Remove::from_fields(&fields(&Remove::FIELDS)?)?),
-                "place" => Action::Place(Place::from_fields(&fields(&Place::FIELDS)?)?),
-                "orient" => Action::Orient(Orient::from_fields(&fields(&Orient::FIELDS)?)?),
-                "push" => Action::Push(Push::from_fields(&fields(&Push::FIELDS)?)?),
+                "add" => Action::Add(Add::from_fields(&fields(Add::FIELDS)?)?),
+                "remove" => Action::Remove(Remove::from_fields(&fields(Remove::FIELDS)?)?),
+                "place" => Action::Place(Place::from_fields(&fields(Place::FIELDS)?)?),
+                "orient" => Action::Orient(Orient::from_fields(&fields(Orient::FIELDS)?)?),
+                "push" => Action::Push(Push::from_fields(&fields(Push::FIELDS)?)?),
                 "thermalize" => {
-                    Action::Thermalize(Thermalize::from_fields(&fields(&Thermalize::FIELDS)?)?)
+                    Action::Thermalize(Thermalize::from_fields(&fields(Thermalize::FIELDS)?)?)
                 }
-                "shake" => Action::Shake(Shake::from_fields(&fields(&Shake::FIELDS)?)?),
+                "shake" => Action::Shake(Shake::from_fields(&fields(Shake::FIELDS)?)?),
                 "set" => Action::Set(ModelPatch::from_json(&Value::Object(written.clone()))?),
-                "mark" => Action::Mark(Mark {
-                    name: fields(&["name"])?.required("name")?,
-                }),
-                _ => unreachable!("the op was checked to be one of these"),
+                _ => unreachable!("the action was checked to be one of these"),
             })
         };
 
@@ -288,64 +425,15 @@ impl Action {
             "add_atoms" | "remove_atoms" | "translate" | "rotate" | "set_state" => {
                 Ok(Action::Resolved(ResolvedAction::from_json(value)?))
             }
-            _ if ACTION_NAMES.contains(&op) => read().map_err(|error| error.in_context(op)),
+            _ if ACTIONS.iter().any(|kind| kind.name == op) => {
+                read().map_err(|error| error.in_context(op))
+            }
             _ => Err(Error::action(format!(
                 "unknown action \"{op}\"; known: {}, and the resolved {}",
-                ACTION_NAMES.join(", "),
+                names_of_actions(),
                 RESOLVED_NAMES.join(", ")
             ))),
         }
-    }
-
-    /// The names of atoms and fragments the action refers to: what it acts on and what it
-    /// aims at. Not the names it gives: those are new.
-    pub fn names(&self) -> Vec<&str> {
-        let mut names = Vec::new();
-        match self {
-            Action::Add(_) | Action::Set(_) | Action::Mark(_) | Action::Resolved(_) => {}
-            Action::Remove(remove) => remove.what.collect_names(&mut names),
-            Action::Place(place) => {
-                place.what.collect_names(&mut names);
-                if let Some(anchor) = &place.anchor {
-                    anchor.collect_names(&mut names);
-                }
-                if let PlaceTarget::FromPoint { from, along, .. } = &place.at {
-                    from.collect_names(&mut names);
-                    match along {
-                        Some(Direction::Axis(axis)) => axis.collect_names(&mut names),
-                        Some(Direction::Toward(point)) => point.collect_names(&mut names),
-                        None => {}
-                    }
-                }
-            }
-            Action::Orient(orient) => {
-                orient.what.collect_names(&mut names);
-                orient.axis.collect_names(&mut names);
-                orient.toward.collect_names(&mut names);
-                if let Some(roll) = &orient.roll {
-                    roll.atom.collect_names(&mut names);
-                    roll.toward.collect_names(&mut names);
-                }
-            }
-            Action::Push(push) => {
-                push.what.collect_names(&mut names);
-                push.toward.collect_names(&mut names);
-                if let Some(side) = &push.side {
-                    side.collect_names(&mut names);
-                }
-            }
-            Action::Thermalize(thermalize) => {
-                if let Some(what) = &thermalize.what {
-                    what.collect_names(&mut names);
-                }
-            }
-            Action::Shake(shake) => {
-                for molecule in &shake.molecules {
-                    molecule.collect_names(&mut names);
-                }
-            }
-        }
-        names
     }
 
     /// The name the action is written with.
@@ -359,18 +447,77 @@ impl Action {
             Action::Thermalize(_) => "thermalize",
             Action::Shake(_) => "shake",
             Action::Set(_) => "set",
-            Action::Mark(_) => "mark",
             Action::Resolved(resolved) => resolved.name(),
         }
     }
 }
 
+const MAY_BOND_ABOUT: &str = "true: the atoms may end so close to others that they bond to them. \
+                              Not written, an action that would bond a moved atom to one it was \
+                              not bonded to is refused, with the pairs and their distances";
+
+impl Molecule {
+    pub const FIELDS: &'static [Field] = &[
+        Field::required(
+            "charge",
+            Kind::Integer,
+            "the charge of the molecule; adding it changes the charge of the world by this much",
+        ),
+        Field::required(
+            "elements",
+            Kind::List(&Kind::Element),
+            "the elements of its atoms",
+        ),
+        Field::required(
+            "positions",
+            <Length<Vec<Vec3>>>::KIND,
+            "where its atoms are, one position for each, in any place and orientation: the \
+             action moves the molecule to where it should be",
+        ),
+        Field::optional("name", Kind::Text, "what the molecule is called"),
+        Field::optional("source", Kind::Text, "where the geometry came from: a note"),
+        Field::optional("about", Kind::Text, "a note"),
+    ];
+
+    /// Reads a molecule that is given outright. A name of one of the scenario's molecules
+    /// has been replaced by the molecule before this (see [`crate::molecules`]).
+    fn from_json(value: &Value, path: &str) -> Result<Molecule> {
+        if let Value::String(name) = value {
+            return Err(Error::action(format!(
+                "{path}: no molecule \"{name}\" is known here; give the molecule itself, with \
+                 its charge, elements and positions"
+            )));
+        }
+        serde_json::from_value(value.clone())
+            .map_err(|error| Error::action(format!("{path}: {error}")))
+    }
+}
+
 impl Add {
-    const FIELDS: [&'static str; 4] = ["molecule", "as", "center", "may_bond"];
+    pub const FIELDS: &'static [Field] = &[
+        Field::required(
+            "molecule",
+            Kind::Either(&[Kind::Text, Kind::Object(Molecule::FIELDS)]),
+            "the molecule to bring: the name of one of the scenario's molecules (the query \
+             `molecules` lists them), or the molecule itself",
+        ),
+        Field::required(
+            "center",
+            <Length<Vec3>>::KIND,
+            "where the centroid of the molecule goes",
+        ),
+        Field::optional(
+            "as",
+            Kind::Text,
+            "the name of the new fragment; not written: the name of the molecule with a number, \
+             like nh3_1",
+        ),
+        Field::optional("may_bond", Kind::YesNo, MAY_BOND_ABOUT),
+    ];
 
     fn from_fields(fields: &Fields) -> Result<Add> {
         Ok(Add {
-            molecule: fields.required("molecule")?,
+            molecule: fields.required_with("molecule", Molecule::from_json)?,
             fragment_name: fields.optional("as")?,
             center: fields.required("center")?,
             may_bond: fields.or_default("may_bond")?,
@@ -379,7 +526,19 @@ impl Add {
 }
 
 impl Remove {
-    const FIELDS: [&'static str; 2] = ["what", "charge"];
+    pub const FIELDS: &'static [Field] = &[
+        Field::required(
+            "what",
+            Kind::Defined(&SELECTOR),
+            "the atoms to take out; they stay listed, as gone, and keep their ids",
+        ),
+        Field::required(
+            "charge",
+            Kind::Integer,
+            "the charge the atoms take with them: the charge of the world falls by this much. \
+             The engine cannot know it; the query `part` gives an estimate",
+        ),
+    ];
 
     fn from_fields(fields: &Fields) -> Result<Remove> {
         Ok(Remove {
@@ -390,7 +549,24 @@ impl Remove {
 }
 
 impl Place {
-    const FIELDS: [&'static str; 4] = ["what", "anchor", "at", "may_bond"];
+    pub const FIELDS: &'static [Field] = &[
+        Field::required(
+            "what",
+            Kind::Defined(&SELECTOR),
+            "the atoms to move; they are shifted together, without turning",
+        ),
+        Field::required(
+            "at",
+            Kind::Either(&[<Length<Vec3>>::KIND, Kind::Object(PlaceTarget::FIELDS)]),
+            "where the anchor lands: a position, or a distance from a point",
+        ),
+        Field::optional(
+            "anchor",
+            Kind::Defined(&POINT),
+            "the point of the moved atoms that lands at the target; not written: their centroid",
+        ),
+        Field::optional("may_bond", Kind::YesNo, MAY_BOND_ABOUT),
+    ];
 
     fn from_fields(fields: &Fields) -> Result<Place> {
         Ok(Place {
@@ -403,6 +579,21 @@ impl Place {
 }
 
 impl PlaceTarget {
+    pub const FIELDS: &'static [Field] = &[
+        Field::required(
+            "from",
+            Kind::Defined(&POINT),
+            "the point the distance is measured from",
+        ),
+        Field::required("distance", <Length>::KIND, "how far from that point"),
+        Field::optional(
+            "along",
+            Kind::Either(&[Kind::Defined(&AXIS), Kind::Defined(&POINT)]),
+            "which way from that point: along an axis, or towards a point; not written: the \
+             direction the anchor is in already",
+        ),
+    ];
+
     fn from_json(value: &Value, path: &str) -> Result<PlaceTarget> {
         let is_a_position = value.get("unit").is_some();
         if is_a_position {
@@ -410,7 +601,7 @@ impl PlaceTarget {
                 .map_err(|error| Error::action(format!("{path}: {error}")))?;
             return Ok(PlaceTarget::Position(position));
         }
-        let fields = Fields::of(value, path, &["from", "distance", "along"]).map_err(|error| {
+        let fields = Fields::of(value, path, PlaceTarget::FIELDS).map_err(|error| {
             Error::action(format!(
                 "{}; \"{path}\" is a position, {{ \"unit\": \"A\", \"amount\": [x, y, z] }}, or \
                  {{ from, distance, along? }}",
@@ -429,10 +620,7 @@ impl Direction {
     fn from_json(value: &Value, path: &str) -> Result<Direction> {
         let named = |error: Error| Error::action(format!("{path}: {}", error.message));
         match value {
-            Value::Object(fields) if fields.contains_key("from") => {
-                Ok(Direction::Axis(AxisSpec::from_json(value).map_err(named)?))
-            }
-            Value::String(text) if text.ends_with(".lp") || text.ends_with(".normal") => {
+            _ if AxisSpec::is_written_as_one(value) => {
                 Ok(Direction::Axis(AxisSpec::from_json(value).map_err(named)?))
             }
             // A list of atoms as a direction reads two ways: towards their middle, or from
@@ -449,7 +637,29 @@ impl Direction {
 }
 
 impl Orient {
-    const FIELDS: [&'static str; 5] = ["what", "axis", "toward", "roll", "may_bond"];
+    pub const FIELDS: &'static [Field] = &[
+        Field::required(
+            "what",
+            Kind::Defined(&SELECTOR),
+            "the atoms to turn, about the point the axis starts from",
+        ),
+        Field::required(
+            "axis",
+            Kind::Defined(&AXIS),
+            "the axis that is to point at the target",
+        ),
+        Field::required(
+            "toward",
+            Kind::Defined(&POINT),
+            "the point the axis is turned to",
+        ),
+        Field::optional(
+            "roll",
+            Kind::Object(Roll::FIELDS),
+            "then turn about that line until an atom faces a point as well as it can",
+        ),
+        Field::optional("may_bond", Kind::YesNo, MAY_BOND_ABOUT),
+    ];
 
     fn from_fields(fields: &Fields) -> Result<Orient> {
         Ok(Orient {
@@ -463,8 +673,21 @@ impl Orient {
 }
 
 impl Roll {
+    pub const FIELDS: &'static [Field] = &[
+        Field::required(
+            "atom",
+            Kind::Defined(&SELECTOR),
+            "a selector that names exactly one atom",
+        ),
+        Field::required(
+            "toward",
+            Kind::Defined(&POINT),
+            "the point that atom is to face",
+        ),
+    ];
+
     fn from_json(value: &Value, path: &str) -> Result<Roll> {
-        let fields = Fields::of(value, path, &["atom", "toward"])?;
+        let fields = Fields::of(value, path, Roll::FIELDS)?;
         Ok(Roll {
             atom: fields.required("atom")?,
             toward: fields.required("toward")?,
@@ -473,7 +696,34 @@ impl Roll {
 }
 
 impl Push {
-    const FIELDS: [&'static str; 5] = ["what", "toward", "energy", "impact", "side"];
+    pub const FIELDS: &'static [Field] = &[
+        Field::required(
+            "what",
+            Kind::Defined(&SELECTOR),
+            "the atoms to send; only they change, and the motion inside them is kept",
+        ),
+        Field::required(
+            "toward",
+            Kind::Defined(&SELECTOR),
+            "the target they are sent at; it is left as it was",
+        ),
+        Field::required(
+            "energy",
+            <Energy>::KIND,
+            "the collision energy: the kinetic energy of the motion relative to the target, as \
+             the target moves now. Zero: they move along with the target",
+        ),
+        Field::optional(
+            "impact",
+            <Length>::KIND,
+            "how far from the centre of the target the motion aims; not written: head on",
+        ),
+        Field::optional(
+            "side",
+            Kind::Defined(&POINT),
+            "which way the aim is off centre: towards this point. It needs `impact`",
+        ),
+    ];
 
     fn from_fields(fields: &Fields) -> Result<Push> {
         let push = Push {
@@ -493,7 +743,23 @@ impl Push {
 }
 
 impl Thermalize {
-    const FIELDS: [&'static str; 3] = ["temperature", "seed", "what"];
+    pub const FIELDS: &'static [Field] = &[
+        Field::required(
+            "temperature",
+            <Temperature>::KIND,
+            "the temperature the velocities are given at, exactly, without drift",
+        ),
+        Field::required(
+            "seed",
+            Kind::Count,
+            "the same seed gives the same velocities",
+        ),
+        Field::optional(
+            "what",
+            Kind::Defined(&SELECTOR),
+            "the atoms that get velocities; not written: all of them",
+        ),
+    ];
 
     fn from_fields(fields: &Fields) -> Result<Thermalize> {
         Ok(Thermalize {
@@ -505,14 +771,41 @@ impl Thermalize {
 }
 
 impl Shake {
-    const FIELDS: [&'static str; 7] = [
-        "molecules",
-        "temperature",
-        "duration",
-        "seed",
-        "tau",
-        "charges",
-        "unpaired",
+    pub const FIELDS: &'static [Field] = &[
+        Field::required(
+            "molecules",
+            Kind::List(&Kind::Defined(&SELECTOR)),
+            "the molecules to shake: a list, and each item is one molecule, shaken on its own \
+             and laid back onto its place",
+        ),
+        Field::required(
+            "temperature",
+            <Temperature>::KIND,
+            "the temperature they are shaken at",
+        ),
+        Field::required(
+            "duration",
+            <Duration>::KIND,
+            "how long each molecule is shaken; zero: nothing happens",
+        ),
+        Field::required("seed", Kind::Count, "the same seed gives the same shaking"),
+        Field::optional(
+            "tau",
+            <Duration>::KIND,
+            "how quickly the thermostat acts while shaking; not written: as the model's",
+        ),
+        Field::optional(
+            "charges",
+            Kind::List(&Kind::Integer),
+            "the charge of each molecule on its own, in the order of `molecules`; not written: \
+             the charge each has in the world, which costs one calculation",
+        ),
+        Field::optional(
+            "unpaired",
+            Kind::List(&Kind::Integer),
+            "the unpaired electrons of each molecule on its own; not written: the fewest its \
+             electrons allow",
+        ),
     ];
 
     fn from_fields(fields: &Fields) -> Result<Shake> {
@@ -575,8 +868,8 @@ pub(crate) mod tests {
     #[test]
     fn actions_are_read_by_their_op() {
         let place = Action::from_json(&json!({
-            "op": "place", "what": "bh3", "anchor": "B1",
-            "at": { "from": "N1", "along": "nh3.lp", "distance": angstrom(3) }
+            "action": "place", "what": "bh3", "anchor": "B1",
+            "at": { "from": "N1", "along": { "lone_pair_of": "nh3" }, "distance": angstrom(3) }
         }))
         .unwrap();
         let Action::Place(place) = place else {
@@ -598,7 +891,7 @@ pub(crate) mod tests {
         );
 
         let to_a_position = Action::from_json(&json!({
-            "op": "place", "what": "bh3", "at": { "unit": "bohr", "amount": [1, 2, 3] }
+            "action": "place", "what": "bh3", "at": { "unit": "bohr", "amount": [1, 2, 3] }
         }));
         assert!(matches!(
             to_a_position,
@@ -612,7 +905,7 @@ pub(crate) mod tests {
     #[test]
     fn every_amount_comes_with_its_unit_and_a_wrong_one_is_named() {
         let push = |energy: Value| {
-            let mut push = json!({ "op": "push", "what": "nh3", "toward": "bh3" });
+            let mut push = json!({ "action": "push", "what": "nh3", "toward": "bh3" });
             push["energy"] = energy;
             push
         };
@@ -629,7 +922,7 @@ pub(crate) mod tests {
             "push: energy: \"kcal\" is not a unit of energy; use one of: kcal_mol, kJ_mol, eV, Eh"
         );
         let wrong_kind = refusal(json!({
-            "op": "place", "what": "bh3",
+            "action": "place", "what": "bh3",
             "at": { "from": "N1", "distance": { "unit": "K", "amount": 3 } }
         }));
         assert!(wrong_kind.starts_with("place: at.distance: \"K\" is not a unit of length"));
@@ -638,7 +931,7 @@ pub(crate) mod tests {
     #[test]
     fn a_wrong_or_missing_field_is_refused_by_name() {
         let old_name = refusal(json!({
-            "op": "push", "what": "nh3", "toward": "bh3", "energy_kcal_mol": 5
+            "action": "push", "what": "nh3", "toward": "bh3", "energy_kcal_mol": 5
         }));
         assert!(
             old_name.starts_with("push: unknown field `energy_kcal_mol`"),
@@ -648,13 +941,13 @@ pub(crate) mod tests {
 
         // No action is written in two forms: `remove` takes `what`, and a list of atoms is
         // refused as the field it is, not read as something else.
-        let atoms_for_what = refusal(json!({ "op": "remove", "atoms": ["H1"], "charge": 0 }));
+        let atoms_for_what = refusal(json!({ "action": "remove", "atoms": ["H1"], "charge": 0 }));
         assert_eq!(
             atoms_for_what,
             "remove: unknown field `atoms`; it may have: what, charge"
         );
         let side_alone = refusal(json!({
-            "op": "push", "what": "nh3", "toward": "bh3",
+            "action": "push", "what": "nh3", "toward": "bh3",
             "energy": { "unit": "kcal_mol", "amount": 5 }, "side": "H4"
         }));
         assert!(
@@ -662,11 +955,11 @@ pub(crate) mod tests {
             "{side_alone}"
         );
 
-        let missing = refusal(json!({ "op": "push", "what": "nh3", "toward": "bh3" }));
+        let missing = refusal(json!({ "action": "push", "what": "nh3", "toward": "bh3" }));
         assert_eq!(missing, "push: missing field `energy`");
 
         let wrong_type = refusal(json!({
-            "op": "thermalize", "temperature": { "unit": "K", "amount": 300 }, "seed": "seven"
+            "action": "thermalize", "temperature": { "unit": "K", "amount": 300 }, "seed": "seven"
         }));
         assert!(
             wrong_type.starts_with("thermalize: seed: invalid type"),
@@ -674,15 +967,15 @@ pub(crate) mod tests {
         );
 
         let selector = refusal(json!({
-            "op": "remove", "what": "bonded too H1", "charge": 0
+            "action": "remove", "what": { "bonded_too": "H1" }, "charge": 0
         }));
         assert!(
-            selector.starts_with("remove: what: unknown selector"),
+            selector.starts_with("remove: what: {\"bonded_too\":\"H1\"} is not a selector"),
             "{selector}"
         );
 
         let nested = refusal(json!({
-            "op": "orient", "what": "nh3", "axis": "nh3.lp", "toward": "B1",
+            "action": "orient", "what": "nh3", "axis": { "lone_pair_of": "nh3" }, "toward": "B1",
             "roll": { "atom": "H1", "towards": "B1" }
         }));
         assert!(
@@ -694,7 +987,10 @@ pub(crate) mod tests {
     #[test]
     fn a_direction_is_an_axis_or_a_point_to_head_for() {
         let read = |along: Value| Direction::from_json(&along, "at.along");
-        assert!(matches!(read(json!("bh3.normal")), Ok(Direction::Axis(_))));
+        assert!(matches!(
+            read(json!({ "normal_of": "bh3" })),
+            Ok(Direction::Axis(_))
+        ));
         assert!(matches!(
             read(json!({ "from": "N1", "to": "H1" })),
             Ok(Direction::Axis(_))
@@ -709,7 +1005,7 @@ pub(crate) mod tests {
     #[test]
     fn a_list_as_a_direction_is_refused_with_advice() {
         let message = refusal(json!({
-            "op": "place", "what": "f",
+            "action": "place", "what": "f",
             "at": { "from": "C1", "along": ["Cl1", "C1"], "distance": angstrom(3.5) }
         }));
         assert!(message.starts_with("place: at.along is an axis or one point, not a list"));
@@ -718,7 +1014,7 @@ pub(crate) mod tests {
 
     #[test]
     fn an_unknown_action_lists_the_known_ones() {
-        let message = refusal(json!({ "op": "explode" }));
+        let message = refusal(json!({ "action": "explode" }));
         assert!(message.contains("unknown action \"explode\""), "{message}");
         assert!(message.contains("thermalize"), "{message}");
         assert!(Action::from_json(&json!("push")).is_err());
@@ -727,7 +1023,7 @@ pub(crate) mod tests {
     #[test]
     fn add_and_remove_are_resolved_when_they_list_their_atoms() {
         let resolved = Action::from_json(&json!({
-            "op": "remove_atoms", "atoms": ["H1"], "world_charge": 0, "world_unpaired": 1
+            "action": "remove_atoms", "atoms": ["H1"], "world_charge": 0, "world_unpaired": 1
         }))
         .unwrap();
         assert!(matches!(
@@ -736,7 +1032,7 @@ pub(crate) mod tests {
         ));
 
         let interpreted =
-            Action::from_json(&json!({ "op": "remove", "what": "nh3", "charge": 0 })).unwrap();
+            Action::from_json(&json!({ "action": "remove", "what": "nh3", "charge": 0 })).unwrap();
         assert!(matches!(interpreted, Action::Remove(_)));
     }
 
@@ -744,7 +1040,7 @@ pub(crate) mod tests {
     fn add_takes_the_molecule_itself() {
         let add = |molecule: Value| {
             Action::from_json(&json!({
-                "op": "add", "molecule": molecule, "as": "w", "center": angstrom([0, 0, 0])
+                "action": "add", "molecule": molecule, "as": "w", "center": angstrom([0, 0, 0])
             }))
         };
         assert!(matches!(add(one_atom("O", 0)), Ok(Action::Add(_))));

@@ -163,6 +163,10 @@ impl Serialize for Element {
     }
 }
 
+impl crate::shape::Described for Element {
+    const KIND: crate::shape::Kind = crate::shape::Kind::Element;
+}
+
 impl<'de> Deserialize<'de> for Element {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Element, D::Error> {
         let symbol = String::deserialize(deserializer)?;

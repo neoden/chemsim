@@ -4,62 +4,130 @@
 //! world is stepped, asked about and acted on, always at a boundary between two steps:
 //!
 //! ```text
-//! let engine = Engine::new(|| Box::new(AxtbCalculator::new()));
-//! let mut session = engine.start(Scenario::from_json(&written, &ParameterValues::new())?)?;
+//! let engine = Engine::new();
+//! let scenario = Scenario::from_json(&written, &ParameterValues::new())?;
+//! let mut session = engine.start(scenario)?;
 //! while let Some(boundary) = session.next_boundary() {
 //!     // draw, ask, act ...
 //! }
-//! // The run is over; session.state() says why.
+//! // The run does not go on; session.state() says why. If it is paused on an event:
+//! // look at the world, act on it, and session.resume().
 //! ```
 //!
 //! Everything here takes and gives types. Whatever a session refuses comes back as an
-//! [`Error`]. For a host that speaks JSON there is a thin layer on top, [`crate::json`].
+//! [`Error`]. A host reaches it through [`crate::api`], which describes every method and
+//! calls it by name.
 //!
-//! The pace is not here. How quickly boundaries are taken, pauses, and the queue of what
-//! people and agents want to do are the business of the loop outside.
+//! The engine does not run by itself: a boundary is taken when it is asked for. How quickly
+//! they are taken, and the queue of what people and agents want to do, are the business of
+//! the loop outside. What the engine does do is refuse to go past an event that pauses the
+//! run (see [`crate::events`]): whichever loop drives it, it stops there.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use serde::Serialize;
+use serde_json::Value;
 
 use crate::action::{perform, Action, Outcome, Report, ResolvedAction};
 use crate::bonds::{bond_changes, composition, BondGraph};
-use crate::calculator::{Calculator, Calculators, Failure, Shell};
-use crate::error::{Consequence, Error, Result};
+use crate::calculator::{CalculatorKind, Calculators, Failure, Shell};
+use crate::error::{Error, Result};
+use crate::events::{time_has_come, NamedEvent, RunSoFar, Seen};
 use crate::integrate::{evaluate, request_for, step, Calculation, RequestOptions};
 use crate::molecules::NamedMolecules;
-use crate::program::{after_a_look, time_has_come, Due, Program, ProgramStep, StepState, Trigger};
 use crate::quantity::{Duration, Energy, Length};
-use crate::query::{ask, Answer, Found, Query, RunDescription};
-use crate::run::{
-    Beginning, Boundary, Done, Event, EventKind, JournalEntry, Run, RunState, Triggered,
-};
+use crate::query::{ask, Answer, CalculatorDescription, Found, Query, RunDescription};
+use crate::run::{Beginning, Boundary, Event, EventKind, JournalEntry, Run, RunState};
 use crate::scenario::{
-    Record, Scenario, WrittenAction, WrittenBeginning, WrittenEnd, WrittenMeta, WrittenProgram,
+    Record, ReplayStep, Scenario, WrittenBeginning, WrittenElapsed, WrittenEvent, WrittenMeta,
     WrittenScenario, WrittenStep, FORMAT,
 };
+use crate::shape::{Described, Field, Kind};
 use crate::vector::Vec3;
 use crate::world::{Moment, World};
+
+/// The name of the event a journal ends with: where the run it tells of stood.
+pub const END_OF_THE_JOURNAL: &str = "the end of the journal";
 
 /// How far the energy of the initial world may be from what the scenario recorded, in
 /// hartree, before a warning is given.
 const ENERGY_CHECK_TOLERANCE: f64 = 1e-6;
 
-/// Starts sessions: it knows how to make calculators, and what this build is called.
+/// Starts sessions: it knows the kinds of calculator a scenario may name, and what this
+/// build is called.
 pub struct Engine {
-    make_calculator: Box<dyn Fn() -> Box<dyn Calculator> + Send + Sync>,
+    kinds: Vec<Arc<dyn CalculatorKind>>,
     build_name: Option<String>,
 }
 
+impl Default for Engine {
+    fn default() -> Engine {
+        Engine::new()
+    }
+}
+
 impl Engine {
-    pub fn new(
-        make_calculator: impl Fn() -> Box<dyn Calculator> + Send + Sync + 'static,
-    ) -> Engine {
+    /// An engine with the calculators this build has: `GFN2-xTB`, unless the crate was
+    /// built without it.
+    pub fn new() -> Engine {
+        #[allow(unused_mut)]
+        let mut kinds: Vec<Arc<dyn CalculatorKind>> = Vec::new();
+        #[cfg(feature = "axtb")]
+        kinds.push(Arc::new(crate::axtb_calculator::Gfn2Xtb));
         Engine {
-            make_calculator: Box::new(make_calculator),
+            kinds,
             build_name: None,
         }
+    }
+
+    /// Adds a kind of calculator, so that scenarios may name it. A name that is taken is
+    /// refused: a scenario that names a calculator must get that calculator.
+    pub fn register_calculator(&mut self, kind: impl CalculatorKind + 'static) -> Result<()> {
+        if self.kind_named(kind.name()).is_some() {
+            return Err(Error::scenario(format!(
+                "there is a calculator called \"{}\" already",
+                kind.name()
+            )));
+        }
+        self.kinds.push(Arc::new(kind));
+        Ok(())
+    }
+
+    /// The kinds of calculator a scenario may name, in the order they were added.
+    pub fn calculators(&self) -> impl Iterator<Item = &dyn CalculatorKind> {
+        self.kinds.iter().map(|kind| kind.as_ref())
+    }
+
+    /// The names of the calculators a scenario may name, in the order they were added.
+    pub fn calculator_names(&self) -> Vec<String> {
+        self.kinds
+            .iter()
+            .map(|kind| kind.name().to_string())
+            .collect()
+    }
+
+    fn kind_named(&self, name: &str) -> Option<&Arc<dyn CalculatorKind>> {
+        self.kinds.iter().find(|kind| kind.name() == name)
+    }
+
+    /// The three calculators of a session, of the kind the model names and with its settings.
+    fn calculators_for(&self, model: &crate::model::Model) -> Result<Calculators> {
+        let name = &model.calculator.name;
+        let kind = self.kind_named(name).ok_or_else(|| {
+            let known = self.calculator_names();
+            let listed = if known.is_empty() {
+                "this engine has none: register one".to_string()
+            } else {
+                format!("this engine has: {}", known.join(", "))
+            };
+            Error::scenario(format!(
+                "model: calculator.name: no calculator \"{name}\"; {listed}"
+            ))
+        })?;
+        let settings = &model.calculator.settings;
+        Calculators::of_kind(Arc::clone(kind), settings, "calculator.settings")
+            .map_err(|error| error.in_context("model").as_scenario_error())
     }
 
     /// Names the build, so that saved worlds and journals record what made them and a
@@ -71,11 +139,12 @@ impl Engine {
 
     /// Starts a session from a scenario.
     ///
-    /// The world is built: a ready world is taken as it is, otherwise the actions of the
-    /// setup build it from nothing. Then the forces at the start are computed.
+    /// The calculators are made, of the kind the model names and with its settings. The
+    /// world is built: a ready world is taken as it is, otherwise the actions of the setup
+    /// build it from nothing. Then the forces at the start are computed.
     pub fn start(&self, scenario: Scenario) -> Result<Session> {
-        let mut calculators = Calculators::from_factory(&self.make_calculator);
         let model = scenario.model;
+        let mut calculators = self.calculators_for(&model)?;
 
         let mut setup = Vec::new();
         let (world, world_at_start) = match scenario.beginning {
@@ -111,18 +180,25 @@ impl Engine {
             scenario.at_default_values,
         );
 
+        let parameters = parameters_as_started(&scenario.declared_parameters, &scenario.parameters);
         let beginning = Beginning {
             model,
             world: world_at_start,
             setup,
             parameters: scenario.parameters,
         };
-        scenario.program.check_names(&world)?;
-        let run = Run::new(beginning, scenario.program.steps.len(), world.moment());
+        for (number, event) in scenario.events.iter().enumerate() {
+            event.check_names(&world, &format!("events[{number}]"))?;
+        }
+        let waiting = scenario
+            .events
+            .into_iter()
+            .map(Waiting::for_event)
+            .collect();
+        let run = Run::new(beginning, world.moment());
         let at_start = Boundary {
             at: world.moment(),
             events: Vec::new(),
-            triggered: Vec::new(),
             applied: Vec::new(),
             errors: Vec::new(),
             run: RunState::Running,
@@ -131,18 +207,23 @@ impl Engine {
             world,
             at_start,
             calculation: Some(calculation),
-            program: Arc::new(scenario.program),
+            waiting,
+            replay: scenario.replay,
+            replayed: 0,
             run,
             warnings,
             calculators,
             molecules: scenario.molecules,
+            calculator_names: self.calculator_names(),
+            parameters,
             build_name: self.build_name.clone(),
         };
-        // The program sees the world before the first step: what it does at time zero is
-        // done here, so that every boundary taken afterwards is one step further.
-        session.at_start = session.run_program_at_boundary(Vec::new());
-        // A program that is wrong from its first moment is a scenario that cannot be run:
-        // whoever starts it is told so, and does not get a session that is dead already.
+        // The world is looked at before the first step: an event that holds already happens
+        // here, and what a journal did at time zero is done here, so that every boundary
+        // taken afterwards is one step further.
+        session.at_start = session.look_at_boundary(Vec::new());
+        // A scenario that is wrong from its first moment cannot be run: whoever starts it
+        // is told so, and does not get a session that is dead already.
         if let RunState::Failed { failure } = &session.run.state {
             return Err(Error::scenario(failure.clone()));
         }
@@ -188,21 +269,70 @@ impl Engine {
 
 pub struct Session {
     world: World,
-    /// What the program did at the start, before any step.
+    /// What happened at the start, before any step.
     at_start: Boundary,
     /// What was computed for the world as it stands: the forces a step starts from and the
     /// energy. `None`: the world was changed since, and it is computed again when next
     /// needed. Every change of the world goes through [`Session::apply`], which lets go of
     /// it when the change is one that changes the energy.
     calculation: Option<Calculation>,
-    /// The program of the scenario. It does not change while it runs; how far it has got is
-    /// in the run.
-    program: Arc<Program>,
+    /// The events that have not happened yet, in the order they were given.
+    waiting: Vec<Waiting>,
+    /// The journal the run replays, if it does, and how many of its entries are done.
+    replay: Vec<ReplayStep>,
+    replayed: usize,
     run: Run,
     warnings: Vec<String>,
     calculators: Calculators,
     molecules: NamedMolecules,
+    /// The names of the calculators the engine that started the session has.
+    calculator_names: Vec<String>,
+    /// The parameters of the scenario as it declares them, each with the value it was
+    /// started with.
+    parameters: Value,
     build_name: Option<String>,
+}
+
+/// An event that is looked for, with what is remembered about its condition between looks.
+struct Waiting {
+    event: NamedEvent,
+    /// Since when each question of its condition has held (see `Condition::look`).
+    since: BTreeMap<String, Moment>,
+    /// What could not be asked or told at the last boundary. It is reported when it
+    /// changes, not at every boundary it lasts.
+    troubles: Vec<String>,
+}
+
+impl Waiting {
+    fn for_event(event: NamedEvent) -> Waiting {
+        Waiting {
+            event,
+            since: BTreeMap::new(),
+            troubles: Vec::new(),
+        }
+    }
+}
+
+/// What happened while the run went on for a time (see [`Session::run_for`]).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct RunReport {
+    /// Where the world stood before.
+    pub from: Moment,
+    /// Where it stands now.
+    pub at: Moment,
+    /// How many steps were taken.
+    pub steps: u64,
+    /// Everything the engine noticed on the way, in order.
+    pub events: Vec<Event>,
+    /// What a replayed journal did on the way.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub applied: Vec<JournalEntry>,
+    /// What could not be told on the way.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub errors: Vec<String>,
+    /// The state of the run now: `running` if the time was up, otherwise why it stopped.
+    #[serde(flatten)]
+    pub run: RunState,
 }
 
 /// What an action did.
@@ -222,6 +352,36 @@ struct Applied {
     outcome: Outcome,
     entries: Vec<JournalEntry>,
     events: Vec<Event>,
+}
+
+/// The parameters a scenario declares, each with the value a run was started with in place
+/// of the scenario's own.
+fn parameters_as_started(declared: &Value, values: &crate::parameters::ParameterValues) -> Value {
+    let mut parameters = serde_json::Map::new();
+    let Value::Object(declared) = declared else {
+        return Value::Object(parameters);
+    };
+    for (name, declaration) in declared {
+        let mut parameter = declaration.clone();
+        // A value that is the scenario's own stays as the scenario wrote it.
+        let own_value = declaration["value"].as_f64();
+        if let Some(value) = values.get(name) {
+            if own_value != Some(*value) {
+                parameter["value"] = serde_json::json!(value);
+            }
+        }
+        parameters.insert(name.clone(), parameter);
+    }
+    Value::Object(parameters)
+}
+
+/// Names for a refusal: `those looked for are: a, b`, or that there are none.
+fn listed(introduction: &str, names: &[String]) -> String {
+    if names.is_empty() {
+        "there are none".to_string()
+    } else {
+        format!("{introduction}: {}", names.join(", "))
+    }
 }
 
 /// The formulas of the pieces the world is in, by the bonds given.
@@ -266,6 +426,89 @@ fn events_of_change(
     }
     events
 }
+
+const SHELL: &[Field] = &[
+    Field::required(
+        "atom",
+        Kind::Count,
+        "the number of the atom it is on, in the lists of the frame",
+    ),
+    Field::required("angular_momentum", Kind::Count, "0 for s, 1 for p, 2 for d"),
+    Field::required(
+        "exponents",
+        Kind::List(&Kind::Number),
+        "the exponents of its Gaussians, in bohr^-2",
+    ),
+    Field::required(
+        "contractions",
+        Kind::List(&Kind::Number),
+        "how much of each Gaussian it has",
+    ),
+];
+
+const ORBITALS: &[Field] = &[
+    Field::required(
+        "energies",
+        <Energy<Vec<f64>>>::KIND,
+        "the energy of each orbital, the lowest first",
+    ),
+    Field::required(
+        "occupations",
+        Kind::List(&Kind::Number),
+        "the electrons in each orbital, both spins together: 0 to 2",
+    ),
+    Field::required(
+        "occupations_up",
+        Kind::List(&Kind::Number),
+        "those of them with spin up: 0 to 1",
+    ),
+    Field::required(
+        "coefficients",
+        Kind::List(&Kind::List(&Kind::Number)),
+        "for each orbital, how much of each function it has; the functions go atom by atom and \
+         shell by shell: one for s, three for p (x, y, z), five for d",
+    ),
+    Field::required(
+        "shells",
+        Kind::List(&Kind::Object(SHELL)),
+        "the shells of functions",
+    ),
+];
+
+/// How a frame is written.
+pub const FRAME: &[Field] = &[
+    Field::required("at", Moment::KIND, "the boundary the world stands at"),
+    Field::required(
+        "ids",
+        Kind::List(&Kind::Text),
+        "the id of every atom the world has had",
+    ),
+    Field::required(
+        "numbers",
+        Kind::List(&Kind::Count),
+        "the atomic number of each",
+    ),
+    Field::required(
+        "present",
+        Kind::List(&Kind::YesNo),
+        "which of them are in the world now",
+    ),
+    Field::required(
+        "positions",
+        <Length<Vec<Vec3>>>::KIND,
+        "where each is, in the order of `ids`",
+    ),
+    Field::required(
+        "potential_energy",
+        Kind::OrNull(&<Energy>::KIND),
+        "the energy at these positions; null: the world was changed since it was computed",
+    ),
+    Field::optional(
+        "orbitals",
+        Kind::Object(ORBITALS),
+        "the orbitals, in a frame that was asked for with them",
+    ),
+];
 
 /// What a viewer needs to draw the world.
 ///
@@ -329,28 +572,115 @@ impl Session {
         &self.warnings
     }
 
-    /// Whether the program names an end. A run without one goes on for as long as boundaries
-    /// are taken: it is for the loop outside to stop.
-    pub fn has_an_end(&self) -> bool {
-        self.program.end.is_some() && !self.run.past_the_end
+    /// Whether the run is sure to pause by itself: it looks for an event that pauses it and
+    /// comes with time alone (`elapsed`). A run that is not goes on for as long as
+    /// boundaries are taken, if the atoms never do what its events wait for: it is for the
+    /// loop outside to stop.
+    pub fn is_sure_to_pause(&self) -> bool {
+        self.waiting
+            .iter()
+            .any(|waiting| waiting.event.pauses && waiting.event.is_sure_to_happen())
     }
 
-    /// The boundary at the start of the run, before any step: what the program did at time
-    /// zero. Every boundary [`Session::next_boundary`] gives is one step after the last.
+    /// The boundary at the start of the run, before any step: the events that held already.
+    /// Every boundary [`Session::next_boundary`] gives is one step after the last.
     pub fn boundary_at_start(&self) -> &Boundary {
         &self.at_start
     }
 
-    /// Lets a run that has ended go on: the end its program names no longer counts, and the
-    /// run goes on for as long as boundaries are taken. The steps of the program that have
-    /// not happened yet may still happen. Returns whether the run had ended.
-    pub fn go_on_past_the_end(&mut self) -> bool {
-        let had_ended = matches!(self.run.state, RunState::Ended);
-        if had_ended {
-            self.run.past_the_end = true;
+    /// Lets a paused run go on. The events it paused on have happened and do not happen
+    /// again. Returns whether the run was paused.
+    pub fn resume(&mut self) -> bool {
+        let was_paused = matches!(self.run.state, RunState::Paused { .. });
+        if was_paused {
             self.run.state = RunState::Running;
         }
-        had_ended
+        was_paused
+    }
+
+    /// Begins to look for an event. It is looked at for the first time at the next boundary
+    /// taken, and happens there if its condition holds already.
+    ///
+    /// Refused: a name an event of this run has (waiting or happened), an `after` that
+    /// names no event of this run, an atom or a fragment the world does not have.
+    pub fn watch(&mut self, event: NamedEvent) -> Result<()> {
+        let known = self.event_names();
+        let is_known = |name: &str| known.iter().any(|known| known == name);
+        if is_known(&event.name) {
+            return Err(Error::scenario(format!(
+                "there is an event called \"{}\" already: a name tells one moment of the run",
+                event.name
+            )));
+        }
+        for waited_for in event.condition.events_waited_for() {
+            if !is_known(waited_for) {
+                return Err(Error::scenario(format!(
+                    "\"after\" names an event of this run, and \"{waited_for}\" is not one; \
+                     {}",
+                    listed("there are", &known)
+                )));
+            }
+        }
+        event.check_names(&self.world, &format!("event \"{}\"", event.name))?;
+        self.waiting.push(Waiting::for_event(event));
+        Ok(())
+    }
+
+    /// Stops looking for an event that has not happened.
+    ///
+    /// Refused: an event that has happened (it is part of what the run was), one that
+    /// another event waits for with `after`, a name that is no event.
+    pub fn stop_watching(&mut self, name: &str) -> Result<()> {
+        if let Some(happened) = self.run.happened.get(name) {
+            let happened_already = Error::scenario(format!(
+                "\"{name}\" happened at {} fs: it is no longer looked for",
+                happened.time_fs
+            ));
+            return Err(happened_already.not_now());
+        }
+        let position = self
+            .waiting
+            .iter()
+            .position(|waiting| waiting.event.name == name)
+            .ok_or_else(|| {
+                Error::scenario(format!(
+                    "no event is called \"{name}\"; {}",
+                    listed("those looked for are", &self.names_waited_for())
+                ))
+            })?;
+        let waits_for_it = self
+            .waiting
+            .iter()
+            .find(|waiting| waiting.event.condition.events_waited_for().contains(&name));
+        if let Some(other) = waits_for_it {
+            return Err(Error::scenario(format!(
+                "\"{}\" waits for \"{name}\": stop looking for that one first",
+                other.event.name
+            )));
+        }
+        self.waiting.remove(position);
+        Ok(())
+    }
+
+    /// The names of the events that are looked for and have not happened, in their order.
+    pub fn names_waited_for(&self) -> Vec<String> {
+        self.waiting
+            .iter()
+            .map(|waiting| waiting.event.name.clone())
+            .collect()
+    }
+
+    /// The names of every event of the run: those that happened, then those waited for.
+    pub fn event_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.run.happened.keys().cloned().collect();
+        names.extend(self.names_waited_for());
+        names
+    }
+
+    /// The parameters of the scenario the session was started from: each as the scenario
+    /// declares it (its unit, its limits, what it is), with the value it was started with.
+    pub fn parameters(&self) -> &Value {
+        &self.parameters
     }
 
     /// The molecules of the scenario, which a live `add` may name.
@@ -363,18 +693,19 @@ impl Session {
         self.world.moment()
     }
 
-    /// Takes the next boundary of the run: one step of physics, then the program.
+    /// Takes the next boundary of the run: one step of physics, then a look at the events.
     ///
-    /// Every call that gives a boundary has taken one step: the boundary at the start, where
-    /// the program first sees the world, is [`Session::boundary_at_start`]. `None`: the run
-    /// does not go on; [`Session::state`] says why. A run
-    /// that stalled on the calculator stays stalled until [`Session::retry_after_stall`].
+    /// Every call that gives a boundary has taken one step: the boundary at the start is
+    /// [`Session::boundary_at_start`]. `None`: the run does not go on; [`Session::state`]
+    /// says why. A run that paused on an event stays paused until [`Session::resume`], and
+    /// one that stalled on the calculator stays stalled until
+    /// [`Session::retry_after_stall`].
     pub fn next_boundary(&mut self) -> Option<Boundary> {
         if !self.run.state.is_running() {
             return None;
         }
         match self.advance() {
-            Ok(events) => Some(self.run_program_at_boundary(events)),
+            Ok(events) => Some(self.look_at_boundary(events)),
             Err(stall) => {
                 self.run.events.push(stall.event.clone());
                 self.run.state = RunState::Stalled {
@@ -383,13 +714,72 @@ impl Session {
                 Some(Boundary {
                     at: self.world.moment(),
                     events: vec![stall.event],
-                    triggered: Vec::new(),
                     applied: Vec::new(),
                     errors: Vec::new(),
                     run: self.run.state.clone(),
                 })
             }
         }
+    }
+
+    /// Runs for a time of the world, or until the run does not go on, whichever comes
+    /// first, and says what happened on the way.
+    ///
+    /// The time is counted from now. This is the way to run without taking every boundary
+    /// by hand, and it always comes back: a run that no event pauses stops when the time is
+    /// up.
+    ///
+    /// Refused: a run that does not go on (it is paused, stalled or failed: the refusal says
+    /// what to do), a time that is not positive.
+    pub fn run_for(&mut self, duration: Duration) -> Result<RunReport> {
+        let duration_fs = duration.in_femtoseconds();
+        if !(duration_fs.is_finite() && duration_fs > 0.0) {
+            return Err(Error::action("run: `for` must be a positive time"));
+        }
+        let cannot_run = |what_to_do: String| Err(Error::action(what_to_do).not_now());
+        match &self.run.state {
+            RunState::Running => {}
+            RunState::Paused { on } => {
+                return cannot_run(format!(
+                    "run: the run is paused on {}: look at the world, act if you want, and \
+                     `resume` it first",
+                    on.join(", ")
+                ))
+            }
+            RunState::Stalled { failure } => {
+                return cannot_run(format!(
+                    "run: the run stalled on the calculator ({failure}): change a setting of \
+                     the calculator with `set` and `retry` first"
+                ))
+            }
+            RunState::Failed { failure } => {
+                return cannot_run(format!("run: the run failed and cannot go on: {failure}"))
+            }
+        }
+
+        let from = self.world.moment();
+        let mut report = RunReport {
+            from,
+            at: from,
+            steps: 0,
+            events: Vec::new(),
+            applied: Vec::new(),
+            errors: Vec::new(),
+            run: RunState::Running,
+        };
+        while let Some(boundary) = self.next_boundary() {
+            report.steps += 1;
+            report.events.extend(boundary.events);
+            report.applied.extend(boundary.applied);
+            report.errors.extend(boundary.errors);
+            let time_is_up = time_has_come(boundary.at.time_fs - from.time_fs, duration_fs);
+            if time_is_up {
+                break;
+            }
+        }
+        report.at = self.world.moment();
+        report.run = self.run.state.clone();
+        Ok(report)
     }
 
     /// Lets a run that stalled on the calculator go on: the next boundary tries the same
@@ -407,7 +797,8 @@ impl Session {
     pub fn observe(&mut self, query: &Query) -> Result<Answer> {
         // What is about the session, the session answers; the rest is about the world.
         match query {
-            Query::Run => return Ok(self.describe_run()),
+            Query::Status => return Ok(self.describe_run()),
+            Query::Calculator => return Ok(self.describe_calculator()),
             Query::Molecules => {
                 let names = self.molecules.keys().cloned().collect();
                 return Ok(Answer::plain(Found::Names(names)));
@@ -430,7 +821,6 @@ impl Session {
         by: &str,
         want_report: bool,
     ) -> Result<Intervention> {
-        self.refuse_names_of_the_program(action)?;
         let applied = self.apply(action, by, want_report)?;
         Ok(Intervention {
             at: self.world.moment(),
@@ -438,28 +828,6 @@ impl Session {
             events: applied.events,
             report: applied.outcome.report,
         })
-    }
-
-    /// Refuses a live action that takes a name the program of the run gives: a mark it
-    /// makes, a fragment it adds. The one who is refused can choose another name; the
-    /// program, finding its name taken, could only fail.
-    fn refuse_names_of_the_program(&self, action: &Action) -> Result<()> {
-        match action {
-            Action::Mark(mark) if self.program.makes_mark(&mark.name) => {
-                Err(Error::action(format!(
-                    "mark: the program of this run makes the mark \"{}\": choose another name",
-                    mark.name
-                )))
-            }
-            Action::Add(add) => match &add.fragment_name {
-                Some(name) if self.program.names_fragment(name) => Err(Error::action(format!(
-                    "add: the program of this run adds a fragment called \"{name}\": choose \
-                     another name"
-                ))),
-                _ => Ok(()),
-            },
-            _ => Ok(()),
-        }
     }
 
     pub fn frame(&self) -> Frame {
@@ -537,17 +905,29 @@ impl Session {
         Some(calculation.potential_energy)
     }
 
-    /// The answer to the query `run`.
+    /// The answer to the query `calculator`.
+    fn describe_calculator(&self) -> Answer {
+        let kind = self.calculators.kind();
+        Answer::plain(Found::Calculator(CalculatorDescription {
+            name: kind.name().to_string(),
+            about: kind.about().to_string(),
+            settings: self.world.model.calculator.settings.clone(),
+            may_be_set: crate::shape::schema_of(kind.settings()),
+            engine_has: self.calculator_names.clone(),
+        }))
+    }
+
+    /// The answer to the query `status`.
     fn describe_run(&self) -> Answer {
         Answer::plain(Found::Run(RunDescription {
             state: self.run.state.clone(),
             started: self.run.started_at,
-            marks: self.run.marks.clone(),
-            has_an_end: self.has_an_end(),
+            happened: self.run.happened.clone(),
+            waiting_for: self.names_waited_for(),
         }))
     }
 
-    /// The world as a scenario with an empty program: hand it on, or start from it again.
+    /// The world as a scenario with no events: hand it on, or start from it again.
     pub fn save_world(&self) -> WrittenScenario {
         let world = &self.world;
         WrittenScenario {
@@ -557,7 +937,8 @@ impl Session {
             molecules: self.molecules.clone(),
             world: Some(world.to_section()),
             setup: None,
-            program: WrittenProgram::default(),
+            events: Vec::new(),
+            replay: Vec::new(),
             meta: WrittenMeta {
                 about: None,
                 parameters: None,
@@ -572,19 +953,17 @@ impl Session {
 
     /// The history of the run as a scenario: what it began with, and every action applied
     /// since, resolved, at its time. Running it gives the same run without interpreting
-    /// anything again.
+    /// anything again, and pauses where this run stands now, on the event
+    /// [`END_OF_THE_JOURNAL`].
     pub fn journal(&self) -> WrittenScenario {
         let run = &self.run;
-        let steps = run
+        let replay = run
             .entries_after_setup()
             .iter()
             .map(|entry| WrittenStep {
-                // Times in a program are counted from the start of the run.
+                // Times in a journal are counted from the start of the run.
                 at: Duration::femtoseconds(entry.at.time_fs - run.started_at.time_fs),
-                action: match &entry.done {
-                    Done::Action(resolved) => WrittenAction::Resolved(resolved.clone()),
-                    Done::Mark(name) => WrittenAction::mark(name),
-                },
+                action: entry.action.clone(),
                 by: entry.by.clone(),
             })
             .collect();
@@ -598,12 +977,14 @@ impl Session {
             molecules: NamedMolecules::new(),
             world: run.beginning.world.clone(),
             setup: (!starts_from_a_world).then(|| run.beginning.setup.clone()),
-            program: WrittenProgram {
-                end: Some(WrittenEnd {
-                    at: Duration::femtoseconds(self.world.time_fs - run.started_at.time_fs),
-                }),
-                steps,
-            },
+            events: vec![WrittenEvent {
+                name: END_OF_THE_JOURNAL.to_string(),
+                when: WrittenElapsed {
+                    elapsed: Duration::femtoseconds(self.world.time_fs - run.started_at.time_fs),
+                },
+                pause: true,
+            }],
+            replay,
             meta: WrittenMeta {
                 about: Some("a journal: the actions applied, resolved, at their times"),
                 parameters: Some(run.beginning.parameters.clone()),
@@ -650,39 +1031,16 @@ impl Session {
         Ok(events_of_change(world, &bonds_before, &composition_before))
     }
 
-    /// Applies an action of the program, or a live one. What it resolved to is written into
-    /// the journal, and the bonds it made or broke into the events.
+    /// Applies an action: a live one, or one of a journal that is replayed. What it
+    /// resolved to is written into the journal, and the bonds it made or broke into the
+    /// events.
     fn apply(&mut self, action: &Action, by: &str, want_report: bool) -> Result<Applied> {
         let at = self.world.moment();
-        let entry = |done: Done| JournalEntry {
+        let entry = |action: ResolvedAction| JournalEntry {
             at,
             by: by.to_string(),
-            done,
+            action,
         };
-
-        if let Action::Mark(mark) = action {
-            // A mark names one moment. Made again it would name nothing new, and whoever
-            // made it would not know.
-            if let Some(made) = self.run.marks.get(&mark.name) {
-                let made_already = Error::action(format!(
-                    "mark: \"{}\" was made at {} fs: a mark is made once",
-                    mark.name, made.time_fs
-                ));
-                // Nothing is wrong with the request: the moment is named already.
-                return Err(made_already.not_now());
-            }
-            self.run.marks.insert(mark.name.clone(), at);
-            let entries = vec![entry(Done::Mark(mark.name.clone()))];
-            self.run.journal.extend(entries.iter().cloned());
-            return Ok(Applied {
-                outcome: Outcome {
-                    resolved: Vec::new(),
-                    report: None,
-                },
-                entries,
-                events: Vec::new(),
-            });
-        }
 
         let bonds_before = self.world.bonds().clone();
         let composition_before = composition_of(&self.world, &bonds_before);
@@ -699,7 +1057,7 @@ impl Session {
         let entries: Vec<JournalEntry> = outcome
             .resolved
             .iter()
-            .map(|resolved| entry(Done::Action(resolved.clone())))
+            .map(|resolved| entry(resolved.clone()))
             .collect();
         self.run.journal.extend(entries.iter().cloned());
         let mut events = events_of_change(&self.world, &bonds_before, &composition_before);
@@ -726,201 +1084,171 @@ impl Session {
         })
     }
 
-    /// Lets the program act at the boundary the world stands at.
-    fn run_program_at_boundary(&mut self, events: Vec<Event>) -> Boundary {
+    /// What happens at the boundary the world stands at, after the step that led to it:
+    /// the journal that is replayed does what it did here, and the events are looked at.
+    fn look_at_boundary(&mut self, events: Vec<Event>) -> Boundary {
         self.run.events.extend(events.iter().cloned());
         let mut boundary = Boundary {
             at: self.world.moment(),
             events,
-            triggered: Vec::new(),
             applied: Vec::new(),
             errors: Vec::new(),
             run: RunState::Running,
         };
 
-        let program = Arc::clone(&self.program);
-        for (number, program_step) in program.steps.iter().enumerate() {
-            if self.run.progress[number].state == StepState::Over {
-                continue;
+        let looked = self
+            .replay_at_boundary(&mut boundary)
+            .and_then(|()| self.look_for_events(&mut boundary));
+        match looked {
+            Ok(paused_on) if !paused_on.is_empty() => {
+                self.run.state = RunState::Paused { on: paused_on };
             }
-            if let Err(error) = self.run_program_step(number, program_step, &mut boundary) {
-                // An action of the program could not be carried out, or a condition could
-                // not be asked of this world: the run cannot go on. The error says where.
-                let message = format!("program.steps[{number}].{}", error.message);
-                boundary.errors.push(message.clone());
-                self.run.state = RunState::Failed { failure: message };
-                break;
+            Ok(_) => {}
+            // The run cannot go on. The error says where.
+            Err(error) => {
+                boundary.errors.push(error.message.clone());
+                self.run.state = RunState::Failed {
+                    failure: error.message,
+                };
             }
-        }
-
-        let end_counts = !self.run.past_the_end;
-        let end_has_come = end_counts
-            && program.end.as_ref().is_some_and(|end| {
-                end.is_reached(
-                    &self.run.marks,
-                    self.run.started_at.time_fs,
-                    self.world.time_fs,
-                )
-            });
-        if end_has_come && self.run.state.is_running() {
-            self.run.state = RunState::Ended;
         }
         boundary.run = self.run.state.clone();
         boundary
     }
 
-    /// Does one step of the program if its time or its condition has come.
-    fn run_program_step(
-        &mut self,
-        number: usize,
-        program_step: &ProgramStep,
-        boundary: &mut Boundary,
-    ) -> Result<()> {
-        let now_fs = self.world.time_fs;
-        let since_start_fs = now_fs - self.run.started_at.time_fs;
-        let actions = &program_step.actions;
-        let author = program_step.by.as_deref().unwrap_or("scenario");
-        match &program_step.trigger {
-            Trigger::AtTime { at_fs } => {
-                if time_has_come(since_start_fs, *at_fs) {
-                    self.run.progress[number].state = StepState::Over;
-                    self.apply_all(number, actions, "do", author, boundary)?;
-                }
+    /// Does the entries of the replayed journal whose time has come.
+    ///
+    /// A resolved action is exact. If it does not fit the world, the world is not the one
+    /// it was resolved for, and a replay that went on without it would be another run: the
+    /// error stops this one.
+    fn replay_at_boundary(&mut self, boundary: &mut Boundary) -> Result<()> {
+        let since_start_fs = self.world.time_fs - self.run.started_at.time_fs;
+        while self.replayed < self.replay.len() {
+            let number = self.replayed;
+            if !time_has_come(since_start_fs, self.replay[number].at_fs) {
+                break;
             }
-            Trigger::AfterMark { mark, plus_fs } => {
-                let time_of_mark = self.run.marks.get(mark).map(|made| made.time_fs);
-                if time_of_mark.is_some_and(|made_fs| time_has_come(now_fs - made_fs, *plus_fs)) {
-                    self.run.progress[number].state = StepState::Over;
-                    self.apply_all(number, actions, "do", author, boundary)?;
-                }
-            }
-            Trigger::When {
-                condition,
-                once,
-                deadline,
-            } => {
-                let progress = &mut self.run.progress[number];
-                let mut troubles = Vec::new();
-                let seen = condition
-                    .look(
-                        &self.world,
-                        self.calculation.as_ref(),
-                        &mut self.calculators,
-                        &mut progress.since,
-                        "",
-                        &mut troubles,
-                    )
-                    .map_err(|error| error.in_context("when"))?;
-                // A trouble that lasts is reported when it begins, not at every boundary.
-                if troubles != progress.troubles {
-                    let place = format!("program.steps[{number}].when");
-                    for trouble in &troubles {
-                        boundary.errors.push(format!("{place}: {trouble}"));
-                    }
-                    progress.troubles = troubles;
-                }
-
-                // The earliest moment any part of the condition began to hold.
-                let began_at =
-                    progress
-                        .since
-                        .values()
-                        .copied()
-                        .fold(boundary.at, |earliest, moment| {
-                            if moment.time_fs < earliest.time_fs {
-                                moment
-                            } else {
-                                earliest
-                            }
-                        });
-                let deadline_has_passed = deadline
-                    .as_ref()
-                    .is_some_and(|deadline| time_has_come(since_start_fs, deadline.within_fs));
-                let repeats = !*once;
-                let (state, due) = after_a_look(progress.state, seen, repeats, deadline_has_passed);
-                progress.state = state;
-
-                match (due, deadline) {
-                    (Due::Nothing, _) => {}
-                    (Due::TheStep, _) => {
-                        boundary.triggered.push(Triggered {
-                            condition: number,
-                            began_at: Some(began_at),
-                            deadline_passed: false,
-                        });
-                        self.apply_all(number, actions, "do", author, boundary)?;
-                    }
-                    (Due::TheElse, Some(deadline)) => {
-                        boundary.triggered.push(Triggered {
-                            condition: number,
-                            began_at: None,
-                            deadline_passed: true,
-                        });
-                        self.apply_all(number, &deadline.otherwise, "else", author, boundary)?;
-                    }
-                    (Due::TheElse, None) => unreachable!("no deadline has passed without one"),
-                }
-            }
+            self.replayed += 1;
+            let step = self.replay[number].clone();
+            let applied = self
+                .apply(&step.action, &step.by, false)
+                .map_err(|error| error.in_context(&format!("replay[{number}].do")))?;
+            boundary.applied.extend(applied.entries);
+            boundary.events.extend(applied.events);
         }
         Ok(())
     }
 
-    /// Applies the actions of a step of the program: those of its `do` or of its `else`,
-    /// which `list` names. An action that cannot be done is refused with its place.
+    /// Looks at every event that has not happened, in their order. Those whose condition
+    /// holds have happened: they are recorded and reported. Returns the names of those that
+    /// pause the run.
     ///
-    /// A program cannot be told "no" and try something else, as a person or an agent can.
-    /// So an action that cannot be done as the world is now (the mark is made already, the
-    /// atom has left) is left out and reported, and the run goes on. An action that is a
-    /// mistake, or one the calculator failed on, stops the run.
-    fn apply_all(
-        &mut self,
-        step: usize,
-        actions: &[Action],
-        list: &str,
-        by: &str,
-        boundary: &mut Boundary,
-    ) -> Result<()> {
-        for (number, action) in actions.iter().enumerate() {
-            let place = if actions.len() == 1 {
-                list.to_string()
-            } else {
-                format!("{list}[{number}]")
+    /// An event whose condition cannot be told (the calculator failed, an atom it asks
+    /// about has left) does not happen, and says so once. One that asks what cannot be
+    /// asked of this world at all is an error, and the run does not go on.
+    fn look_for_events(&mut self, boundary: &mut Boundary) -> Result<Vec<String>> {
+        let at = self.world.moment();
+        let mut paused_on = Vec::new();
+        let mut still_waiting = Vec::new();
+
+        // The loop stops at a mistake; whatever it has not come to stays in this iterator.
+        let mut not_looked_at = std::mem::take(&mut self.waiting).into_iter();
+        let mut mistake = None;
+        for mut waiting in not_looked_at.by_ref() {
+            let place = format!("event \"{}\"", waiting.event.name);
+            let run_so_far = RunSoFar {
+                started_fs: self.run.started_at.time_fs,
+                happened: &self.run.happened,
             };
-            match self.apply(action, by, false) {
-                Ok(applied) => {
-                    boundary.applied.extend(applied.entries);
-                    boundary.events.extend(applied.events);
+            let mut troubles = Vec::new();
+            let looked = waiting.event.condition.look(
+                &self.world,
+                &run_so_far,
+                self.calculation.as_ref(),
+                &mut self.calculators,
+                &mut waiting.since,
+                "",
+                &mut troubles,
+            );
+            let seen = match looked {
+                Ok(seen) => seen,
+                Err(error) => {
+                    mistake = Some(error.in_context(&place));
+                    still_waiting.push(waiting);
+                    break;
                 }
-                // A resolved action is exact: if it does not fit, the world is not the one it
-                // was resolved for, and a journal that went on would be another run.
-                Err(error)
-                    if error.consequence == Consequence::NotNow
-                        && !matches!(action, Action::Resolved(_)) =>
-                {
-                    let left_out =
-                        format!("program.steps[{step}].{place}: left out: {}", error.message);
-                    boundary.errors.push(left_out);
+            };
+            // A trouble that lasts is reported when it begins, not at every boundary.
+            if troubles != waiting.troubles {
+                for trouble in &troubles {
+                    boundary.errors.push(format!("{place}: {trouble}"));
                 }
-                Err(error) => return Err(error.in_context(&place)),
+                waiting.troubles = troubles;
+            }
+            if seen != Seen::Holds {
+                still_waiting.push(waiting);
+                continue;
+            }
+
+            // The earliest moment a part of the condition that had to hold began to.
+            let held_since = waiting.since.values().copied().reduce(|earliest, moment| {
+                if moment.time_fs < earliest.time_fs {
+                    moment
+                } else {
+                    earliest
+                }
+            });
+            let name = waiting.event.name;
+            let happened = Event {
+                at,
+                kind: EventKind::Named {
+                    name: name.clone(),
+                    held_since,
+                },
+            };
+            self.run.events.push(happened.clone());
+            boundary.events.push(happened);
+            self.run.happened.insert(name.clone(), at);
+            if waiting.event.pauses {
+                paused_on.push(name);
             }
         }
-        Ok(())
+        // Those not looked at because of a mistake before them are waited for still.
+        still_waiting.extend(not_looked_at);
+        self.waiting = still_waiting;
+
+        match mistake {
+            Some(error) => Err(error),
+            None => Ok(paused_on),
+        }
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    use crate::calculator::{Computed, Request};
+    use crate::calculator::{Calculator, Computed, MadeBy, Request};
+    use crate::fields::Fields;
     use crate::integrate::tests::Springs;
     use crate::parameters::ParameterValues;
     use crate::quantity::written::{angstrom, fs, kcal_mol, kelvin};
     use crate::scenario::tests::two_hydrogens;
+    use crate::shape::{Field, Kind};
     use crate::units::angstrom_to_bohr;
     use serde_json::{json, Value};
 
+    /// An engine whose calculator `springs` is made by this function.
+    pub(crate) fn engine_on<F>(make: F) -> Engine
+    where
+        F: Fn() -> Box<dyn Calculator> + Send + Sync + 'static,
+    {
+        let mut engine = Engine::new();
+        engine.register_calculator(MadeBy("springs", make)).unwrap();
+        engine
+    }
+
     fn engine() -> Engine {
-        Engine::new(|| Box::new(Springs::new())).with_build_name("springs")
+        engine_on(|| Box::new(Springs::new())).with_build_name("springs")
     }
 
     fn start_with(written: &Value, given: &[(&str, f64)]) -> Result<Session> {
@@ -935,12 +1263,35 @@ mod tests {
         start_with(written, &[]).unwrap()
     }
 
-    fn run_to_the_end(session: &mut Session) -> Vec<Boundary> {
+    fn run_until_it_stops(session: &mut Session) -> Vec<Boundary> {
         let mut boundaries = Vec::new();
         while let Some(boundary) = session.next_boundary() {
             boundaries.push(boundary);
         }
         boundaries
+    }
+
+    /// An event that pauses the run when it has gone on for this many femtoseconds.
+    fn time_is_up(femtoseconds: i64) -> Value {
+        json!({ "name": "time is up", "when": { "elapsed": fs(femtoseconds) }, "pause": true })
+    }
+
+    /// The names of the events that have happened, with their times, in the order of time.
+    fn happened(session: &Session) -> Vec<(String, f64)> {
+        let mut happened: Vec<(String, f64)> = session
+            .run()
+            .happened()
+            .iter()
+            .map(|(name, at)| (name.clone(), at.time_fs))
+            .collect();
+        happened.sort_by(|first, second| first.1.total_cmp(&second.1));
+        happened
+    }
+
+    fn paused_on(names: &[&str]) -> RunState {
+        RunState::Paused {
+            on: names.iter().map(|name| name.to_string()).collect(),
+        }
     }
 
     fn query(written: Value) -> Query {
@@ -953,13 +1304,17 @@ mod tests {
 
     fn gap(session: &mut Session) -> f64 {
         let answer = session
-            .observe(&query(json!(["distance", "left", "right"])))
+            .observe(&query(
+                json!({ "query": "distance", "from": "left", "to": "right" }),
+            ))
             .unwrap();
         answer.written()["amount"].as_f64().unwrap()
     }
 
     fn push_left_at_right() -> Action {
-        action(json!({ "op": "push", "what": "left", "toward": "right", "energy": kcal_mol(3) }))
+        action(
+            json!({ "action": "push", "what": "left", "toward": "right", "energy": kcal_mol(3) }),
+        )
     }
 
     #[test]
@@ -984,6 +1339,235 @@ mod tests {
         assert!(error.message.contains("outside its range"));
     }
 
+    /// A kind of calculator with a setting of its own, `patience`: springs that count how
+    /// many calculators were made.
+    struct Counted {
+        made: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl CalculatorKind for Counted {
+        fn name(&self) -> &str {
+            "counted"
+        }
+
+        fn about(&self) -> &str {
+            "springs that count how many calculators were made"
+        }
+
+        fn settings(&self) -> &'static [Field] {
+            const SETTINGS: &[Field] = &[Field::required(
+                "patience",
+                Kind::Count,
+                "how many tries it is given; at least 1",
+            )];
+            SETTINGS
+        }
+
+        fn make(&self, fields: &Fields) -> Result<Box<dyn Calculator>> {
+            let patience: u32 = fields.required("patience")?;
+            if patience == 0 {
+                return Err(Error::action(format!(
+                    "{} must be at least 1",
+                    fields.name_of("patience")
+                )));
+            }
+            self.made.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(Box::new(Springs::new()))
+        }
+    }
+
+    /// An engine with the kind `counted`, and the count of the calculators it has made.
+    fn engine_that_counts() -> (Engine, Arc<std::sync::atomic::AtomicUsize>) {
+        let made = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut engine = Engine::new();
+        let kind = Counted {
+            made: Arc::clone(&made),
+        };
+        engine.register_calculator(kind).unwrap();
+        (engine, made)
+    }
+
+    /// The scenario of two hydrogen molecules, computed by this calculator.
+    fn two_hydrogens_computed_by(calculator: Value) -> Value {
+        let mut scenario = two_hydrogens();
+        scenario["model"]["calculator"] = calculator;
+        scenario
+    }
+
+    fn start_on(engine: &Engine, written: &Value) -> Result<Session> {
+        engine.start(Scenario::from_json(written, &ParameterValues::new())?)
+    }
+
+    #[test]
+    fn the_scenario_names_its_calculator_and_the_engine_must_have_it() {
+        let (mut engine, made) = engine_that_counts();
+        assert!(engine.calculator_names().contains(&"counted".to_string()));
+
+        let counted = json!({ "name": "counted", "settings": { "patience": 3 } });
+        let session = start_on(&engine, &two_hydrogens_computed_by(counted)).unwrap();
+        assert_eq!(
+            made.load(std::sync::atomic::Ordering::SeqCst),
+            3,
+            "run, side, view"
+        );
+        // The model says what the world is computed with, as it was written.
+        assert_eq!(session.world().model().calculator.name, "counted");
+
+        // A calculator the engine does not have is refused with those it has.
+        let unknown = json!({ "name": "GFN9", "settings": {} });
+        let refused = start_on(&engine, &two_hydrogens_computed_by(unknown))
+            .err()
+            .unwrap();
+        assert!(
+            refused
+                .message
+                .starts_with("model: calculator.name: no calculator \"GFN9\"; this engine has: "),
+            "{}",
+            refused.message
+        );
+        assert!(refused.message.ends_with("counted"), "{}", refused.message);
+
+        // A name means one calculator: it cannot be registered again.
+        let again = Counted {
+            made: Arc::clone(&made),
+        };
+        let taken = engine.register_calculator(again).unwrap_err();
+        assert_eq!(
+            taken.message,
+            "there is a calculator called \"counted\" already"
+        );
+    }
+
+    #[test]
+    fn the_settings_of_a_calculator_are_its_own_and_it_refuses_what_it_does_not_know() {
+        let (engine, made) = engine_that_counts();
+        let refusal = |settings: Value| {
+            let calculator = json!({ "name": "counted", "settings": settings });
+            let refused = start_on(&engine, &two_hydrogens_computed_by(calculator));
+            refused.err().unwrap().message
+        };
+        assert_eq!(
+            refusal(json!({})),
+            "model: missing field `calculator.settings.patience`"
+        );
+        assert_eq!(
+            refusal(json!({ "patience": 3, "scf_accuracy": 0.1 })),
+            "model: unknown field `calculator.settings.scf_accuracy`; it may have: patience"
+        );
+        assert_eq!(
+            refusal(json!({ "patience": 0 })),
+            "model: calculator.settings.patience must be at least 1"
+        );
+        assert_eq!(made.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        // Another kind has other settings: springs have none.
+        let springs = json!({ "name": "springs", "settings": { "patience": 3 } });
+        let refused = start_with(&two_hydrogens_computed_by(springs), &[]);
+        assert_eq!(
+            refused.err().unwrap().message,
+            "model: unknown field `calculator.settings.patience`; nothing may be written here"
+        );
+    }
+
+    #[test]
+    fn a_setting_changed_in_the_run_makes_the_calculators_anew_or_changes_nothing() {
+        let (engine, made) = engine_that_counts();
+        let made_so_far = || made.load(std::sync::atomic::Ordering::SeqCst);
+        let counted = json!({ "name": "counted", "settings": { "patience": 3 } });
+        let mut session = start_on(&engine, &two_hydrogens_computed_by(counted)).unwrap();
+        let patience =
+            |session: &Session| session.world().model().calculator.settings["patience"].clone();
+        for _ in 0..4 {
+            session.next_boundary().unwrap();
+        }
+
+        // The settings it names change, and the three calculators are made with them.
+        let more =
+            action(json!({ "action": "set", "calculator": { "settings": { "patience": 7 } } }));
+        let done = session.intervene(&more, "ai", false).unwrap();
+        assert_eq!(patience(&session), json!(7));
+        assert_eq!(made_so_far(), 6);
+        assert_eq!(
+            done.resolved[0].to_json(),
+            json!({ "action": "set", "calculator": { "settings": { "patience": 7 } } })
+        );
+        assert!(
+            session.potential_energy().is_none(),
+            "what was computed was computed otherwise"
+        );
+
+        // What the calculator refuses changes nothing: not the model, not the calculators.
+        let refused_changes = [
+            (
+                json!({ "settings": { "patience": 0 } }),
+                "set: calculator.settings.patience must be at least 1",
+            ),
+            (
+                json!({ "settings": { "patiense": 9 } }),
+                "set: unknown field `calculator.settings.patiense`; it may have: patience",
+            ),
+            (
+                json!({ "name": "springs", "settings": {} }),
+                "set: calculator.name cannot be changed in a run: a world computed by another \
+                 calculator is another scenario. Only its settings can be changed",
+            ),
+        ];
+        for (change, message) in refused_changes {
+            // With another change beside it, which must not be made either.
+            let written = json!({
+                "action": "set", "calculator": change, "thermostat": { "temperature": kelvin(900) }
+            });
+            let refused = match Action::from_json(&written) {
+                Ok(action) => session.intervene(&action, "ai", false).unwrap_err(),
+                Err(refused_when_read) => refused_when_read,
+            };
+            assert_eq!(refused.message, message);
+            assert_eq!(patience(&session), json!(7));
+            let thermostat = session.world().model().dynamics.thermostat.clone().unwrap();
+            assert_eq!(thermostat.temperature_kelvin(), 300.0);
+        }
+        assert_eq!(made_so_far(), 6);
+
+        // A change that the model refuses leaves the calculators as they were, too.
+        let bad_step = action(json!({
+            "action": "set", "calculator": { "settings": { "patience": 9 } },
+            "dynamics": { "dt": fs(-1) }
+        }));
+        assert!(session.intervene(&bad_step, "ai", false).is_err());
+        assert_eq!(patience(&session), json!(7));
+
+        // The run goes on, and its journal replays it with the same change at the same time.
+        run_until_it_stops(&mut session);
+        let mut replay = start_on(&engine, &session.journal().to_json()).unwrap();
+        run_until_it_stops(&mut replay);
+        assert_eq!(patience(&replay), json!(7));
+        assert_eq!(replay.world().positions(), session.world().positions());
+        assert_eq!(replay.world().velocities(), session.world().velocities());
+    }
+
+    #[test]
+    fn a_setup_may_change_the_settings_of_the_calculator() {
+        let (engine, made) = engine_that_counts();
+        let counted = json!({ "name": "counted", "settings": { "patience": 3 } });
+        let mut scenario = two_hydrogens_computed_by(counted);
+        let setup = scenario["setup"].as_array_mut().unwrap();
+        setup.push(json!({ "action": "set", "calculator": { "settings": { "patience": 5 } } }));
+        let session = start_on(&engine, &scenario).unwrap();
+        assert_eq!(
+            session.world().model().calculator.settings["patience"],
+            json!(5)
+        );
+        assert_eq!(made.load(std::sync::atomic::Ordering::SeqCst), 6);
+
+        let setup = scenario["setup"].as_array_mut().unwrap();
+        setup.push(json!({ "action": "set", "calculator": { "settings": { "patience": 0 } } }));
+        let refused = start_on(&engine, &scenario).err().unwrap();
+        assert_eq!(
+            refused.message,
+            "setup[4]: set: calculator.settings.patience must be at least 1"
+        );
+    }
+
     #[test]
     fn a_setup_that_cannot_be_carried_out_is_refused_with_the_place() {
         let mut scenario = two_hydrogens();
@@ -996,262 +1580,277 @@ mod tests {
     }
 
     #[test]
-    fn the_run_ends_at_its_time_and_every_boundary_is_a_step() {
+    fn the_run_pauses_on_its_event_and_every_boundary_is_a_step() {
         let mut session = start(&two_hydrogens());
         assert_eq!(session.boundary_at_start().at.step, 0);
-        let boundaries = run_to_the_end(&mut session);
+        assert!(session.is_sure_to_pause());
+        let boundaries = run_until_it_stops(&mut session);
         assert_eq!(
             boundaries[0].at.step, 1,
             "the first boundary taken is one step on"
         );
         assert_eq!(boundaries.len(), 40, "40 steps of 0.5 fs");
-        assert_eq!(boundaries.last().unwrap().run, RunState::Ended);
-        assert_eq!(session.state(), &RunState::Ended);
+        let last = boundaries.last().unwrap();
+        assert_eq!(last.run, paused_on(&["time is up"]));
+        // The event is among what happened at that boundary, by its name.
+        assert_eq!(
+            last.events.last().unwrap().kind,
+            EventKind::Named {
+                name: "time is up".into(),
+                held_since: None
+            }
+        );
+        assert_eq!(session.state(), &paused_on(&["time is up"]));
         assert!((session.world().time_fs() - 20.0).abs() < 1e-9);
-        assert!(session.next_boundary().is_none());
+        assert!(
+            session.next_boundary().is_none(),
+            "a paused run does not go on by itself"
+        );
+        assert!((session.world().time_fs() - 20.0).abs() < 1e-9);
 
-        // A run that has ended can be told to go on: its end no longer counts.
-        assert!(session.go_on_past_the_end());
-        assert!(!session.has_an_end());
+        // Told to, it goes on. The event has happened and does not happen again.
+        assert!(session.resume());
+        assert!(!session.is_sure_to_pause());
         for _ in 0..4 {
             let boundary = session.next_boundary().unwrap();
             assert_eq!(boundary.run, RunState::Running);
         }
+        assert_eq!(happened(&session).len(), 1);
         assert!((session.world().time_fs() - 22.0).abs() < 1e-9);
-        assert!(!session.go_on_past_the_end(), "it had not ended again");
+        assert!(!session.resume(), "it was not paused");
     }
 
     #[test]
     fn two_runs_of_one_scenario_are_the_same_to_the_bit() {
         let mut first = start(&two_hydrogens());
         let mut second = start(&two_hydrogens());
-        run_to_the_end(&mut first);
-        run_to_the_end(&mut second);
+        run_until_it_stops(&mut first);
+        run_until_it_stops(&mut second);
         assert_eq!(first.world().positions(), second.world().positions());
         assert_eq!(first.world().velocities(), second.world().velocities());
         assert_eq!(first.run().events(), second.run().events());
     }
 
     #[test]
-    fn the_program_acts_at_times_on_conditions_and_after_marks() {
+    fn events_happen_on_conditions_and_after_one_another_and_pause_if_they_say_so() {
         let mut scenario = two_hydrogens();
-        scenario["program"] = json!({
-            "end": { "any": [{ "after_mark": "late", "plus": fs(10) }, { "at": fs(500) }] },
-            "steps": [
-                {
-                    "when": { "ask": ["distance", "left", "right"], "below": angstrom(0.01) },
-                    "within": fs(20),
-                    "do": { "op": "mark", "name": "impossible" },
-                    "else": { "op": "mark", "name": "late" }
-                },
-                { "after_mark": "late", "plus": fs(5), "do": { "op": "set", "thermostat": null } },
-                { "at": fs(2), "do": { "op": "set", "thermostat": { "temperature": kelvin(500) } } }
+        scenario["events"] = json!([
+            {
+                "name": "impossible", "pause": true,
+                "when": { "ask": { "query": "distance", "from": "left", "to": "right" }, "below": angstrom(0.01) }
+            },
+            {
+                // The two atoms are bonded from the start: it has held for 3 fs at 3 fs.
+                "name": "bonded", "pause": false,
+                "when": { "ask": { "query": "bond", "between": ["H1", "H2"] }, "is": true, "hold": fs(3) }
+            },
+            { "name": "later", "pause": true, "when": { "after": "bonded", "plus": fs(5) } },
+            { "name": "same time", "pause": true, "when": { "after": "later", "plus": fs(0) } },
+            time_is_up(500)
+        ]);
+        let mut session = start(&scenario);
+        let boundaries = run_until_it_stops(&mut session);
+
+        // An event that does not pause is recorded and the run goes on.
+        let at_three = boundaries.iter().find(|b| b.at.time_fs == 3.0).unwrap();
+        assert_eq!(at_three.run, RunState::Running);
+        assert_eq!(
+            at_three.events.last().unwrap().kind,
+            EventKind::Named {
+                name: "bonded".into(),
+                held_since: Some(Moment {
+                    step: 0,
+                    time_fs: 0.0
+                })
+            }
+        );
+
+        // Two that pause at one boundary are both said.
+        assert_eq!(session.state(), &paused_on(&["later", "same time"]));
+        assert_eq!(session.world().time_fs(), 8.0);
+        assert_eq!(
+            happened(&session),
+            [
+                ("bonded".to_string(), 3.0),
+                ("later".to_string(), 8.0),
+                ("same time".to_string(), 8.0)
             ]
-        });
-        let mut session = start(&scenario);
-        let boundaries = run_to_the_end(&mut session);
-
-        let acted: Vec<String> = boundaries
-            .iter()
-            .filter(|boundary| !boundary.applied.is_empty())
-            .map(|boundary| format!("{}", boundary.at.time_fs))
-            .collect();
-        assert_eq!(acted, ["2", "20", "25"]);
-        assert!(
-            (session.world().time_fs() - 30.0).abs() < 1e-9,
-            "ten femtoseconds after the mark"
         );
-        assert!(session.world().model().dynamics.thermostat.is_none());
-        let marks = session.run().marks();
-        assert!(marks.contains_key("late") && !marks.contains_key("impossible"));
-
-        let deadline = boundaries
+        assert_eq!(session.names_waited_for(), ["impossible", "time is up"]);
+        // The named events are in the run's events with the bonds and the compositions.
+        let named = session
+            .run()
+            .events()
             .iter()
-            .find(|boundary| !boundary.triggered.is_empty())
+            .filter(|event| matches!(event.kind, EventKind::Named { .. }))
+            .count();
+        assert_eq!(named, 3);
+
+        // Nothing was done to the world: the journal has the building of it and no more.
+        assert!(session.run().entries_after_setup().is_empty());
+        assert!(boundaries
+            .iter()
+            .all(|boundary| boundary.applied.is_empty()));
+    }
+
+    #[test]
+    fn an_event_that_holds_at_the_start_happens_at_the_start() {
+        let mut scenario = two_hydrogens();
+        scenario["events"] = json!([{
+            "name": "bonded", "pause": true,
+            "when": { "ask": { "query": "bond", "between": ["H1", "H2"] }, "is": true }
+        }]);
+        let mut session = start(&scenario);
+        assert_eq!(session.boundary_at_start().run, paused_on(&["bonded"]));
+        assert!(session.next_boundary().is_none(), "paused before any step");
+        assert!(session.resume());
+        assert_eq!(session.next_boundary().unwrap().at.step, 1);
+    }
+
+    #[test]
+    fn whoever_drives_the_run_acts_on_what_the_pause_shows() {
+        // What is to be done in the middle of a run is done by whoever looks at a pause.
+        let mut scenario = two_hydrogens();
+        scenario["events"] = json!([
+            { "name": "a while", "when": { "elapsed": fs(5) }, "pause": true },
+            time_is_up(10)
+        ]);
+        let mut session = start(&scenario);
+        run_until_it_stops(&mut session);
+        assert_eq!(session.state(), &paused_on(&["a while"]));
+
+        // Paused, the world is asked about and acted on as at any boundary.
+        assert!(gap(&mut session) > 0.0);
+        session
+            .intervene(&push_left_at_right(), "ai", false)
             .unwrap();
-        assert!(deadline.triggered[0].deadline_passed);
-    }
-
-    #[test]
-    fn a_deadline_that_was_met_does_not_do_its_else() {
-        let mut scenario = two_hydrogens();
-        // The two atoms are bonded from the start, so the condition comes true at once and
-        // then goes on holding. The step repeats, so it is still there at 4 fs; but the
-        // condition never "becomes true again", and at 4 fs it is not firing.
-        scenario["program"] = json!({
-            "end": { "at": fs(10) },
-            "steps": [{
-                "when": { "ask": ["bond", "H1", "H2"], "is": true },
-                "repeat": true,
-                "within": fs(4),
-                "do": { "op": "set", "thermostat": { "temperature": kelvin(350) } },
-                "else": { "op": "mark", "name": "never seen" }
-            }]
-        });
-        let mut session = start(&scenario);
-        let boundaries = run_to_the_end(&mut session);
-
-        let thermostat = session.world().model().dynamics.thermostat.clone().unwrap();
-        assert_eq!(thermostat.temperature_kelvin(), 350.0, "the step was done");
-        let marks = session.run().marks();
-        assert!(
-            !marks.contains_key("never seen"),
-            "the condition came in time"
+        assert_eq!(
+            session.state(),
+            &paused_on(&["a while"]),
+            "acting does not resume"
         );
-        let missed = boundaries
-            .iter()
-            .flat_map(|boundary| &boundary.triggered)
-            .any(|triggered| triggered.deadline_passed);
-        assert!(!missed);
+
+        assert!(session.resume());
+        run_until_it_stops(&mut session);
+        assert_eq!(session.state(), &paused_on(&["time is up"]));
+        assert_eq!(session.world().time_fs(), 10.0);
+        // What was done at the pause is in the journal at its time.
+        let done = session.run().entries_after_setup();
+        assert_eq!(done.len(), 1);
+        assert_eq!(done[0].at.time_fs, 5.0);
     }
 
     #[test]
-    fn an_action_of_the_program_that_cannot_be_done_fails_the_run() {
+    fn events_can_be_looked_for_and_given_up_while_the_run_goes() {
         let mut scenario = two_hydrogens();
-        // Every name is one the world has, but nothing can be pushed at itself.
-        scenario["program"] = json!({
-            "end": { "at": fs(20) },
-            "steps": [{
-                "at": fs(2),
-                "do": { "op": "push", "what": "left", "toward": "left", "energy": kcal_mol(3) }
-            }]
-        });
+        scenario["events"] = json!([]);
         let mut session = start(&scenario);
-        let boundaries = run_to_the_end(&mut session);
-
-        let last = boundaries.last().unwrap();
-        assert_eq!(last.at.time_fs, 2.0);
-        assert!(matches!(last.run, RunState::Failed { .. }));
-        // The failure says which step of the program it was, and which action.
-        let RunState::Failed { failure } = &last.run else {
-            panic!("the run failed");
+        assert!(!session.is_sure_to_pause());
+        // An event is read knowing the events the run has, as a host that speaks JSON does.
+        let watch = |session: &mut Session, written: Value| -> Result<()> {
+            let event = crate::api::read_event(session, &written)?;
+            session.watch(event)
         };
-        assert_eq!(failure, "program.steps[0].do: push: the two sets overlap");
-        assert_eq!(&last.errors[0], failure);
+
+        for _ in 0..4 {
+            session.next_boundary().unwrap();
+        }
+        // It holds already. It is looked at when the next boundary is taken.
+        let bonded = json!({
+            "name": "bonded", "pause": true, "when": { "ask": { "query": "bond", "between": ["H1", "H2"] }, "is": true }
+        });
+        watch(&mut session, bonded.clone()).unwrap();
+        assert_eq!(session.state(), &RunState::Running);
+        let next = session.next_boundary().unwrap();
+        assert_eq!(next.run, paused_on(&["bonded"]));
+        assert_eq!(next.at.time_fs, 2.5);
+
+        // A name tells one moment of the run: it is not given twice, happened or not.
+        let twice = watch(&mut session, bonded).unwrap_err();
         assert!(
-            session.next_boundary().is_none(),
-            "a failed run does not go on"
+            twice
+                .message
+                .starts_with("event: there is an event called \"bonded\" already"),
+            "{}",
+            twice.message
         );
+        // The atoms and fragments it asks about are those of the world as it is.
+        let close = json!({
+            "name": "close", "pause": true,
+            "when": { "ask": { "query": "distance", "from": "lefft", "to": "right" }, "below": angstrom(1) }
+        });
+        let slip = watch(&mut session, close).unwrap_err();
         assert!(
-            !session.retry_after_stall(),
-            "and there is nothing to retry"
+            slip.message.starts_with(
+                "event \"close\".when: \"lefft\" is neither an atom nor a fragment of the world."
+            ),
+            "{}",
+            slip.message
         );
+        // `elapsed` is counted from the start of the run, whenever the event was given.
+        watch(&mut session, time_is_up(4)).unwrap();
+        // An event may wait for another event of this run, and for no other.
+        let later = json!({
+            "name": "later", "pause": true, "when": { "after": "time is up", "plus": fs(1) }
+        });
+        watch(&mut session, later).unwrap();
+        let after_nobody = json!({
+            "name": "never", "pause": true, "when": { "after": "nobody", "plus": fs(1) }
+        });
+        let refused = watch(&mut session, after_nobody).unwrap_err();
+        assert!(
+            refused.message.contains(
+                "\"nobody\" is not: the events before this one are: bonded, time is up, later"
+            ),
+            "{}",
+            refused.message
+        );
+
+        // Giving up: not what happened, not what another waits for, not what is not there.
+        let happened_already = session.stop_watching("bonded").unwrap_err();
+        assert_eq!(
+            happened_already.message,
+            "\"bonded\" happened at 2.5 fs: it is no longer looked for"
+        );
+        let waited_for = session.stop_watching("time is up").unwrap_err();
+        assert_eq!(
+            waited_for.message,
+            "\"later\" waits for \"time is up\": stop looking for that one first"
+        );
+        let unknown = session.stop_watching("laterr").unwrap_err();
+        assert_eq!(
+            unknown.message,
+            "no event is called \"laterr\"; those looked for are: time is up, later"
+        );
+        session.stop_watching("later").unwrap();
+
+        assert!(session.resume());
+        run_until_it_stops(&mut session);
+        assert_eq!(session.state(), &paused_on(&["time is up"]));
+        assert_eq!(session.world().time_fs(), 4.0);
+        session.resume();
+        for _ in 0..10 {
+            assert_eq!(session.next_boundary().unwrap().run, RunState::Running);
+        }
     }
 
     #[test]
-    fn a_program_that_is_wrong_from_the_start_does_not_start() {
+    fn an_event_about_what_the_world_does_not_have_does_not_start() {
         let mut scenario = two_hydrogens();
         // "lefft" is a slip of the pen: the world has "left".
-        scenario["program"] = json!({
-            "end": { "at": fs(20) },
-            "steps": [
-                { "at": fs(1), "do": { "op": "mark", "name": "started" } },
-                {
-                    "when": { "ask": ["distance", "lefft", "right"], "below": angstrom(1) },
-                    "within": fs(4),
-                    "do": { "op": "mark", "name": "close" },
-                    "else": { "op": "mark", "name": "never close" }
-                }
-            ]
-        });
-        // Whoever starts it is told: there is no session that is dead already.
+        scenario["events"] = json!([
+            time_is_up(20),
+            {
+                "name": "close", "pause": true,
+                "when": { "ask": { "query": "distance", "from": "lefft", "to": "right" }, "below": angstrom(1) }
+            }
+        ]);
+        // Whoever starts it is told: there is no run that waits for what never comes.
         let refused = start_with(&scenario, &[]).err().unwrap();
-        assert!(
-            refused
-                .message
-                .starts_with("program.steps[1].when: \"lefft\" is neither an atom nor a fragment"),
-            "{}",
-            refused.message
-        );
-        assert!(
-            refused.message.contains("neither an atom nor a fragment"),
-            "{}",
-            refused.message
-        );
-    }
-
-    #[test]
-    fn the_names_a_program_gives_are_its_own() {
-        let mut scenario = two_hydrogens();
-        scenario["program"] = json!({
-            "end": { "at": fs(4) },
-            "steps": [
-                { "at": fs(1), "do": { "op": "mark", "name": "pushed" } },
-                { "at": fs(2), "do": {
-                    "op": "add", "molecule": "h2", "as": "third", "center": angstrom([0, 9, 0])
-                } }
-            ]
-        });
-        let mut session = start(&scenario);
-
-        // An agent who takes one of them is refused, and can choose another.
-        let mark = action(json!({ "op": "mark", "name": "pushed" }));
-        let refused = session.intervene(&mark, "ai", false).unwrap_err();
         assert_eq!(
             refused.message,
-            "mark: the program of this run makes the mark \"pushed\": choose another name"
+            "events[1].when: \"lefft\" is neither an atom nor a fragment of the world."
         );
-        let add = json!({
-            "op": "add", "molecule": "h2", "as": "Third", "center": angstrom([0, 12, 0])
-        });
-        let add = crate::json::read_action(&session, &add).unwrap();
-        let refused = session.intervene(&add, "ai", false).unwrap_err();
-        assert!(
-            refused.message.contains("adds a fragment called \"Third\""),
-            "{}",
-            refused.message
-        );
-
-        // A name that is simply taken is refused as a mistake of the action, by its name.
-        let taken = json!({
-            "op": "add", "molecule": "h2", "as": "left", "center": angstrom([0, 12, 0])
-        });
-        let taken = crate::json::read_action(&session, &taken).unwrap();
-        let refused = session.intervene(&taken, "ai", false).unwrap_err();
-        assert!(refused
-            .message
-            .starts_with("add: two fragments are called left"));
-        assert_eq!(refused.kind, crate::error::ErrorKind::Action);
-
-        // So the program finds its names free, and the run goes to its end.
-        run_to_the_end(&mut session);
-        assert_eq!(session.state(), &RunState::Ended);
-        assert_eq!(session.run().marks()["pushed"].time_fs, 1.0);
-        assert_eq!(session.world().present_count(), 6);
-    }
-
-    #[test]
-    fn a_program_that_makes_a_mark_twice_leaves_the_second_out_and_goes_on() {
-        let mut scenario = two_hydrogens();
-        scenario["program"] = json!({
-            "end": { "at": fs(4) },
-            "steps": [
-                { "at": fs(1), "do": { "op": "mark", "name": "seen" } },
-                { "at": fs(2), "do": [
-                    { "op": "mark", "name": "seen" },
-                    { "op": "set", "thermostat": { "temperature": kelvin(350) } }
-                ] }
-            ]
-        });
-        let mut session = start(&scenario);
-        let boundaries = run_to_the_end(&mut session);
-
-        assert_eq!(session.state(), &RunState::Ended);
-        assert_eq!(
-            session.run().marks()["seen"].time_fs,
-            1.0,
-            "the first one stands"
-        );
-        let thermostat = session.world().model().dynamics.thermostat.clone().unwrap();
-        assert_eq!(
-            thermostat.temperature_kelvin(),
-            350.0,
-            "the rest of the step was done"
-        );
-        let reported: Vec<&String> = boundaries.iter().flat_map(|b| &b.errors).collect();
-        let left_out = "program.steps[1].do[0]: left out: mark: \"seen\" was made at 1 fs: a mark \
-                        is made once";
-        assert_eq!(reported, [left_out]);
     }
 
     #[test]
@@ -1260,35 +1859,34 @@ mod tests {
         // Without a thermostat a collision has no thermal energy to compare with.
         scenario["model"]["dynamics"]["thermostat"] = json!(null);
         scenario["setup"].as_array_mut().unwrap().pop();
-        scenario["program"] = json!({
-            "end": { "at": fs(4) },
-            "steps": [{
-                "when": {
-                    "ask": ["collision", "left", "right"], "field": "thermal",
-                    "above": kcal_mol(0)
-                },
-                "within": fs(2),
-                "do": { "op": "mark", "name": "warm" },
-                "else": { "op": "mark", "name": "no scale" }
-            }, {
-                // At rest the two aim nowhere: there is no impact parameter either.
-                "when": {
-                    "ask": ["collision", "left", "right"], "field": "impact",
-                    "below": angstrom(1)
-                },
-                "do": { "op": "mark", "name": "aimed" }
-            }]
+        let thermal = json!({
+            "ask": { "query": "collision", "of": "left", "with": "right" }, "field": "thermal", "above": kcal_mol(0)
         });
+        scenario["events"] = json!([
+            { "name": "warm", "pause": false, "when": thermal },
+            { "name": "not warm", "pause": false, "when": { "not": thermal } },
+            {
+                // At rest the two aim nowhere: there is no impact parameter either.
+                "name": "aimed", "pause": false,
+                "when": {
+                    "ask": { "query": "collision", "of": "left", "with": "right" }, "field": "impact",
+                    "below": angstrom(1)
+                }
+            },
+            time_is_up(4)
+        ]);
         let mut session = start(&scenario);
-        let boundaries = run_to_the_end(&mut session);
+        let boundaries = run_until_it_stops(&mut session);
 
-        // Nothing is wrong, so the run goes to its end. And nothing is known, so neither
-        // the step nor its `else` is done: an `else` is for a condition known not to hold.
-        assert_eq!(session.state(), &RunState::Ended);
-        let marks = session.run().marks();
-        assert!(!marks.contains_key("warm") && !marks.contains_key("no scale"));
-        // The impact parameter is there as soon as the two move, and then its step is done.
-        assert!(marks.contains_key("aimed"));
+        // Nothing is wrong, so the run goes on to its pause. And nothing is known, so
+        // neither the event nor its opposite happens.
+        assert_eq!(session.state(), &paused_on(&["time is up"]));
+        let names: Vec<String> = happened(&session)
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        // The impact parameter is there as soon as the two move, and then its event happens.
+        assert_eq!(names, ["aimed", "time is up"]);
 
         // What cannot be told is said once, where it begins, and not at every boundary.
         let mut told: Vec<String> = vec![];
@@ -1296,146 +1894,99 @@ mod tests {
         told.extend(boundaries.iter().flat_map(|b| b.errors.iter().cloned()));
         let about_the_scale: Vec<&String> = told
             .iter()
-            .filter(|trouble| trouble.starts_with("program.steps[0].when"))
+            .filter(|trouble| trouble.starts_with("event \"warm\""))
             .collect();
         assert_eq!(about_the_scale.len(), 1, "{told:?}");
         assert!(about_the_scale[0].contains("there is no such value now"));
     }
 
     #[test]
-    fn a_program_names_what_it_adds_and_acts_on_nothing_else() {
-        let add_h2 = |name: Option<&str>| {
-            let mut add = json!({ "op": "add", "molecule": "h2", "center": angstrom([0, 9, 0]) });
-            if let Some(name) = name {
-                add["as"] = json!(name);
-            }
-            add
-        };
-        let with_steps = |steps: Value| {
-            let mut scenario = two_hydrogens();
-            scenario["program"] = json!({ "end": { "at": fs(4) }, "steps": steps });
-            scenario
-        };
-        let refusal = |steps: Value| start_with(&with_steps(steps), &[]).err().unwrap().message;
-
-        // The name the engine would give depends on who else added what: a program says it.
-        let unnamed = refusal(json!([{ "at": fs(1), "do": add_h2(None) }]));
-        assert!(
-            unnamed.contains("an add in a program names its fragment with \"as\""),
-            "{unnamed}"
-        );
-        // So does the id of an atom it adds: H5 here, unless somebody added atoms before.
-        let by_id = refusal(json!([
-            { "at": fs(1), "do": add_h2(Some("mine")) },
-            { "at": fs(2), "do": { "op": "remove", "what": "H5", "charge": 0 } }
-        ]));
-        assert!(
-            by_id.starts_with("program.steps[1].do: \"H5\" is neither an atom"),
-            "{by_id}"
-        );
-        assert!(by_id.contains("named through their fragment"), "{by_id}");
-
-        // Named by the program, what it adds is what it acts on, whoever else adds what.
-        let scenario = with_steps(json!([
-            { "at": fs(1), "do": add_h2(Some("mine")) },
-            { "at": fs(2), "do": { "op": "remove", "what": "mine", "charge": 0 } }
-        ]));
-        let mut session = start(&scenario);
-        let of_the_agent = json!({
-            "op": "add", "molecule": "h2", "center": angstrom([0, 14, 0])
-        });
-        let of_the_agent = crate::json::read_action(&session, &of_the_agent).unwrap();
-        let added = session.intervene(&of_the_agent, "ai", false).unwrap();
-        let Some(Report::Added { atoms, .. }) = added.report else {
-            panic!("an add reports what it added");
-        };
-        assert_eq!(
-            atoms,
-            ["H5", "H6"],
-            "the agent came first and has these ids"
-        );
-
-        run_to_the_end(&mut session);
-        assert_eq!(session.state(), &RunState::Ended);
-        // The program removed its own H7 and H8; the agent's molecule is still there.
-        assert_eq!(session.world().ids(), ["H1", "H2", "H3", "H4", "H5", "H6"]);
-    }
-
-    #[test]
-    fn what_does_not_fit_the_world_now_is_left_out_of_a_program_but_stops_a_journal() {
-        let with_step = |action: Value| {
-            let mut scenario = two_hydrogens_and_one_that_left();
-            scenario["program"] = json!({
-                "end": { "at": fs(3) },
-                "steps": [{ "at": fs(1), "do": action }]
-            });
-            scenario
-        };
-
-        // Nothing is bonded to the molecule but its own atoms: the selector matches nothing
-        // now. Nobody wrote anything wrong, and a program goes on without the action.
-        let nothing_there = json!({ "op": "remove", "what": "bonded to left", "charge": 0 });
-        let mut session = start(&with_step(nothing_there.clone()));
-        let boundaries = run_to_the_end(&mut session);
-        assert_eq!(session.state(), &RunState::Ended);
-        let told: Vec<&String> = boundaries.iter().flat_map(|b| &b.errors).collect();
-        assert_eq!(told.len(), 1);
-        assert!(
-            told[0].starts_with("program.steps[0].do: left out: remove: "),
-            "{told:?}"
-        );
-
-        // The same request from an agent is refused, and says it is no mistake.
-        let mut session = start(&two_hydrogens());
-        let refused = session
-            .intervene(&action(nothing_there), "ai", false)
-            .unwrap_err();
-        assert_eq!(refused.consequence, crate::error::Consequence::NotNow);
-
+    fn a_journal_that_does_not_fit_the_world_stops_the_run() {
         // A resolved action is exact, as a journal has it. If it does not fit, the world is
         // not the one it was resolved for, and going on would be another run.
-        let resolved = json!({
-            "op": "translate", "atoms": ["H5"], "by": { "unit": "bohr", "amount": [0, 0, 1] }
-        });
-        let mut session = start(&with_step(resolved));
-        run_to_the_end(&mut session);
+        let mut scenario = two_hydrogens_and_one_that_left();
+        scenario["replay"] = json!([{
+            "at": fs(1), "by": "ai",
+            "do": { "action": "translate", "atoms": ["H5"], "by": { "unit": "bohr", "amount": [0, 0, 1] } }
+        }]);
+        let mut session = start(&scenario);
+        let boundaries = run_until_it_stops(&mut session);
+
+        let last = boundaries.last().unwrap();
+        assert_eq!(last.at.time_fs, 1.0);
         let RunState::Failed { failure } = session.state() else {
             panic!("the run stopped: {:?}", session.state());
         };
         assert_eq!(
             failure,
-            "program.steps[0].do: translate: atom H5 has left the world"
+            "replay[0].do: translate: atom H5 has left the world"
         );
+        assert_eq!(&last.errors[0], failure);
+        assert!(
+            session.next_boundary().is_none(),
+            "a failed run does not go on"
+        );
+        assert!(!session.resume(), "it is not paused");
+        assert!(
+            !session.retry_after_stall(),
+            "and there is nothing to retry"
+        );
+
+        // The same from an agent is refused, says it is no mistake, and the run goes on.
+        let mut session = start(&two_hydrogens());
+        let nothing_there =
+            json!({ "action": "remove", "what": { "bonded_to": "left" }, "charge": 0 });
+        let refused = session
+            .intervene(&action(nothing_there), "ai", false)
+            .unwrap_err();
+        assert_eq!(refused.consequence, crate::error::Consequence::NotNow);
+        assert_eq!(session.state(), &RunState::Running);
     }
 
     #[test]
     fn not_makes_no_yes_of_a_question_that_has_no_answer() {
-        let mut scenario = two_hydrogens_and_one_that_left();
-        // H5 has left the world. Whether it is far from H1 or near it cannot be told, and
-        // the opposite of what cannot be told cannot be told either.
-        let far = json!({ "ask": ["distance", "H1", "H5"], "above": angstrom(50) });
-        let near = json!({ "ask": ["distance", "H1", "H5"], "below": angstrom(50) });
+        let mut scenario = two_hydrogens();
+        // H5 will have left the world. Whether it is far from H1 or near it cannot be told
+        // then, and the opposite of what cannot be told cannot be told either.
+        let far = json!({ "ask": { "query": "distance", "from": "H1", "to": "H5" }, "above": angstrom(50) });
+        let near = json!({ "ask": { "query": "distance", "from": "H1", "to": "H5" }, "below": angstrom(1) });
         // A charge by an atom that is not among those asked about is not there either.
-        let no_charge = json!({ "ask": ["charges", "left"], "field": "H5", "below": 5 });
-        scenario["program"] = json!({
-            "end": { "at": fs(3) },
-            "steps": [
-                { "when": far, "do": { "op": "mark", "name": "far" } },
-                { "when": { "not": near }, "do": { "op": "mark", "name": "not near" } },
-                { "when": no_charge.clone(), "do": { "op": "mark", "name": "charged" } },
-                { "when": { "not": no_charge }, "do": { "op": "mark", "name": "not charged" } },
-                { "when": { "any": [
-                    { "ask": ["bond", "H1", "H2"], "is": true },
-                    { "ask": ["distance", "H1", "H5"], "below": angstrom(50) }
-                ] }, "do": { "op": "mark", "name": "what is known decides" } }
-            ]
-        });
+        let no_charge =
+            json!({ "ask": { "query": "charges", "of": "left" }, "field": "H3", "below": 5 });
+        scenario["events"] = json!([]);
         let mut session = start(&scenario);
-        run_to_the_end(&mut session);
+        let third = action(json!({
+            "action": "add", "as": "third", "center": angstrom([0, 8, 0]),
+            "molecule": { "charge": 0, "elements": ["H", "H"],
+            "positions": angstrom([[0.0, 0.0, 0.0], [0.74, 0.0, 0.0]]) }
+        }));
+        session.intervene(&third, "ai", false).unwrap();
+        let events = [
+            json!({ "name": "far", "pause": false, "when": far }),
+            json!({ "name": "not near", "pause": false, "when": { "not": near } }),
+            json!({ "name": "charged", "pause": false, "when": no_charge.clone() }),
+            json!({ "name": "not charged", "pause": false, "when": { "not": no_charge } }),
+            json!({ "name": "what is known decides", "pause": false, "when": { "any": [
+                { "ask": { "query": "bond", "between": ["H1", "H2"] }, "is": true },
+                { "ask": { "query": "distance", "from": "H1", "to": "H5" }, "below": angstrom(1) }
+            ] } }),
+            time_is_up(3),
+        ];
+        for written in events {
+            let event = crate::api::read_event(&session, &written).unwrap();
+            session.watch(event).unwrap();
+        }
+        // The molecule the events ask about leaves before they are first looked at.
+        let leave = action(json!({ "action": "remove", "what": "third", "charge": 0 }));
+        session.intervene(&leave, "ai", false).unwrap();
+        run_until_it_stops(&mut session);
 
-        assert_eq!(session.state(), &RunState::Ended);
-        let marks: Vec<&String> = session.run().marks().keys().collect();
-        assert_eq!(marks, ["what is known decides"]);
+        assert_eq!(session.state(), &paused_on(&["time is up"]));
+        let names: Vec<String> = happened(&session)
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        assert_eq!(names, ["what is known decides", "time is up"]);
     }
 
     /// Springs whose questions on the side (those asked afresh) fail when `fails` says so,
@@ -1463,7 +2014,7 @@ mod tests {
     }
 
     fn start_where_questions_fail(scenario: &Value, fails: fn(usize) -> bool) -> Session {
-        let engine = Engine::new(move || {
+        let engine = engine_on(move || {
             Box::new(SideFails {
                 springs: Springs::new(),
                 questions: 0,
@@ -1476,59 +2027,32 @@ mod tests {
 
     /// A condition that needs the calculator and always holds when it can be told.
     fn charge_is_small() -> Value {
-        json!({ "ask": ["charges", "H1"], "field": "H1", "below": 5 })
+        json!({ "ask": { "query": "charges", "of": "H1" }, "field": "H1", "below": 5 })
     }
 
     #[test]
-    fn a_step_that_repeats_is_done_once_for_a_condition_that_held_through_a_failure() {
+    fn an_event_happens_at_the_first_boundary_its_condition_can_be_told_at() {
         let mut scenario = two_hydrogens();
-        scenario["program"] = json!({
-            "end": { "at": fs(5) },
-            "steps": [{
-                "when": charge_is_small(), "repeat": true,
-                "do": { "op": "set", "thermostat": { "temperature": kelvin(350) } }
-            }]
-        });
-        // The calculator cannot answer at the fourth boundary, and can again after it.
-        let mut session = start_where_questions_fail(&scenario, |number| number == 3);
-        let mut boundaries = vec![session.boundary_at_start().clone()];
-        boundaries.extend(run_to_the_end(&mut session));
-
-        let times_done: usize = boundaries.iter().map(|b| b.triggered.len()).sum();
-        assert_eq!(times_done, 1, "it held all along: once");
-        let reported: Vec<&String> = boundaries.iter().flat_map(|b| &b.errors).collect();
-        assert_eq!(reported.len(), 1, "{reported:?}");
-        assert!(reported[0].contains("did not converge"), "{reported:?}");
-    }
-
-    #[test]
-    fn a_deadline_does_not_do_its_else_while_the_calculator_cannot_tell() {
-        let mut scenario = two_hydrogens();
-        scenario["program"] = json!({
-            "end": { "at": fs(5) },
-            "steps": [{
-                "when": charge_is_small(), "within": fs(1),
-                "do": { "op": "mark", "name": "came" },
-                "else": { "op": "mark", "name": "never came" }
-            }]
-        });
-        // No answer until after the deadline; then the condition is found to hold.
+        scenario["events"] = json!([
+            { "name": "small", "pause": false, "when": charge_is_small() },
+            time_is_up(5)
+        ]);
+        // No answer for the first five questions; then the condition is found to hold.
         let mut session = start_where_questions_fail(&scenario, |number| number < 5);
         let mut boundaries = vec![session.boundary_at_start().clone()];
-        boundaries.extend(run_to_the_end(&mut session));
+        boundaries.extend(run_until_it_stops(&mut session));
 
-        let marks = session.run().marks();
-        assert!(
-            !marks.contains_key("never came"),
-            "it was never known not to hold"
-        );
         assert_eq!(
-            marks["came"].time_fs, 2.5,
+            session.run().happened()["small"].time_fs,
+            2.5,
             "the first boundary it could be told at"
         );
         // A trouble that lasts is told when it begins, not at every boundary.
-        let reported: usize = boundaries.iter().map(|b| b.errors.len()).sum();
-        assert_eq!(reported, 1);
+        let reported: Vec<&String> = boundaries.iter().flat_map(|b| &b.errors).collect();
+        assert_eq!(reported.len(), 1, "{reported:?}");
+        assert!(reported[0].starts_with("event \"small\": "), "{reported:?}");
+        assert!(reported[0].contains("did not converge"), "{reported:?}");
+        assert_eq!(session.state(), &paused_on(&["time is up"]));
     }
 
     #[test]
@@ -1541,7 +2065,7 @@ mod tests {
         assert_eq!(session.run().journal().last().unwrap().by, "ai");
 
         let at_nobody = action(
-            json!({ "op": "push", "what": "left", "toward": "nobody", "energy": kcal_mol(3) }),
+            json!({ "action": "push", "what": "left", "toward": "nobody", "energy": kcal_mol(3) }),
         );
         assert!(session.intervene(&at_nobody, "ai", true).is_err());
         assert_eq!(
@@ -1549,56 +2073,59 @@ mod tests {
             4,
             "a refused action leaves no trace"
         );
-
-        let mark = action(json!({ "op": "mark", "name": "pushed" }));
-        session.intervene(&mark, "user", false).unwrap();
-        assert!(session.run().marks().contains_key("pushed"));
-
-        // A mark names one moment: made again, it is refused and not passed over.
-        session.next_boundary();
-        let again = session.intervene(&mark, "user", false).unwrap_err();
-        assert_eq!(
-            again.message,
-            "mark: \"pushed\" was made at 0 fs: a mark is made once"
-        );
-        assert_eq!(session.run().marks()["pushed"].time_fs, 0.0);
     }
 
     #[test]
     fn the_run_can_be_asked_for() {
-        let mut session = start(&two_hydrogens());
-        let mark = action(json!({ "op": "mark", "name": "here" }));
-        session.intervene(&mark, "user", false).unwrap();
+        let mut scenario = two_hydrogens();
+        scenario["events"] = json!([
+            { "name": "a while", "when": { "elapsed": fs(2) }, "pause": false },
+            time_is_up(20)
+        ]);
+        let mut session = start(&scenario);
 
-        let run = session.observe(&query(json!(["run"]))).unwrap().written();
+        let run = session
+            .observe(&query(json!({ "query": "status" })))
+            .unwrap()
+            .written();
         assert_eq!(run["state"], json!("running"));
-        assert_eq!(run["has_an_end"], json!(true));
-        assert_eq!(run["marks"]["here"]["step"], json!(0));
+        assert_eq!(run["waiting_for"], json!(["a while", "time is up"]));
+        assert_eq!(run["happened"], json!({}));
         assert_eq!(
             run["started"]["time"],
             json!({ "unit": "fs", "amount": 0.0 })
         );
 
-        run_to_the_end(&mut session);
-        let run = session.observe(&query(json!(["run"]))).unwrap().written();
-        assert_eq!(run["state"], json!("ended"));
+        run_until_it_stops(&mut session);
+        let run = session
+            .observe(&query(json!({ "query": "status" })))
+            .unwrap()
+            .written();
+        assert_eq!(run["state"], json!("paused"));
+        assert_eq!(run["on"], json!(["time is up"]));
+        assert_eq!(run["waiting_for"], json!([]));
+        assert_eq!(run["happened"]["a while"]["time"], json!(fs(2.0)));
+        assert_eq!(run["happened"]["time is up"]["step"], json!(40));
 
         // What the world has, a session answers as it answers any query.
-        let world = session.observe(&query(json!(["world"]))).unwrap().written();
+        let world = session
+            .observe(&query(json!({ "query": "world" })))
+            .unwrap()
+            .written();
         assert_eq!(world["fragments"][0]["name"], json!("left"));
     }
 
     #[test]
     fn a_saved_world_keeps_the_molecules_an_add_may_name() {
         let mut scenario = two_hydrogens();
-        scenario["program"] = json!({ "steps": [] });
+        scenario["events"] = json!([]);
         let session = start(&scenario);
         let saved = session.save_world().to_json();
         assert!(saved["molecules"]["h2"].is_object(), "{saved}");
 
         let mut loaded = start(&saved);
-        let by_name = json!({ "op": "add", "molecule": "h2", "center": angstrom([0, 9, 0]) });
-        let read = crate::json::read_action(&loaded, &by_name).unwrap();
+        let by_name = json!({ "action": "add", "molecule": "h2", "center": angstrom([0, 9, 0]) });
+        let read = crate::api::read_action(&loaded, &by_name).unwrap();
         assert!(matches!(read, Action::Add(_)), "{read:?}");
 
         // A molecule comes with its bonds: they did not form here, and are not events. That
@@ -1619,7 +2146,7 @@ mod tests {
 
         // A hydrogen atom added far away changes the composition and no bond.
         let far = action(json!({
-            "op": "add", "center": angstrom([0, 9, 0]),
+            "action": "add", "center": angstrom([0, 9, 0]),
             "molecule": { "charge": 0, "elements": ["H"],
             "positions": angstrom([[0, 0, 0]]) }
         }));
@@ -1634,7 +2161,7 @@ mod tests {
 
         // Put next to a molecule, with the bond meant, it bonds: that is an event too.
         let close = action(json!({
-            "op": "place", "what": "H5", "may_bond": true,
+            "action": "place", "what": "H5", "may_bond": true,
             "at": { "from": "H1", "distance": angstrom(0.8), "along": { "from": "H2", "to": "H1" } }
         }));
         let placed = session.intervene(&close, "ai", false).unwrap();
@@ -1656,54 +2183,112 @@ mod tests {
     }
 
     #[test]
-    fn times_in_a_program_are_counted_from_the_start_of_the_run() {
+    fn times_of_events_and_of_a_journal_are_counted_from_the_start_of_the_run() {
         // A world saved with 5 fs behind it.
         let mut earlier = two_hydrogens();
-        earlier["program"] = json!({ "steps": [] });
+        earlier["events"] = json!([]);
         let mut session = start(&earlier);
         for _ in 0..10 {
             session.next_boundary();
         }
         let mut saved = session.save_world().to_json();
         assert_eq!(saved["world"]["time"], json!(fs(5.0)));
+        assert!(
+            saved.get("events").is_none(),
+            "a saved world looks for nothing"
+        );
 
-        // A program run on it does not care where the clock of the world stands.
-        saved["program"] = json!({
-            "end": { "at": fs(4) },
-            "steps": [
-                { "at": fs(1), "do": { "op": "mark", "name": "early" } },
-                {
-                    "when": { "ask": ["distance", "left", "right"], "below": angstrom(0.01) },
-                    "within": fs(2),
-                    "do": { "op": "mark", "name": "never" },
-                    "else": { "op": "mark", "name": "late" }
-                },
-                { "after_mark": "late", "plus": fs(1), "do": { "op": "mark", "name": "later" } }
-            ]
-        });
+        // A run on it does not care where the clock of the world stands.
+        saved["events"] = json!([
+            { "name": "early", "when": { "elapsed": fs(1) }, "pause": true },
+            { "name": "later", "when": { "after": "early", "plus": fs(2) }, "pause": false },
+            time_is_up(4)
+        ]);
         let mut later = start(&saved);
-        run_to_the_end(&mut later);
+        run_until_it_stops(&mut later);
+        assert_eq!(later.state(), &paused_on(&["early"]));
+        later.intervene(&push_left_at_right(), "ai", false).unwrap();
+        later.resume();
+        run_until_it_stops(&mut later);
 
-        let times: Vec<(&str, f64)> = later
-            .run()
-            .marks()
-            .iter()
-            .map(|(name, made)| (name.as_str(), made.time_fs))
-            .collect();
-        assert_eq!(times, [("early", 6.0), ("late", 7.0), ("later", 8.0)]);
+        assert_eq!(
+            happened(&later),
+            [
+                ("early".to_string(), 6.0),
+                ("later".to_string(), 8.0),
+                ("time is up".to_string(), 9.0)
+            ]
+        );
         assert_eq!(later.world().time_fs(), 9.0, "4 fs after it started at 5");
 
-        // Its journal is written the same way, and replays from the same world.
+        // Its journal is written the same way, and replays from the same world. It has what
+        // was done and where the run stood, not the events the run looked for.
         let journal = later.journal();
-        assert_eq!(journal.program.steps[0].at, Duration::femtoseconds(1.0));
-        assert_eq!(
-            journal.program.end.as_ref().unwrap().at,
-            Duration::femtoseconds(4.0)
-        );
+        assert_eq!(journal.replay.len(), 1);
+        assert_eq!(journal.replay[0].at, Duration::femtoseconds(1.0));
+        assert_eq!(journal.events.len(), 1);
+        assert_eq!(journal.events[0].when.elapsed, Duration::femtoseconds(4.0));
         let mut replay = start(&journal.to_json());
-        run_to_the_end(&mut replay);
+        run_until_it_stops(&mut replay);
+        assert_eq!(replay.state(), &paused_on(&[END_OF_THE_JOURNAL]));
+        assert_eq!(replay.world().time_fs(), 9.0);
         assert_eq!(replay.world().positions(), later.world().positions());
-        assert_eq!(replay.run().marks(), later.run().marks());
+    }
+
+    #[test]
+    fn what_the_engine_writes_is_what_the_tables_of_a_scenario_say() {
+        // A run with every kind of resolved action in its journal.
+        let mut session = start(&two_hydrogens());
+        let actions = [
+            json!({ "action": "push", "what": "left", "toward": "right", "energy": kcal_mol(3) }),
+            json!({
+                "action": "place", "what": "right",
+                "at": { "from": "left", "distance": angstrom(4) }
+            }),
+            json!({
+                "action": "orient", "what": "right",
+                "axis": { "from": "H3", "to": "H4" }, "toward": "left"
+            }),
+            json!({
+                "action": "add", "as": "third", "center": angstrom([0, 9, 0]),
+                "molecule": { "charge": 0, "elements": ["H", "H"],
+                "positions": angstrom([[0.0, 0.0, 0.0], [0.74, 0.0, 0.0]]) }
+            }),
+            json!({ "action": "remove", "what": "third", "charge": 0 }),
+            json!({ "action": "set", "thermostat": { "temperature": kelvin(350) } }),
+        ];
+        for written in actions {
+            session.intervene(&action(written), "ai", false).unwrap();
+        }
+        session.next_boundary().unwrap();
+
+        let fits_a_scenario = |written: &Value, what: &str| {
+            let fitted = crate::shape::fits_fields(written, Scenario::FIELDS, what);
+            assert_eq!(fitted, Ok(()), "{what}");
+        };
+        let journal = session.journal().to_json();
+        let ops: Vec<&str> = journal["replay"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["do"]["action"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            ops,
+            [
+                "set_state",
+                "translate",
+                "rotate",
+                "add_atoms",
+                "remove_atoms",
+                "set"
+            ]
+        );
+        fits_a_scenario(&journal, "journal");
+        fits_a_scenario(&session.save_world().to_json(), "saved world");
+        // And both are read back.
+        assert!(start_with(&journal, &[]).is_ok());
+        assert!(start_with(&session.save_world().to_json(), &[]).is_ok());
     }
 
     #[test]
@@ -1714,8 +2299,10 @@ mod tests {
                 session
                     .intervene(&push_left_at_right(), "ai", false)
                     .unwrap();
-                let mark = action(json!({ "op": "mark", "name": "pushed" }));
-                session.intervene(&mark, "user", false).unwrap();
+                let warmer = action(
+                    json!({ "action": "set", "thermostat": { "temperature": kelvin(500) } }),
+                );
+                session.intervene(&warmer, "user", false).unwrap();
             }
         }
         let authors = |session: &Session| -> Vec<String> {
@@ -1729,25 +2316,25 @@ mod tests {
         assert_eq!(authors(&session), ["ai", "user"]);
 
         let mut replay = start(&session.journal().to_json());
-        run_to_the_end(&mut replay);
+        let boundaries = run_until_it_stops(&mut replay);
         assert_eq!(authors(&replay), ["ai", "user"], "as in the run it replays");
+        // What a replay does at a boundary, the boundary says.
+        let at_five = boundaries.iter().find(|b| b.at.time_fs == 5.0).unwrap();
+        assert_eq!(at_five.applied.len(), 2);
         // And so does the journal of the replay: it can be handed on again.
-        assert_eq!(replay.journal().program, session.journal().program);
+        assert_eq!(replay.journal().replay, session.journal().replay);
+        assert_eq!(replay.journal().events, session.journal().events);
     }
 
     #[test]
     fn the_journal_replays_the_run_to_the_bit() {
         let mut scenario = two_hydrogens();
-        scenario["program"] = json!({
-            "end": { "at": fs(30) },
-            "steps": [
-                {
-                    "at": fs(10),
-                    "do": { "op": "set", "thermostat": { "temperature": kelvin(500) } }
-                }
-            ]
-        });
+        scenario["events"] = json!([time_is_up(30)]);
         let mut session = start(&scenario);
+        // An action before the first step is replayed before the first step.
+        let warmer =
+            action(json!({ "action": "set", "thermostat": { "temperature": kelvin(500) } }));
+        session.intervene(&warmer, "user", false).unwrap();
         while let Some(boundary) = session.next_boundary() {
             if boundary.at.time_fs == 15.0 {
                 session
@@ -1757,13 +2344,15 @@ mod tests {
         }
 
         let journal = session.journal();
-        assert_eq!(journal.program.steps.len(), 2);
-        assert_eq!(journal.program.steps[1].by, "ai");
+        assert_eq!(journal.replay.len(), 2);
+        assert_eq!(journal.replay[0].at, Duration::femtoseconds(0.0));
+        assert_eq!(journal.replay[1].by, "ai");
 
         // The journal goes through text, as it would between programs.
         let written = serde_json::to_string(&journal).unwrap();
         let mut replay = start(&serde_json::from_str(&written).unwrap());
-        run_to_the_end(&mut replay);
+        assert_eq!(replay.boundary_at_start().applied.len(), 1);
+        run_until_it_stops(&mut replay);
         assert_eq!(replay.world().time_fs(), session.world().time_fs());
         assert_eq!(replay.world().positions(), session.world().positions());
         assert_eq!(replay.world().velocities(), session.world().velocities());
@@ -1772,7 +2361,7 @@ mod tests {
     #[test]
     fn a_saved_world_loads_to_the_bit_and_goes_on_the_same() {
         let mut scenario = two_hydrogens();
-        scenario["program"] = json!({ "steps": [] });
+        scenario["events"] = json!([]);
         let mut session = start(&scenario);
         for _ in 0..10 {
             session.next_boundary();
@@ -1803,9 +2392,9 @@ mod tests {
         scenario["parameters"]["gap"]["value"] = json!(2.0);
         scenario["model"]["dynamics"]["thermostat"] = Value::Null;
         scenario["setup"].as_array_mut().unwrap().pop();
-        scenario["program"] = json!({ "steps": [], "end": { "at": fs(200) } });
+        scenario["events"] = json!([time_is_up(200)]);
         let mut session = start(&scenario);
-        run_to_the_end(&mut session);
+        run_until_it_stops(&mut session);
 
         let events = session.run().events();
         let formed = events
@@ -1824,7 +2413,7 @@ mod tests {
         scenario["parameters"]["gap"]["value"] = json!(2.0);
         scenario["model"]["dynamics"]["thermostat"] = Value::Null;
         scenario["setup"].as_array_mut().unwrap().pop();
-        scenario["program"] = json!({ "steps": [] });
+        scenario["events"] = json!([]);
         let mut session = start(&scenario);
 
         // Stop at a boundary where some pair is stretched past where a bond would form
@@ -1878,7 +2467,7 @@ mod tests {
     }
 
     fn start_on_failing_springs(fails: fn(usize) -> bool) -> Session {
-        let engine = Engine::new(move || {
+        let engine = engine_on(move || {
             Box::new(FailingSprings {
                 springs: Springs::new(),
                 fails,
@@ -1892,7 +2481,7 @@ mod tests {
     fn a_calculator_that_fails_for_good_ends_the_loop() {
         // Every calculation after the third fails.
         let mut session = start_on_failing_springs(|call| call >= 3);
-        let boundaries = run_to_the_end(&mut session);
+        let boundaries = run_until_it_stops(&mut session);
 
         assert!(
             boundaries.len() < 10,
@@ -1926,7 +2515,7 @@ mod tests {
     fn after_a_stall_the_same_step_can_be_tried_again() {
         // Only the fourth calculation fails.
         let mut session = start_on_failing_springs(|call| call == 3);
-        let boundaries = run_to_the_end(&mut session);
+        let boundaries = run_until_it_stops(&mut session);
         let stalled_at = boundaries.last().unwrap().at;
         assert!(matches!(session.state(), RunState::Stalled { .. }));
 
@@ -1943,11 +2532,11 @@ mod tests {
         let setup = scenario["setup"].as_array_mut().unwrap();
         let thermalize = setup.pop().unwrap();
         setup.push(json!({
-            "op": "add", "molecule": "h2", "as": "third",
+            "action": "add", "molecule": "h2", "as": "third",
             "center": angstrom([0, 8, 0])
         }));
         setup.push(json!({
-            "op": "remove", "what": "third", "charge": 0
+            "action": "remove", "what": "third", "charge": 0
         }));
         setup.push(thermalize);
         scenario
@@ -1960,8 +2549,8 @@ mod tests {
         assert_eq!(with_gone.world().atom_count(), 6);
         assert_eq!(with_gone.world().ids(), ["H1", "H2", "H3", "H4"]);
 
-        run_to_the_end(&mut plain);
-        run_to_the_end(&mut with_gone);
+        run_until_it_stops(&mut plain);
+        run_until_it_stops(&mut with_gone);
         assert_eq!(
             &with_gone.world().positions()[..4],
             plain.world().positions(),
@@ -1973,7 +2562,9 @@ mod tests {
         );
         assert_eq!(with_gone.run().events(), plain.run().events());
 
-        let composition = with_gone.observe(&query(json!(["composition"]))).unwrap();
+        let composition = with_gone
+            .observe(&query(json!({ "query": "composition" })))
+            .unwrap();
         assert_eq!(
             composition.written(),
             json!("2 H2"),
@@ -1984,7 +2575,7 @@ mod tests {
     #[test]
     fn atoms_that_left_are_saved_with_the_world() {
         let mut scenario = two_hydrogens_and_one_that_left();
-        scenario["program"] = json!({ "steps": [] });
+        scenario["events"] = json!([]);
         let mut session = start(&scenario);
         for _ in 0..5 {
             session.next_boundary();
@@ -2008,7 +2599,7 @@ mod tests {
 
         // The loaded world still knows which names were taken: new atoms get the next ones.
         let again = action(json!({
-            "op": "add", "center": angstrom([0, 9, 0]),
+            "action": "add", "center": angstrom([0, 9, 0]),
             "molecule": { "charge": 0, "elements": ["H", "H"],
             "positions": angstrom([[0.0, 0.0, 0.0], [0.74, 0.0, 0.0]]) }
         }));
@@ -2021,7 +2612,9 @@ mod tests {
         );
         assert_eq!(report["fragment"], json!("h2_1"), "named by its formula");
         let asked = loaded
-            .observe(&query(json!(["distance", "H1", "H6"])))
+            .observe(&query(
+                json!({ "query": "distance", "from": "H1", "to": "H6" }),
+            ))
             .unwrap_err();
         assert_eq!(asked.message, "atom H6 has left the world");
     }
@@ -2039,12 +2632,13 @@ mod tests {
         assert!(session.potential_energy().is_some());
 
         // Velocities change how the atoms move, not what acts on them.
-        let faster = action(json!({ "op": "thermalize", "temperature": kelvin(500), "seed": 2 }));
+        let faster =
+            action(json!({ "action": "thermalize", "temperature": kelvin(500), "seed": 2 }));
         session.intervene(&faster, "ai", false).unwrap();
         assert!(session.potential_energy().is_some());
 
         let moved = action(json!({
-            "op": "place", "what": "right", "at": { "from": "left", "distance": angstrom(4) }
+            "action": "place", "what": "right", "at": { "from": "left", "distance": angstrom(4) }
         }));
         session.intervene(&moved, "ai", false).unwrap();
         assert!(

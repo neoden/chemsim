@@ -4,37 +4,43 @@
 //! of the world (its bonds and pieces). It is the language of scenarios and of live commands;
 //! the journal keeps actions resolved to explicit atoms.
 //!
-//! A selector is written as a text, or as a list of texts (the union):
+//! A **selector** names atoms. It is written as one of:
 //!
-//! | Text | Atoms |
+//! | Written | Atoms |
 //! |---|---|
-//! | `N1` | an atom by its id |
-//! | `nh3`, `from nh3` | the atoms a fragment brought (history: true after any reaction) |
-//! | `N from nh3` | those of one element |
-//! | `bonded to N1` | the atoms bonded to it now; `H bonded to N1`: of one element |
-//! | `nearest H to B1` | the nearest atom of that element (or `atom`) to a set, outside it |
-//! | `piece of N1` | the molecule the atom is in now |
-//! | `all` | every atom |
+//! | `"N1"` | an atom, by its id |
+//! | `"nh3"` | the atoms a fragment brought (history: true after any reaction) |
+//! | `{ "fragment": "nh3", "element": "N" }` | those of one element |
+//! | `{ "bonded_to": "N1" }` | the atoms bonded to it now; with `"element": "H"`, of one element |
+//! | `{ "nearest_to": "B1" }` | the one nearest atom to a set, outside it; with `"element"`, of one element |
+//! | `{ "piece_of": "N1" }` | the molecule the atom is in now |
+//! | `{ "all": true }` | every atom |
+//! | `["nh3", "bh3"]` | the atoms of all of these together |
 //!
-//! A **point** is a selector (the centroid of its atoms), `mid N1 B1` (the middle between
-//! two), or a position, `{ "unit": "A", "amount": [x, y, z] }`.
+//! Where a form takes atoms (`bonded_to`, `nearest_to`, `piece_of`), it takes any selector.
 //!
-//! An **axis** is `nh3.lp` (the lone pair: away from the bonds of the most bonded atom of the
-//! fragment), `bh3.normal` (the normal of a planar fragment, either sign), or
-//! `{ "from": point, "to": point }`.
+//! A **point** is a selector (the centroid of its atoms), `{ "middle_of": [a, b] }` (the
+//! middle between two), or a position, `{ "unit": "A", "amount": [x, y, z] }`.
 //!
-//! The text is read once, into the types below. A text that is none of the forms is refused
-//! when it is read, before anything is done with it. Whether a name is an atom or a fragment
-//! can only be told against a world, so that is left for when the selector is used.
+//! An **axis** is `{ "lone_pair_of": "nh3" }` (away from the bonds of the most bonded atom
+//! of the fragment), `{ "normal_of": "bh3" }` (the normal of a planar fragment, either
+//! sign), or `{ "from": point, "to": point }`.
+//!
+//! What is written is read once, into the types below, by the tables that also describe it
+//! to an agent ([`SELECTOR`], [`POINT`], [`AXIS`]). What is none of the forms is refused when
+//! it is read. Whether a name is an atom or a fragment can only be told against a world, so
+//! that is left for when the selector is used.
 
 use std::fmt;
 
 use serde::{Deserialize, Deserializer};
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::bonds::{BondGraph, Pieces};
 use crate::error::{as_the_world_is, Error, Result};
+use crate::fields::Fields;
 use crate::quantity::Length;
+use crate::shape::{Definition, Described, Field, Kind};
 use crate::units::{bohr_to_angstrom, Element};
 use crate::vector::{
     add, centroid, distance, dot, length, scale, subtract, symmetric_eigenpairs, unit, Vec3, ZERO,
@@ -118,7 +124,7 @@ impl AxisSpec {
     }
 }
 
-/// Which atoms a form like `H bonded to N1` keeps: those of one element, or all.
+/// Which atoms a form with `element` keeps: those of one element, or all.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ElementFilter {
     AnyAtom,
@@ -133,151 +139,286 @@ impl ElementFilter {
         }
     }
 
-    /// The filter as it is written in front of `bonded to` or after `nearest`.
-    fn word(self) -> &'static str {
+    /// The filter as the field `element` of a selector, if it is one.
+    fn written(self) -> Option<&'static str> {
         match self {
-            ElementFilter::AnyAtom => "atom",
-            ElementFilter::Only(element) => element.symbol(),
+            ElementFilter::AnyAtom => None,
+            ElementFilter::Only(element) => Some(element.symbol()),
         }
     }
 
-    /// Reads `H`, `Cl` or `atom`. `None`: the word is neither.
-    fn from_word(word: &str) -> Option<ElementFilter> {
-        if word == "atom" {
-            return Some(ElementFilter::AnyAtom);
-        }
-        Element::from_symbol(word).map(ElementFilter::Only)
+    /// Reads the field `element` of a selector: not written, it keeps every atom.
+    fn of_field(fields: &Fields) -> Result<ElementFilter> {
+        let element: Option<Element> = fields.optional("element").map_err(as_selector_error)?;
+        Ok(match element {
+            Some(element) => ElementFilter::Only(element),
+            None => ElementFilter::AnyAtom,
+        })
     }
 }
 
+const ELEMENT_ABOUT: &str = "only the atoms of this element; not written: of any element";
+
+const FROM_FRAGMENT: &[Field] = &[
+    Field::required(
+        "fragment",
+        Kind::Text,
+        "the name of a fragment: the atoms it brought into the world, whatever has become of them",
+    ),
+    Field::optional("element", Kind::Element, ELEMENT_ABOUT),
+];
+
+const BONDED_TO: &[Field] = &[
+    Field::required(
+        "bonded_to",
+        Kind::Defined(&SELECTOR),
+        "the atoms bonded now to these, and not among them",
+    ),
+    Field::optional("element", Kind::Element, ELEMENT_ABOUT),
+];
+
+const NEAREST_TO: &[Field] = &[
+    Field::required(
+        "nearest_to",
+        Kind::Defined(&SELECTOR),
+        "the one atom nearest to the centroid of these, and not among them",
+    ),
+    Field::optional("element", Kind::Element, ELEMENT_ABOUT),
+];
+
+const PIECE_OF: &[Field] = &[Field::required(
+    "piece_of",
+    Kind::Defined(&SELECTOR),
+    "the whole molecules these atoms are in now, by the bonds as they are",
+)];
+
+const ALL: &[Field] = &[Field::required(
+    "all",
+    Kind::True,
+    "every atom in the world",
+)];
+
+/// How a selector is written.
+pub const SELECTOR: Definition = Definition {
+    name: "selector",
+    about: "Atoms. A text is a name: the id of an atom (\"N1\") or the name of a fragment \
+            (\"nh3\": the atoms it brought). An object picks atoms by what they are now. A list \
+            is the atoms of all its items together.",
+    kind: forms_of_a_selector,
+};
+
+fn forms_of_a_selector() -> Kind {
+    Kind::Either(&[
+        Kind::Text,
+        Kind::Object(FROM_FRAGMENT),
+        Kind::Object(BONDED_TO),
+        Kind::Object(NEAREST_TO),
+        Kind::Object(PIECE_OF),
+        Kind::Object(ALL),
+        Kind::List(&Kind::Defined(&SELECTOR)),
+    ])
+}
+
+const MIDDLE_OF: &[Field] = &[Field::required(
+    "middle_of",
+    Kind::ListOf(&Kind::Defined(&SELECTOR), 2),
+    "two sets of atoms: the point halfway between their centroids",
+)];
+
+/// How a point is written.
+pub const POINT: Definition = Definition {
+    name: "point",
+    about: "A place. A selector is the centroid of its atoms; { middle_of: [a, b] } is halfway \
+            between two; a length with [x, y, z] for its amount is a position.",
+    kind: forms_of_a_point,
+};
+
+fn forms_of_a_point() -> Kind {
+    Kind::Either(&[
+        Kind::Defined(&SELECTOR),
+        Kind::Object(MIDDLE_OF),
+        <Length<Vec3> as Described>::KIND,
+    ])
+}
+
+const LONE_PAIR_OF: &[Field] = &[Field::required(
+    "lone_pair_of",
+    Kind::Text,
+    "the name of a fragment: the axis from its most bonded atom, away from that atom's bonds",
+)];
+
+const NORMAL_OF: &[Field] = &[Field::required(
+    "normal_of",
+    Kind::Text,
+    "the name of a planar fragment: the axis through its centre, at right angles to its plane; \
+     it has no preferred end",
+)];
+
+const FROM_TO: &[Field] = &[
+    Field::required("from", Kind::Defined(&POINT), "where the axis starts"),
+    Field::required("to", Kind::Defined(&POINT), "the point it goes towards"),
+];
+
+/// How an axis is written.
+pub const AXIS: Definition = Definition {
+    name: "axis",
+    about: "A direction with the point it starts from: the lone pair of a fragment, the normal \
+            of a planar fragment, or from one point to another.",
+    kind: forms_of_an_axis,
+};
+
+fn forms_of_an_axis() -> Kind {
+    Kind::Either(&[
+        Kind::Object(LONE_PAIR_OF),
+        Kind::Object(NORMAL_OF),
+        Kind::Object(FROM_TO),
+    ])
+}
+
+impl Described for Selector {
+    const KIND: Kind = Kind::Defined(&SELECTOR);
+}
+
+impl Described for PointSpec {
+    const KIND: Kind = Kind::Defined(&POINT);
+}
+
+impl Described for AxisSpec {
+    const KIND: Kind = Kind::Defined(&AXIS);
+}
+
+/// A refusal of a field, as one of a selector.
+fn as_selector_error(error: Error) -> Error {
+    Error::selector(error.message)
+}
+
+/// The fields of one of the forms an object may have, read by its table.
+fn fields_of<'a>(
+    written: &'a serde_json::Map<String, Value>,
+    table: &'static [Field],
+) -> Result<Fields<'a>> {
+    Fields::of_map(written, "", table).map_err(as_selector_error)
+}
+
+const SELECTOR_FORMS: &str = "a name (\"N1\", \"nh3\"), { fragment, element? }, { bonded_to, \
+                              element? }, { nearest_to, element? }, { piece_of }, { all: true }, \
+                              or a list of these";
+
 impl Selector {
-    /// Reads a selector from its text.
-    pub fn parse(text: &str) -> Result<Selector> {
-        let text = text.trim();
-        if text.is_empty() {
-            return Err(Error::selector("a selector is not an empty text"));
-        }
-        if text == "all" {
-            return Ok(Selector::All);
-        }
-        if let Some(inner) = text.strip_prefix("piece of ") {
-            return Ok(Selector::PieceOf(Box::new(Selector::parse(inner)?)));
-        }
-        if let Some(base) = text.strip_prefix("bonded to ") {
-            return Ok(Selector::BondedTo {
-                base: Box::new(Selector::parse(base)?),
-                element: ElementFilter::AnyAtom,
-            });
-        }
-        if let Some(fragment) = text.strip_prefix("from ") {
-            return Ok(Selector::FromFragment {
-                fragment: valid_name(fragment, text)?,
-                element: ElementFilter::AnyAtom,
-            });
-        }
-        if let Some(rest) = text.strip_prefix("nearest ") {
-            return Selector::parse_nearest(rest, text);
-        }
-
-        // "H bonded to N1" and "H from nh3": a word that filters, then the form.
-        if let Some((word, rest)) = text.split_once(' ') {
-            let filter = ElementFilter::from_word(word);
-            if let (Some(element), Some(base)) = (filter, rest.strip_prefix("bonded to ")) {
-                return Ok(Selector::BondedTo {
-                    base: Box::new(Selector::parse(base)?),
-                    element,
-                });
-            }
-            if let (Some(element @ ElementFilter::Only(_)), Some(fragment)) =
-                (filter, rest.strip_prefix("from "))
-            {
-                return Ok(Selector::FromFragment {
-                    fragment: valid_name(fragment, text)?,
-                    element,
-                });
-            }
-        }
-        Ok(Selector::Named(valid_name(text, text)?))
-    }
-
-    /// Reads what follows `nearest `: `H to B1` or `atom to B1`.
-    fn parse_nearest(rest: &str, whole: &str) -> Result<Selector> {
-        let wrong_form = || {
-            Error::selector(format!(
-                "\"{whole}\": nearest is written \"nearest H to B1\" or \"nearest atom to B1\""
-            ))
-        };
-        let (word, after_word) = rest.split_once(' ').ok_or_else(wrong_form)?;
-        let element = ElementFilter::from_word(word).ok_or_else(wrong_form)?;
-        let base = after_word.strip_prefix("to ").ok_or_else(wrong_form)?;
-        Ok(Selector::NearestTo {
-            base: Box::new(Selector::parse(base)?),
-            element,
-        })
-    }
-
+    /// Reads a selector as it is written.
     pub fn from_json(value: &Value) -> Result<Selector> {
         match value {
-            Value::String(text) => Selector::parse(text),
+            Value::String(name) => Ok(Selector::Named(valid_name(name)?)),
             Value::Array(items) => {
                 let mut parts = Vec::new();
                 for item in items {
-                    let text = item
-                        .as_str()
-                        .ok_or_else(|| Error::selector(format!("not a selector: {value}")))?;
-                    parts.push(Selector::parse(text)?);
+                    parts.push(Selector::from_json(item)?);
                 }
                 Ok(Selector::Union(parts))
             }
-            _ => Err(Error::selector(format!("not a selector: {value}"))),
+            Value::Object(written) => Selector::from_object(written, value),
+            _ => Err(Error::selector(format!(
+                "{value} is not a selector: write {SELECTOR_FORMS}"
+            ))),
         }
     }
 
-    /// The selector as it is written, in quotes, for messages.
-    pub fn describe(&self) -> String {
-        match self {
-            Selector::Union(_) => self.to_string(),
-            single => format!("\"{single}\""),
+    /// Reads the object forms. The field that only one form has says which form it is.
+    fn from_object(written: &serde_json::Map<String, Value>, whole: &Value) -> Result<Selector> {
+        let inner = |fields: &Fields, key: &str| -> Result<Box<Selector>> {
+            let selector: Selector = fields.required(key).map_err(as_selector_error)?;
+            Ok(Box::new(selector))
+        };
+        if written.contains_key("fragment") {
+            let fields = fields_of(written, FROM_FRAGMENT)?;
+            let fragment: String = fields.required("fragment").map_err(as_selector_error)?;
+            return Ok(Selector::FromFragment {
+                fragment: valid_name(&fragment)?,
+                element: ElementFilter::of_field(&fields)?,
+            });
         }
+        if written.contains_key("bonded_to") {
+            let fields = fields_of(written, BONDED_TO)?;
+            return Ok(Selector::BondedTo {
+                base: inner(&fields, "bonded_to")?,
+                element: ElementFilter::of_field(&fields)?,
+            });
+        }
+        if written.contains_key("nearest_to") {
+            let fields = fields_of(written, NEAREST_TO)?;
+            return Ok(Selector::NearestTo {
+                base: inner(&fields, "nearest_to")?,
+                element: ElementFilter::of_field(&fields)?,
+            });
+        }
+        if written.contains_key("piece_of") {
+            let fields = fields_of(written, PIECE_OF)?;
+            return Ok(Selector::PieceOf(inner(&fields, "piece_of")?));
+        }
+        if written.contains_key("all") {
+            fields_of(written, ALL)?;
+            if written["all"] != Value::Bool(true) {
+                return Err(Error::selector(
+                    "every atom is written { \"all\": true }".to_string(),
+                ));
+            }
+            return Ok(Selector::All);
+        }
+        Err(Error::selector(format!(
+            "{whole} is not a selector: write {SELECTOR_FORMS}"
+        )))
+    }
+
+    /// The selector as it is written.
+    pub fn to_json(&self) -> Value {
+        let with_element = |mut written: Value, element: &ElementFilter| {
+            if let Some(symbol) = element.written() {
+                written["element"] = json!(symbol);
+            }
+            written
+        };
+        match self {
+            Selector::All => json!({ "all": true }),
+            Selector::Named(name) => json!(name),
+            Selector::FromFragment { fragment, element } => {
+                with_element(json!({ "fragment": fragment }), element)
+            }
+            Selector::BondedTo { base, element } => {
+                with_element(json!({ "bonded_to": base.to_json() }), element)
+            }
+            Selector::NearestTo { base, element } => {
+                with_element(json!({ "nearest_to": base.to_json() }), element)
+            }
+            Selector::PieceOf(inner) => json!({ "piece_of": inner.to_json() }),
+            Selector::Union(parts) => Value::Array(parts.iter().map(Selector::to_json).collect()),
+        }
+    }
+
+    /// The selector as it is written, for messages: what is said back can be written again.
+    pub fn describe(&self) -> String {
+        self.to_json().to_string()
     }
 }
 
-/// A name of an atom or a fragment, or a refusal that quotes the whole selector.
-fn valid_name(name: &str, whole_selector: &str) -> Result<String> {
+/// A name of an atom or a fragment, or a refusal.
+fn valid_name(name: &str) -> Result<String> {
     if is_valid_name(name) {
         Ok(name.to_string())
     } else {
         Err(Error::selector(format!(
-            "unknown selector \"{whole_selector}\": not a name of an atom or a fragment, nor \
-             one of the forms (all, from X, H from X, bonded to X, H bonded to X, nearest H to \
-             X, piece of X)"
+            "\"{name}\" is not a name of an atom or a fragment: a name is letters, digits and \
+             _ and begins with a letter. Atoms are picked by what they are with an object: \
+             {SELECTOR_FORMS}"
         )))
     }
 }
 
+// A name is printed as it is, anything else as it is written.
 impl fmt::Display for Selector {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Selector::All => write!(formatter, "all"),
             Selector::Named(name) => write!(formatter, "{name}"),
-            Selector::FromFragment { fragment, element } => match element {
-                ElementFilter::AnyAtom => write!(formatter, "from {fragment}"),
-                ElementFilter::Only(only) => write!(formatter, "{} from {fragment}", only.symbol()),
-            },
-            Selector::BondedTo { base, element } => match element {
-                ElementFilter::AnyAtom => write!(formatter, "bonded to {base}"),
-                ElementFilter::Only(only) => {
-                    write!(formatter, "{} bonded to {base}", only.symbol())
-                }
-            },
-            Selector::NearestTo { base, element } => {
-                write!(formatter, "nearest {} to {base}", element.word())
-            }
-            Selector::PieceOf(inner) => write!(formatter, "piece of {inner}"),
-            Selector::Union(parts) => {
-                let texts: Vec<String> = parts.iter().map(|part| format!("\"{part}\"")).collect();
-                write!(formatter, "[{}]", texts.join(", "))
-            }
+            other => write!(formatter, "{}", other.to_json()),
         }
     }
 }
@@ -289,50 +430,47 @@ pub enum PointSpec {
     Position(Length<Vec3>),
     /// The centroid of the atoms of a selector.
     Centroid(Selector),
-    /// The middle between the centroids of two selectors: `mid N1 B1`.
+    /// The middle between the centroids of two selectors: `{ "middle_of": [a, b] }`.
     Middle(Selector, Selector),
 }
 
 impl PointSpec {
     pub fn from_json(value: &Value) -> Result<PointSpec> {
-        match value {
-            Value::String(text) => PointSpec::parse(text),
-            Value::Object(_) => serde_json::from_value(value.clone())
-                .map(PointSpec::Position)
-                .map_err(|error| {
-                    Error::selector(format!(
-                        "a point is a selector, \"mid A B\" or a position; as a position: {error}"
-                    ))
-                }),
-            _ => Ok(PointSpec::Centroid(Selector::from_json(value)?)),
-        }
-    }
-
-    fn parse(text: &str) -> Result<PointSpec> {
-        let words: Vec<&str> = text.split_whitespace().collect();
-        if words.first() != Some(&"mid") || words.len() == 1 {
-            return Ok(PointSpec::Centroid(Selector::parse(text)?));
-        }
-        let [_, first, second] = words[..] else {
-            return Err(Error::selector(format!(
-                "\"{text}\": a middle is written \"mid A B\", with two names"
-            )));
+        let Value::Object(written) = value else {
+            return Ok(PointSpec::Centroid(Selector::from_json(value)?));
         };
-        Ok(PointSpec::Middle(
-            Selector::parse(first)?,
-            Selector::parse(second)?,
-        ))
+        if written.contains_key("unit") {
+            let position = serde_json::from_value(value.clone());
+            return position.map(PointSpec::Position).map_err(|error| {
+                Error::selector(format!("a position is a length with [x, y, z]: {error}"))
+            });
+        }
+        if written.contains_key("middle_of") {
+            let fields = fields_of(written, MIDDLE_OF)?;
+            let ends: Vec<Selector> = fields
+                .required_with("middle_of", |written, _| {
+                    serde_json::from_value(written.clone())
+                        .map_err(|error| Error::selector(format!("middle_of: {error}")))
+                })
+                .map_err(as_selector_error)?;
+            let [first, second] = <[Selector; 2]>::try_from(ends).map_err(|_| {
+                Error::selector("middle_of takes two sets of atoms: { \"middle_of\": [a, b] }")
+            })?;
+            return Ok(PointSpec::Middle(first, second));
+        }
+        Ok(PointSpec::Centroid(Selector::from_json(value)?))
     }
 }
 
 /// A direction in the world with the point it starts from.
 #[derive(Clone, Debug, PartialEq)]
 pub enum AxisSpec {
-    /// `fragment.lp`: away from the bonds of the most bonded atom of the fragment.
+    /// `{ "lone_pair_of": fragment }`: away from the bonds of the most bonded atom of the
+    /// fragment.
     LonePair {
         fragment: String,
     },
-    /// `fragment.normal`: the normal of a planar fragment, either sign.
+    /// `{ "normal_of": fragment }`: the normal of a planar fragment, either sign.
     Normal {
         fragment: String,
     },
@@ -342,48 +480,47 @@ pub enum AxisSpec {
     },
 }
 
+const AXIS_FORMS: &str = "{ \"lone_pair_of\": fragment }, { \"normal_of\": fragment } or { \
+                          \"from\": point, \"to\": point }";
+
 impl AxisSpec {
-    pub fn from_json(value: &Value) -> Result<AxisSpec> {
-        match value {
-            Value::String(text) => AxisSpec::parse(text),
-            Value::Object(fields) => {
-                let (Some(from), Some(to)) = (fields.get("from"), fields.get("to")) else {
-                    return Err(Error::selector(format!(
-                        "an axis object is {{ from, to }}, not {value}"
-                    )));
-                };
-                if fields.len() != 2 {
-                    return Err(Error::selector(format!(
-                        "an axis object is {{ from, to }} and nothing else, not {value}"
-                    )));
-                }
-                Ok(AxisSpec::Between {
-                    from: PointSpec::from_json(from)?,
-                    to: PointSpec::from_json(to)?,
-                })
-            }
-            _ => Err(Error::selector(format!(
-                "unknown axis {value}: use fragment.lp, fragment.normal or {{ from, to }}"
-            ))),
-        }
+    /// Whether what is written is one of the forms of an axis, by the fields only they have.
+    pub fn is_written_as_one(value: &Value) -> bool {
+        let Value::Object(written) = value else {
+            return false;
+        };
+        let has = |key: &str| written.contains_key(key);
+        has("lone_pair_of") || has("normal_of") || (has("from") && has("to"))
     }
 
-    fn parse(text: &str) -> Result<AxisSpec> {
-        let unknown = || {
-            Error::selector(format!(
-                "unknown axis \"{text}\": use fragment.lp, fragment.normal or {{ from, to }}"
-            ))
+    pub fn from_json(value: &Value) -> Result<AxisSpec> {
+        let not_an_axis = || Error::selector(format!("{value} is not an axis: write {AXIS_FORMS}"));
+        let Value::Object(written) = value else {
+            return Err(not_an_axis());
         };
-        let (fragment, kind) = text.rsplit_once('.').ok_or_else(unknown)?;
-        if !is_valid_name(fragment) {
-            return Err(unknown());
+        let name_in = |table: &'static [Field], key: &str| -> Result<String> {
+            let fields = fields_of(written, table)?;
+            let fragment: String = fields.required(key).map_err(as_selector_error)?;
+            valid_name(&fragment)
+        };
+        if written.contains_key("lone_pair_of") {
+            return Ok(AxisSpec::LonePair {
+                fragment: name_in(LONE_PAIR_OF, "lone_pair_of")?,
+            });
         }
-        let fragment = fragment.to_string();
-        match kind {
-            "lp" => Ok(AxisSpec::LonePair { fragment }),
-            "normal" => Ok(AxisSpec::Normal { fragment }),
-            _ => Err(unknown()),
+        if written.contains_key("normal_of") {
+            return Ok(AxisSpec::Normal {
+                fragment: name_in(NORMAL_OF, "normal_of")?,
+            });
         }
+        if written.contains_key("from") || written.contains_key("to") {
+            let fields = fields_of(written, FROM_TO)?;
+            return Ok(AxisSpec::Between {
+                from: fields.required("from").map_err(as_selector_error)?,
+                to: fields.required("to").map_err(as_selector_error)?,
+            });
+        }
+        Err(not_an_axis())
     }
 }
 
@@ -550,9 +687,12 @@ fn nearest_atom(
             nearest = Some((index, separation));
         }
     }
-    nearest
-        .map(|(index, _)| index)
-        .ok_or_else(|| as_the_world_is(format!("no {} other than {base}", element.word())))
+    nearest.map(|(index, _)| index).ok_or_else(|| {
+        as_the_world_is(format!(
+            "no {} other than {base}",
+            element.written().unwrap_or("atom")
+        ))
+    })
 }
 
 /// The atoms a fragment brought that are still in the world, in order.
@@ -778,59 +918,150 @@ pub(crate) mod tests {
         world.ids_of(&indices)
     }
 
-    fn refusal(text: &str) -> String {
-        Selector::parse(text).unwrap_err().message
+    fn read(written: Value) -> Selector {
+        Selector::from_json(&written).unwrap()
+    }
+
+    fn refusal(written: Value) -> String {
+        Selector::from_json(&written).unwrap_err().message
     }
 
     #[test]
-    fn a_text_is_read_into_what_it_means() {
+    fn what_is_written_is_read_into_what_it_means() {
         let hydrogen = ElementFilter::Only(Element::from_symbol("H").unwrap());
-        assert_eq!(Selector::parse("all").unwrap(), Selector::All);
+        assert_eq!(read(json!({ "all": true })), Selector::All);
+        assert_eq!(read(json!("N1")), Selector::Named("N1".into()));
         assert_eq!(
-            Selector::parse(" N1 ").unwrap(),
-            Selector::Named("N1".into())
-        );
-        assert_eq!(
-            Selector::parse("H bonded to N1").unwrap(),
+            read(json!({ "bonded_to": "N1", "element": "H" })),
             Selector::BondedTo {
                 base: Box::new(Selector::Named("N1".into())),
                 element: hydrogen,
             }
         );
+        // Where a form takes atoms it takes any selector, and the nesting is what is written.
         assert_eq!(
-            Selector::parse("piece of nearest atom to bh3").unwrap(),
+            read(json!({ "piece_of": { "nearest_to": "bh3" } })),
             Selector::PieceOf(Box::new(Selector::NearestTo {
                 base: Box::new(Selector::Named("bh3".into())),
                 element: ElementFilter::AnyAtom,
             }))
         );
+        assert_eq!(
+            read(json!(["N1", { "fragment": "bh3" }])),
+            Selector::Union(vec![
+                Selector::Named("N1".into()),
+                Selector::FromFragment {
+                    fragment: "bh3".into(),
+                    element: ElementFilter::AnyAtom,
+                }
+            ])
+        );
     }
 
     #[test]
     fn a_selector_is_written_back_as_it_was_read() {
-        for text in [
-            "all",
-            "N1",
-            "from nh3",
-            "H from nh3",
-            "bonded to N1",
-            "H bonded to N1",
-            "nearest atom to B1",
-            "nearest Cl to piece of N1",
-        ] {
-            assert_eq!(Selector::parse(text).unwrap().to_string(), text);
+        let written = [
+            json!({ "all": true }),
+            json!("N1"),
+            json!({ "fragment": "nh3" }),
+            json!({ "fragment": "nh3", "element": "H" }),
+            json!({ "bonded_to": "N1" }),
+            json!({ "bonded_to": "N1", "element": "H" }),
+            json!({ "nearest_to": "B1" }),
+            json!({ "nearest_to": { "piece_of": "N1" }, "element": "Cl" }),
+            json!(["N1", { "bonded_to": "N1" }]),
+        ];
+        for selector in written {
+            assert_eq!(read(selector.clone()).to_json(), selector);
         }
+        // In a message it is said as it is written, so that it can be written again.
+        let hydrogens = read(json!({ "bonded_to": "N1", "element": "H" }));
+        assert_eq!(hydrogens.describe(), r#"{"bonded_to":"N1","element":"H"}"#);
     }
 
     #[test]
-    fn a_text_that_is_no_form_is_refused_when_it_is_read() {
-        assert!(refusal("bonded too H1").contains("unknown selector \"bonded too H1\""));
-        assert!(refusal("nearest H B1").contains("nearest is written"));
-        assert!(refusal("nearest Xx to B1").contains("nearest is written"));
-        assert!(refusal("").contains("empty"));
-        assert!(refusal("piece of").contains("unknown selector"));
+    fn what_is_no_form_is_refused_when_it_is_read_by_the_name_of_the_field() {
+        assert_eq!(
+            refusal(json!({ "bonded_too": "H1" })),
+            "{\"bonded_too\":\"H1\"} is not a selector: write a name (\"N1\", \"nh3\"), { fragment, \
+             element? }, { bonded_to, element? }, { nearest_to, element? }, { piece_of }, { all: \
+             true }, or a list of these"
+        );
+        assert_eq!(
+            refusal(json!({ "bonded_to": "H1", "elemnt": "H" })),
+            "unknown field `elemnt`; it may have: bonded_to, element"
+        );
+        assert!(refusal(json!({ "nearest_to": "B1", "element": "Xx" })).contains("element"));
+        assert!(refusal(json!({ "piece_of": 5 })).contains("piece_of"));
+        assert_eq!(
+            refusal(json!({ "all": false })),
+            "every atom is written { \"all\": true }"
+        );
+        // The words of the old language are not names: a name has no spaces.
+        let old_text = refusal(json!("hydrogens of N1"));
+        assert!(
+            old_text.starts_with("\"hydrogens of N1\" is not a name of an atom or a fragment"),
+            "{old_text}"
+        );
+        assert!(refusal(json!("")).contains("is not a name"));
         assert!(Selector::from_json(&json!(5)).is_err());
         assert!(Selector::from_json(&json!(["N1", 5])).is_err());
+    }
+
+    #[test]
+    fn what_can_be_written_is_what_the_schema_says() {
+        // Everything that is read fits the kind the schema is written from.
+        let selectors = [
+            json!("N1"),
+            json!({ "fragment": "nh3", "element": "H" }),
+            json!({ "bonded_to": { "piece_of": "N1" } }),
+            json!({ "nearest_to": ["N1", "B1"], "element": "H" }),
+            json!({ "all": true }),
+            json!(["nh3", { "bonded_to": "B1" }]),
+        ];
+        for written in selectors {
+            assert!(Selector::from_json(&written).is_ok(), "{written}");
+            let fitted = crate::shape::fits(&written, &Selector::KIND, "selector");
+            assert_eq!(fitted, Ok(()), "{written}");
+        }
+        let points = [
+            json!("bh3"),
+            json!({ "middle_of": ["N1", "B1"] }),
+            json!({ "unit": "A", "amount": [0, 0, 1] }),
+        ];
+        for written in points {
+            assert!(PointSpec::from_json(&written).is_ok(), "{written}");
+            assert_eq!(
+                crate::shape::fits(&written, &PointSpec::KIND, "point"),
+                Ok(())
+            );
+        }
+        let axes = [
+            json!({ "lone_pair_of": "nh3" }),
+            json!({ "normal_of": "bh3" }),
+            json!({ "from": "N1", "to": { "middle_of": ["H1", "H2"] } }),
+        ];
+        for written in axes {
+            assert!(AxisSpec::from_json(&written).is_ok(), "{written}");
+            assert_eq!(
+                crate::shape::fits(&written, &AxisSpec::KIND, "axis"),
+                Ok(())
+            );
+        }
+        // And what the schema refuses, the reader refuses.
+        let wrong = [
+            json!({ "bonded_too": "N1" }),
+            json!({ "all": false }),
+            json!(5),
+        ];
+        for written in wrong {
+            assert!(Selector::from_json(&written).is_err(), "{written}");
+            assert!(crate::shape::fits(&written, &Selector::KIND, "selector").is_err());
+        }
+
+        let schema = crate::shape::schema_of_kind(&AxisSpec::KIND);
+        let names: Vec<&String> = schema["$defs"].as_object().unwrap().keys().collect();
+        assert_eq!(names, ["axis", "point", "selector", "length_xyz"]);
     }
 
     #[test]
@@ -838,19 +1069,34 @@ pub(crate) mod tests {
         let mut world = ammonia_and_borane();
         assert_eq!(ids(&mut world, json!("N1")), ["N1"]);
         assert_eq!(ids(&mut world, json!("bh3")), ["B1", "H4", "H5", "H6"]);
-        assert_eq!(ids(&mut world, json!("from nh3")), ["N1", "H1", "H2", "H3"]);
-        assert_eq!(ids(&mut world, json!("H from nh3")), ["H1", "H2", "H3"]);
-        assert_eq!(ids(&mut world, json!("all")).len(), 8);
+        assert_eq!(
+            ids(&mut world, json!({ "fragment": "nh3" })),
+            ["N1", "H1", "H2", "H3"]
+        );
+        assert_eq!(
+            ids(&mut world, json!({ "fragment": "nh3", "element": "H" })),
+            ["H1", "H2", "H3"]
+        );
+        assert_eq!(ids(&mut world, json!({ "all": true })).len(), 8);
     }
 
     #[test]
     fn atoms_are_found_by_their_bonds() {
         let mut world = ammonia_and_borane();
-        assert_eq!(ids(&mut world, json!("bonded to N1")), ["H1", "H2", "H3"]);
-        assert_eq!(ids(&mut world, json!("H bonded to B1")), ["H4", "H5", "H6"]);
-        assert_eq!(ids(&mut world, json!("N bonded to H1")), ["N1"]);
         assert_eq!(
-            ids(&mut world, json!("piece of H5")),
+            ids(&mut world, json!({ "bonded_to": "N1" })),
+            ["H1", "H2", "H3"]
+        );
+        assert_eq!(
+            ids(&mut world, json!({ "bonded_to": "B1", "element": "H" })),
+            ["H4", "H5", "H6"]
+        );
+        assert_eq!(
+            ids(&mut world, json!({ "bonded_to": "H1", "element": "N" })),
+            ["N1"]
+        );
+        assert_eq!(
+            ids(&mut world, json!({ "piece_of": "H5" })),
             ["B1", "H4", "H5", "H6"]
         );
     }
@@ -858,9 +1104,15 @@ pub(crate) mod tests {
     #[test]
     fn the_nearest_atom_is_outside_what_it_is_nearest_to() {
         let mut world = ammonia_and_borane();
-        assert_eq!(ids(&mut world, json!("nearest B to nh3")), ["B1"]);
-        assert_eq!(ids(&mut world, json!("nearest atom to B1")).len(), 1);
-        assert_eq!(ids(&mut world, json!("nearest N to bh3")), ["N1"]);
+        assert_eq!(
+            ids(&mut world, json!({ "nearest_to": "nh3", "element": "B" })),
+            ["B1"]
+        );
+        assert_eq!(ids(&mut world, json!({ "nearest_to": "B1" })).len(), 1);
+        assert_eq!(
+            ids(&mut world, json!({ "nearest_to": "bh3", "element": "N" })),
+            ["N1"]
+        );
     }
 
     #[test]
@@ -876,12 +1128,15 @@ pub(crate) mod tests {
     fn one_atom_means_one() {
         let mut world = ammonia_and_borane();
         let reading = Reading::of(&mut world);
-        let boron = Selector::parse("B1").unwrap();
+        let boron = read(json!("B1"));
         assert_eq!(resolve_one(&world, &reading, &boron).unwrap(), 4);
 
-        let hydrogens = Selector::parse("H bonded to N1").unwrap();
+        let hydrogens = read(json!({ "bonded_to": "N1", "element": "H" }));
         let error = resolve_one(&world, &reading, &hydrogens).unwrap_err();
-        assert_eq!(error.message, "\"H bonded to N1\" is ambiguous: H1, H2, H3");
+        assert_eq!(
+            error.message,
+            r#"{"bonded_to":"N1","element":"H"} is ambiguous: H1, H2, H3"#
+        );
         assert_eq!(error.candidates, ["H1", "H2", "H3"]);
     }
 
@@ -889,15 +1144,15 @@ pub(crate) mod tests {
     fn a_name_the_world_does_not_have_is_refused_when_it_is_used() {
         let mut world = ammonia_and_borane();
         let reading = Reading::of(&mut world);
-        let unknown = resolve(&world, &reading, &Selector::parse("water").unwrap()).unwrap_err();
+        let unknown = resolve(&world, &reading, &read(json!("water"))).unwrap_err();
         assert!(unknown.message.contains("neither an atom nor a fragment"));
-        let wrong_case = resolve(&world, &reading, &Selector::parse("NH3").unwrap()).unwrap_err();
+        let wrong_case = resolve(&world, &reading, &read(json!("NH3"))).unwrap_err();
         assert_eq!(
             wrong_case.message,
             "\"NH3\" is neither an atom nor a fragment of this world; it has nh3"
         );
         let no_fragment =
-            resolve(&world, &reading, &Selector::parse("from water").unwrap()).unwrap_err();
+            resolve(&world, &reading, &read(json!({ "fragment": "water" }))).unwrap_err();
         assert_eq!(no_fragment.message, "no fragment water");
     }
 
@@ -909,7 +1164,7 @@ pub(crate) mod tests {
     #[test]
     fn points_are_centroids_middles_and_positions() {
         let mut world = ammonia_and_borane();
-        let middle = point_of(&mut world, json!("mid N1 B1"));
+        let middle = point_of(&mut world, json!({ "middle_of": ["N1", "B1"] }));
         assert!((bohr_to_angstrom(middle[0]) - 1.6).abs() < 1e-12);
 
         let position = point_of(
@@ -930,21 +1185,21 @@ pub(crate) mod tests {
             let spec = PointSpec::from_json(&written).unwrap();
             world.ids_of(&atoms_of_point(&world, &reading, &spec).unwrap())
         };
-        assert_eq!(atoms(json!("mid N1 B1")), ["N1", "B1"]);
+        assert_eq!(atoms(json!({ "middle_of": ["N1", "B1"] })), ["N1", "B1"]);
         assert_eq!(atoms(json!("bh3")), ["B1", "H4", "H5", "H6"]);
         assert!(atoms(json!({ "unit": "A", "amount": [0, 0, 0] })).is_empty());
     }
 
     #[test]
-    fn a_middle_takes_two_names() {
-        let error = PointSpec::from_json(&json!("mid N1")).unwrap_err();
-        assert!(error.message.contains("mid A B"), "{}", error.message);
-        assert!(PointSpec::from_json(&json!("mid N1 B1 H1")).is_err());
-        assert_eq!(
-            PointSpec::from_json(&json!("mid")).unwrap(),
-            PointSpec::Centroid(Selector::Named("mid".into())),
-            "on its own it is a name like any other"
+    fn a_middle_takes_two_sets_of_atoms() {
+        let error = PointSpec::from_json(&json!({ "middle_of": ["N1"] })).unwrap_err();
+        assert!(
+            error.message.contains("middle_of takes two sets of atoms"),
+            "{}",
+            error.message
         );
+        assert!(PointSpec::from_json(&json!({ "middle_of": ["N1", "B1", "H1"] })).is_err());
+        assert!(PointSpec::from_json(&json!({ "middle_of": ["N1", "B1"], "of": 1 })).is_err());
     }
 
     fn axis_of(world: &mut World, written: Value) -> Result<Axis> {
@@ -955,7 +1210,7 @@ pub(crate) mod tests {
     #[test]
     fn the_lone_pair_of_ammonia_points_away_from_its_hydrogens() {
         let mut world = ammonia_and_borane();
-        let lone_pair = axis_of(&mut world, json!("nh3.lp")).unwrap();
+        let lone_pair = axis_of(&mut world, json!({ "lone_pair_of": "nh3" })).unwrap();
         assert_eq!(lone_pair.centre.as_deref(), Some("N1"));
         assert!(!lone_pair.two_sided);
         // The hydrogens are at negative x, so the lone pair points along +x, at the boron.
@@ -965,13 +1220,13 @@ pub(crate) mod tests {
     #[test]
     fn planar_borane_has_a_normal_and_no_lone_pair() {
         let mut world = ammonia_and_borane();
-        let normal = axis_of(&mut world, json!("bh3.normal")).unwrap();
+        let normal = axis_of(&mut world, json!({ "normal_of": "bh3" })).unwrap();
         assert!(normal.two_sided);
         assert!(normal.direction[0].abs() > 0.999, "{:?}", normal.direction);
 
-        let no_lone_pair = axis_of(&mut world, json!("bh3.lp")).unwrap_err();
+        let no_lone_pair = axis_of(&mut world, json!({ "lone_pair_of": "bh3" })).unwrap_err();
         assert!(no_lone_pair.message.contains("planar"));
-        let not_planar = axis_of(&mut world, json!("nh3.normal")).unwrap_err();
+        let not_planar = axis_of(&mut world, json!({ "normal_of": "nh3" })).unwrap_err();
         assert!(not_planar.message.contains("not planar"));
     }
 
@@ -988,7 +1243,8 @@ pub(crate) mod tests {
         assert!(PointSpec::from_json(&json!({ "position": [0, 0, 0] })).is_err());
         assert!(AxisSpec::from_json(&json!({ "from": "N1" })).is_err());
         assert!(AxisSpec::from_json(&json!(["N1", "B1"])).is_err());
-        assert!(AxisSpec::from_json(&json!("nh3.up")).is_err());
+        assert!(AxisSpec::from_json(&json!({ "up_of": "nh3" })).is_err());
         assert!(AxisSpec::from_json(&json!("nh3")).is_err());
+        assert!(AxisSpec::from_json(&json!({ "lone_pair_of": "nh3", "to": "B1" })).is_err());
     }
 }

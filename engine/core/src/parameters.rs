@@ -2,7 +2,7 @@
 //!
 //! A scenario declares its parameters with their values and ranges, and with their units where
 //! they are quantities: `"gap": { "value": 3.2, "unit": "A", "range": [2.6, 4] }`. Anywhere in
-//! its model, setup and program a value may be written as `{ "$param": "name" }` (see
+//! its model, setup and events a value may be written as `{ "$param": "name" }` (see
 //! [`substitute`]). A run is started with
 //! values for some parameters (the rest keep their own), and every reference is replaced by
 //! its value before anything else is read.

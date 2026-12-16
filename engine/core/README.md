@@ -4,11 +4,16 @@ The host of one simulated world: it takes a world, steps it, answers questions a
 applies actions to it. A library (`chemsim-engine`) with a command-line program (`chemsim`)
 around it. It needs neither a browser nor Node.
 
+**What a host can do with it, method by method, is in [API.md](API.md)**, which the engine
+writes itself (`chemsim reference`). This file says how to build and check it, how it is
+laid out, and how it differs from the JavaScript engine.
+
 It does what the JavaScript engine in `engine/src/` does. Where the two mean the same thing
-they give the same runs: on the example scenario without its `push` they end within 1e-11 Å
-of each other after 2000 fs, with the same events at the same times. Its scenarios are
-written differently and some actions mean something else, see below. The page still runs on the
-JavaScript engine; this one is not wired into it yet.
+they give the same runs: on the example scenario without its `push` they ended within
+1e-11 Å of each other after 2000 fs, with the same bonds forming and breaking at the same
+times (measured when both still had a program; see below for what replaced it here). Its
+scenarios are written differently and some actions mean something else, see below. The page
+still runs on the JavaScript engine; this one is not wired into it yet.
 
 ## Run a scenario
 
@@ -16,16 +21,60 @@ JavaScript engine; this one is not wired into it yet.
 cd engine/core
 cargo build --release
 ./target/release/chemsim run examples/bh3-nh3.json distance=2.8 energy=5 \
-    --ask '["distance","N1","B1"]' --journal journal.json --save world.json
+    --ask '{"query":"distance","from":"N1","to":"B1"}' --journal journal.json --save world.json
 ```
 
 - `name=value` sets a parameter of the scenario, in the unit the scenario declares for it.
-- `--for FS` stops the run after this many femtoseconds of the world. A scenario whose program has
-  no end, such as a saved world, needs it.
-- `--ask` asks a query at the end of the run; it may be repeated.
+- `--for FS` stops the run after this many femtoseconds of the world. A scenario that is not
+  sure to pause by itself, such as a saved world, needs it.
+- `--until EVENT` goes on through the pauses before the event of this name, and stops when
+  it has happened.
+- `--ask` asks a query where the run stopped; it may be repeated.
 - `--journal` writes the history of the run as a scenario that replays it to the bit.
 - `--save` writes the final world as a scenario to start from.
 - `--frame` writes the last frame with its orbitals: what a viewer draws.
+
+Without `--until` the command runs until an event of the scenario pauses the run, and stops
+there: nobody is there to look and act. The example pauses when the B–N bond has held for
+100 fs; with `--until settled` it goes on for 300 fs more.
+
+## Give it to an agent
+
+```sh
+claude mcp add chemsim -- "$PWD/target/release/chemsim" mcp
+```
+
+`chemsim mcp` is a Model Context Protocol server on its standard input and output. The
+agent is shown thirteen tools, and little about each: `start`, `query`, `act`, `run`,
+`resume`, `retry`, `watch`, `stop_watching`, `journal`, `save_world`, `frame`, `describe`,
+`guide`. The world is asked about with `query` and acted on with `act`; each is written in
+several kinds, as a scenario writes them (`{ "query": "distance", ... }`,
+`{ "action": "push", ... }`), and the kinds are listed in the description of the tool, a
+line each. What a kind takes and answers the agent loads with `describe`, for the kinds it
+names, when it needs them. The server is connected without a scenario: it begins with no world, and the
+agent loads one with the tool `start`.
+
+## One description of everything that can be written
+
+Every object a host writes (an action, a query, an event, a model, the settings of a
+calculator, a scenario) has one table of its fields: the name of each, what it takes,
+whether it must be written, what it means (`src/shape.rs`). Three things come from each
+table and so cannot disagree:
+
+- the engine **reads** the object by it (`src/fields.rs`): a field that is not in the table
+  is refused, and code that reads a field as another kind than the table says stops in the
+  tests;
+- an agent is **shown** it as a JSON Schema, in the list of tools: what a method takes, and
+  what it answers;
+- `API.md` is **written** from it.
+
+The answers are described the same way as what is written: every method has a table of its
+reply, a condition of an event reads the value it compares by that table, and in a build
+for testing every reply is checked against it as it is given.
+
+`src/api.rs` is the list of methods and the one way to call them; `src/mcp.rs` puts the
+protocol around it. A test holds `API.md` to what the engine prints, and every example in
+the list of methods is called in the tests.
 
 ## Checks
 
@@ -42,18 +91,20 @@ exact and quick. `tests/borane_and_ammonia.rs` runs the example scenario on GFN2
 
 `src/lib.rs` lists the pieces from the top down. Two things are worth knowing first.
 
-**Text is read once, into types.** A scenario, an action, a query, a selector such as
-`"H bonded to N1"`: each is read into a type when it arrives, and refused there if it is not
-one of the forms. Nothing downstream looks at text again. What can only be told against a
-world (whether `water` names a fragment of it) is told when it is used.
+**What is written is read once, into types.** A scenario, an action, a query, a selector such
+as `{ "bonded_to": "N1", "element": "H" }`: each is read into a type when it arrives, and
+refused there if it is not one of the forms. Nothing downstream looks at what was written
+again. What can only be told against a world (whether `water` names a fragment of it) is
+told when it is used.
 
-**The core takes and gives types; JSON is a layer on top.**
+**A host comes in through one door.**
 
-- `src/session.rs` is what a user of the library holds. `Session::observe` takes a `Query`,
-  `Session::intervene` takes an `Action`, and whatever is refused comes back as an `Error`.
-- `src/json.rs` is for hosts that send and receive text: it reads their JSON into those
-  types, calls the session, and writes the result back. Every refusal has one shape there:
-  `{ at, error, consequence, kind, candidates? }`.
+- `src/api.rs` lists the methods and calls them by name, with JSON in and JSON out. Every
+  refusal has one shape there: `{ at, error, consequence, kind, candidates? }`.
+- `src/session.rs` is beneath it: one world and the run around it, in types.
+  `Session::observe` takes a `Query`, `Session::intervene` takes an `Action`, and whatever
+  is refused comes back as an `Error`. A host that takes every step itself, as a page that
+  draws each frame, uses `Session::next_boundary`.
 
 ## Every amount comes with its unit
 
@@ -61,7 +112,7 @@ Nothing that is measured is a bare number, in what the engine reads and in what 
 alike: scenarios, actions, queries, answers, reports, frames, saved worlds, journals.
 
 ```json
-{ "op": "push", "what": "nh3", "toward": "bh3",
+{ "action": "push", "what": "nh3", "toward": "bh3",
   "energy": { "unit": "kcal_mol", "amount": 5 },
   "impact": { "unit": "A", "amount": 0.5 } }
 ```
@@ -91,10 +142,9 @@ alike: scenarios, actions, queries, answers, reports, frames, saved worlds, jour
 - A parameter declared with a `unit` is a quantity: `{ "$param": "gap" }` stands for
   `{ "unit": "A", "amount": 3.2 }`. Inside an amount that is written out, where only a number
   fits, it stands for the number, and the unit written there must be the parameter's.
-- In a program, the limit of `below` and `above` is a quantity of the kind the answer is:
-  `{ "ask": ["distance", "N1", "B1"], "below": { "unit": "A", "amount": 2 } }`. A limit of
-  another kind is refused when the program is read, where the kind of the answer is known
-  beforehand, and reported when the condition is asked otherwise.
+- In a condition, the limit of `below` and `above` is a quantity of the kind the answer is:
+  `{ "ask": { "query": "distance", "from": "N1", "to": "B1" }, "below": { "unit": "A", "amount": 2 } }`. A limit of
+  another kind is refused when the event is read.
 
 ## The states of a run
 
@@ -104,28 +154,43 @@ alike: scenarios, actions, queries, answers, reports, frames, saved worlds, jour
 | State | Meaning |
 |---|---|
 | `Running` | the next boundary can be taken |
-| `Ended` | the end the program names has come |
+| `Paused` | events that pause the run happened; `on` names them. `Session::resume` lets it go on |
 | `Stalled` | the calculator failed on a step; the world stands at its last boundary |
-| `Failed` | an action of the program could not be carried out |
+| `Failed` | an action of a replayed journal does not fit the world, or an event asks what cannot be asked of it |
 
-A stalled run stays stalled. Trying the same step again is asked for explicitly, with
+A paused run stays paused until it is resumed, whatever is asked or done meanwhile. A
+stalled run stays stalled. Trying the same step again is asked for explicitly, with
 `Session::retry_after_stall`, usually after something was changed (a higher electronic
 temperature, say).
 
 ## What differs from the JavaScript engine
 
-- **Unknown fields are refused.** A misspelled field of the model, of an action or of the
-  program is an error, not something silently ignored.
-- **A text that is no selector is refused when it is read.** `"bonded too H1"` in a program
-  stops the scenario from starting. In the JavaScript engine it stopped the run when the
-  step's time came.
-- **`set` is checked when it is read.** `{ "op": "set", "dynamics": { "dt": "fast" } }` is
+- **The scenario names its calculator.** `model.engine` with its fixed fields is
+  `model.calculator`: a `name`, looked up among the kinds of calculator registered with the
+  engine, and `settings`, which belong to that calculator and are read and checked by it.
+  The host does not choose what a scenario is computed with. See "Calculators" in
+  [API.md](API.md).
+- **There is no program.** The JavaScript engine has steps that act on the world at a time,
+  after a mark or on a condition, and an end. Here a scenario has events, which only tell
+  and pause (see above), and whoever looks at the pause acts. There are no marks: a moment
+  is named by the event that happened at it.
+- **Unknown fields are refused.** A misspelled field of the model, of an action or of an
+  event is an error, not something silently ignored.
+- **Selectors, points and axes are objects, not texts.** `"H bonded to N1"` is
+  `{ "bonded_to": "N1", "element": "H" }`, `"nh3.lp"` is `{ "lone_pair_of": "nh3" }`,
+  `"mid N1 B1"` is `{ "middle_of": ["N1", "B1"] }`. A name (`"N1"`, `"nh3"`) stays a text.
+  So a schema says how each is written, a misspelled one is refused as any unknown field,
+  and nesting is what is written rather than what a text is taken to mean.
+- **A query is an object with named arguments,** `{ "query": "distance", "from": "N1", "to":
+  "B1" }`, not a list. The query for the state of the run is `status`.
+- **What is no selector is refused when it is read.** `{ "bonded_too": "H1" }` in an event
+  stops the scenario from starting. In the JavaScript engine a wrong text stopped the run
+  when the step's time came.
+- **`set` is checked when it is read.** `{ "action": "set", "dynamics": { "dt": "fast" } }` is
   refused at the start, and `set` takes only the fields the format names.
 - **A list as the direction of `place` is refused.** `along: ["Cl1", "C1"]` used to be read as
   "towards the middle of the two", whatever their order. Write
   `{ "from": "Cl1", "to": "C1" }` for a direction from one atom to another.
-- **`all` is not a name.** An atom or a fragment may not be called `all`, which is a word of
-  the selector language.
 - **Named molecules are a shorthand of the text.** `add` with `"molecule": "nh3"` has the
   molecule put in when the scenario is read; the world and the actions never see a name.
 - **A failed calculator does not retry by itself.** See the states above.
@@ -167,24 +232,19 @@ temperature, say).
   atom nor a fragment of this world; it has nh3`.
 - **A composition is compared by what it says.** In a condition, `"is": "NH3 + BH3"` holds
   for the composition the engine writes `H3N + BH3`: the order of the elements and of the
-  pieces does not matter. What is not a composition is refused when the program is read.
-- **A step with `when` happens once.** `"repeat": true` makes it happen every time its
-  condition becomes true again; there is no `once`. A step that makes a mark cannot repeat.
-- **A mark is made once.** Making it again is refused and says when it was made.
-- **A condition is checked against what its query answers when the program is read.** A
+  pieces does not matter. What is not a composition is refused when the event is read.
+- **A condition is checked against what its query answers when the event is read.** A
   `field` the answer does not have and a limit of another kind are refused at the start:
   `the answer to "energy" has no field "kinetik"; it has: potential, kinetic, total`.
-- **Every boundary taken is one step.** What the program does at time zero is done when the
-  session starts, and is `Session::boundary_at_start`. In the JavaScript engine the first
+- **Every boundary taken is one step.** The events that hold already at time zero happen
+  when the session starts, and are in `Session::boundary_at_start`. In the JavaScript engine the first
   boundary taken was the start itself, so three calls made two steps.
-- **A run that has ended can go on** (`Session::go_on_past_the_end`): its end no longer
-  counts.
 - **A molecule's own bonds are not events.** `add` reports the change of composition, not a
   "bond formed" for every bond the molecule came with.
 - **The query for the angle of an axis is `axis_angle`,** not `axis`: it answers an angle.
 - **A refusal says what to do about it.** It has a `consequence`: `mistake` (what was asked
   is wrong: change it), `not_now` (it cannot be done as the world is now: the atom has left,
-  the mark is made already) or `engine_failed` (the same request may be answered the next
+  the placement would bond) or `engine_failed` (the same request may be answered the next
   time). `kind` says where it came from. Every refusal of an action begins with the name of
   the action.
 - **What depends on where the atoms are is `not_now`, by where it is refused.** A selector
@@ -192,36 +252,22 @@ temperature, say).
   has left: these are refused where the world is read, and all of them say `not_now`. A name
   the world never had, a selector that is not exact enough, a charge that does not fit are
   mistakes.
-- **A program is not held to an agent's standard.** An agent that is refused reads why and
-  tries something else; a program cannot. So in a program a question that has no answer in
-  the world as it is cannot be told (see the third answer of a condition); an action that
-  cannot be done as the world is now is left out and reported; only a mistake, or a failed
-  calculation in an action, stops the run.
-- **A journal is held to more.** A resolved action is exact. If it does not fit the world,
-  the world is not the one it was resolved for, and the run stops: a replay that went on
-  without an action would be another run.
-- **The names in a program are checked when it starts.** Every atom and fragment it refers
-  to must be in the world at the start, or be a fragment the program itself adds. A slip of
-  the pen in the last step is refused before the first. An `add` in a program must say `as`,
-  and the atoms it brings are named through the fragment (`"H from third"`): the names the
-  engine gives depend on what else the world has had, and a program that counted on `h2_1`
-  or `H5` would act on somebody else's atoms if another came first.
-- **The names a program gives are its own.** A live action that makes a mark the program
-  makes, or adds a fragment under a name the program gives, is refused: the agent can choose
-  another name, the program could only fail.
-- **A step of the program is in one of three states** (waiting, holding, over), and goes from
-  one to another by one rule (`program::after_a_look`), tested for every case. Not knowing
-  changes nothing: it does not make a repeating step fire again, and it does not do an
-  `else`.
+- **A journal is exact.** A resolved action that does not fit the world means the world is
+  not the one it was resolved for, and the run stops: a replay that went on without an
+  action would be another run.
+- **The names in an event are checked against the world.** Every atom and fragment its
+  condition asks about must be in the world when the run starts (or, for an event given
+  later, when it is given). A slip of the pen is refused there, and not found out by an
+  event that never happens.
 - **`is` is read against what it compares,** as `below` and `above` are: `true` or `false`
   for a yes or no, a number for a number, a composition for a composition. Two amounts are
-  compared with `below` and `above`. A text for a yes or no is refused when the program is
+  compared with `below` and `above`. A text for a yes or no is refused when the event is
   read.
 - **An answer is a type, not a document.** Each query has an answer of its own type; what a
   condition may name in it and how it is read come from one list. A value that is not there
   now (no impact parameter at rest, no thermal energy without a thermostat) is no mistake,
   and a test of it is neither passed nor failed.
-- **`["molecules"]`** answers the names an `add` may use; an unknown name is refused with
+- **`molecules`** answers the names an `add` may use; an unknown name is refused with
   the known ones.
 - **What costs calculations:** `interaction`, and the report of a placement, take four (the
   whole world for the charges of the parts, the two together, each alone); `shake` without
@@ -230,9 +276,12 @@ temperature, say).
   stalled or failed, after writing what it was asked to write.
 - **A world always knows its bonds.** They are judged when the world is made and whenever
   its atoms move, and a saved world always has `state.bonds`. Asking never changes a world.
-- **What there is can be asked for.** `["world"]` answers the charge, the unpaired
-  electrons, the atoms and the fragments; `["model"]` the model as it stands; `["run"]` the
-  state of the run, when it started and its marks.
+- **What there is can be asked for.** `world` answers the charge, the unpaired electrons,
+  the atoms and the fragments; `model` the model as it stands; `calculator` the calculator,
+  its settings and what each means; `status` the state of the run, when it started, the
+  events that happened and those waited for.
+- **Time passes by `run`, for a time that is always said** (`Session::run_for`). A run that
+  no event pauses comes back when the time is up, so a host cannot be left waiting.
 - **Nothing is passed over in silence.** `side` of `push` without `impact` is refused; an
   `anchor` of `place` that is not among the moved atoms is refused; `contacts` of one set
   that is the whole world is refused; `shake` says in its report which items it did not
@@ -256,43 +305,38 @@ temperature, say).
   to the action and in the events of the run.
 - **Fields have no units in their names.** `distance_A`, `temperature_K`, `at_fs` are
   `distance`, `temperature`, `at`, each a quantity. The time `shake` runs for is `duration`,
-  the end of a program at a time is `{ "at": ... }`, and a molecule lists `elements` and
+  and a molecule lists `elements` and
   `positions` instead of atoms with a position each.
 - **The wall is kept as written:** `center`, `radius` and `k`, in the model and in `set`
   alike, in whatever units they were given.
-- **`["position", selector]`** answers where atoms are:
+- **`position`** answers where atoms are:
   `{ "unit": "A", "amount": { "N1": [x, y, z] } }`.
 - **A refusal names the field,** with the path to it, in every action:
   `set: dynamics.dt: a time is written with its unit...`,
   `orient: unknown field `roll.towards`; it may have: atom, toward`.
 - **The word for a force has its own field.** `interaction` answers `force` (a quantity) and
   `force_in_words` (`pushes apart`, `pulls together`, `about zero`).
-- **Every time in a program is counted from the start of the run:** `at`, `within`
-  and the `at` of the end. A program is the plan of an experiment from the moment it begins;
-  what the clock of the world shows then does not matter. In the JavaScript engine `at_fs`
-  and the end went by the clock of the world and `within_fs` by the start of the run, so a
-  program run on a world saved at 500 fs did its early steps at once.
+- **Every time of an event is counted from the start of the run** (`elapsed`), or from
+  another event (`after`); so are the times of a journal. What the clock of the world shows
+  at the start (a world may be loaded with hours behind it) does not matter. In the
+  JavaScript engine `at_fs` and the end went by the clock of the world, so a program run on
+  a world saved at 500 fs did its early steps at once.
 - **A condition that cannot be asked is a mistake, not a "no".** A condition that names an
-  atom the world never had fails the run, as an action would; one that names a field the
-  answer does not have, or a limit of another kind, is refused when the program is read. In
-  the JavaScript engine it counted as not holding: its
-  `else` was done at the deadline, and `not` made a "yes" of it.
+  atom the world does not have is refused at the start; one that names a field the
+  answer does not have, or a limit of another kind, is refused when the event is read. In
+  the JavaScript engine it counted as not holding, and `not` made a "yes" of it.
 - **A condition has a third answer: it cannot be told.** When the calculator fails on a
   question, or the question has no answer in the world as it is (an atom it asks about has
-  left, a value it compares is not there), the condition is neither true nor false. Nothing
-  fires, no `else` is done, `not` of it cannot be told either, and it is asked again at the
+  left, a value it compares is not there), the condition is neither true nor false. The
+  event does not happen, `not` of it cannot be told either, and it is asked again at the
   next boundary. It is reported once, when it begins.
 - **`collision` and `interaction` refuse sets they cannot compare:** an empty one, two that
   share atoms, the whole world against nothing.
 - **Parts of a charged world keep their charge.** `interaction` and `part` read the charges
   of the parts from the whole world. Two parts that are not all of it are computed together
   with the charge the world gives them, not as a neutral pair.
-- **`else` is for a condition that never came.** A step with `within` does its `else` only if
-  its condition has not come true once by that time. In the JavaScript engine a step that
-  repeats did its `else` at the deadline whenever the condition was not just then becoming
-  true, also after it had come.
-- **A replayed run keeps its authors.** A step of a program may say who did it (`by`); a
-  journal is written with it, and replaying the journal writes the same authors again.
+- **A replayed run keeps its authors.** Every entry of a journal says who did it (`by`), and
+  replaying the journal writes the same authors again.
 - **A saved world keeps the number of its step,** so a world that is loaded goes on counting.
 - **`shake` takes `molecules`, a list, and each item is one molecule.** The field is not
   `what`, because everywhere else a list of selectors is all their atoms together. An item
@@ -312,12 +356,10 @@ temperature, say).
 
 ## What a scenario cannot be checked for at the start
 
-What the program checks at the start is the shape of everything in it. Whether its names
-exist in the world it will meet is known only when its steps come. A step that then names
-what the world does not have fails the run, be it in an action or in a condition, and the
-failure says where: `program.steps[1].when: ["distance","lefft","right"]: "lefft" is neither
-an atom nor a fragment of this world`. If that happens at the very start, the scenario does
-not start.
+An event is checked when the run starts: its shape, and that the atoms and fragments it
+asks about are in the world. What cannot be known then is whether they will still be there
+later. If an atom an event asks about leaves the world, the event cannot be told any more:
+it does not happen, and the boundary where that begins says so in its `errors`.
 
 ## The documents of the format are not updated yet
 

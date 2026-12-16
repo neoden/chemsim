@@ -53,8 +53,6 @@ pub fn request_for(world: &World, options: RequestOptions) -> Request {
         positions: chosen.iter().map(|&index| world.positions[index]).collect(),
         charge: options.charge,
         unpaired: options.unpaired,
-        electronic_temperature_kelvin: world.model.engine.electronic_temperature.in_kelvin(),
-        accuracy: world.model.engine.scf_accuracy,
         fresh: options.fresh,
         orbitals: options.orbitals,
     }

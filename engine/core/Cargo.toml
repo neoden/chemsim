@@ -16,7 +16,7 @@ publish = false
 [features]
 default = ["axtb"]
 # The GFN2-xTB calculator. Without it the library has the engine and no way to compute
-# forces: the caller brings a calculator of its own.
+# forces: the caller registers a calculator of its own with the engine.
 axtb = ["dep:axtb"]
 
 [dependencies]

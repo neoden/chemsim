@@ -29,6 +29,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{json, Value};
 
+use crate::shape::{AmountShape, Described, Kind};
 use crate::units::{ATOMIC_TIME_PER_FEMTOSECOND, BOHR_IN_ANGSTROM, KCAL_PER_MOL_IN_HARTREE};
 use crate::vector::Vec3;
 
@@ -58,8 +59,12 @@ pub trait Unit: Copy + PartialEq + Debug + 'static {
 
     /// The names of all units of the kind: `A, bohr`.
     fn names() -> String {
-        let names: Vec<&str> = Self::ALL.iter().map(|(name, _)| *name).collect();
-        names.join(", ")
+        Self::name_list().join(", ")
+    }
+
+    /// The names of all units of the kind, as a list.
+    fn name_list() -> Vec<&'static str> {
+        Self::ALL.iter().map(|(name, _)| *name).collect()
     }
 }
 
@@ -94,6 +99,35 @@ impl Fraction {
 pub trait Amount: Clone {
     /// The amount multiplied by one number and divided by another.
     fn scaled(&self, times: f64, over: f64) -> Self;
+}
+
+/// An amount that a host may write says which shape it has.
+pub trait ShapedAmount {
+    const SHAPE: AmountShape;
+}
+
+impl ShapedAmount for f64 {
+    const SHAPE: AmountShape = AmountShape::Number;
+}
+
+impl ShapedAmount for Vec<f64> {
+    const SHAPE: AmountShape = AmountShape::Numbers;
+}
+
+impl ShapedAmount for Vec3 {
+    const SHAPE: AmountShape = AmountShape::Vector;
+}
+
+impl ShapedAmount for Vec<Vec3> {
+    const SHAPE: AmountShape = AmountShape::Vectors;
+}
+
+impl<U: Unit, A: ShapedAmount> Described for Quantity<U, A> {
+    const KIND: Kind = Kind::Quantity {
+        measures: U::MEASURES,
+        units: U::name_list,
+        amount: A::SHAPE,
+    };
 }
 
 impl Amount for f64 {

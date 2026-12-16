@@ -30,6 +30,7 @@ use crate::bonds::BondGraph;
 use crate::error::{Error, Result};
 use crate::model::Model;
 use crate::quantity::{Duration, Length, Velocity};
+use crate::shape::{Definition, Described, Field, Kind};
 use crate::units::{electron_count, Element};
 use crate::vector::Vec3;
 
@@ -54,6 +55,35 @@ pub struct Fragment {
 pub struct Moment {
     pub step: u64,
     pub time_fs: f64,
+}
+
+const MOMENT_FIELDS: &[Field] = &[
+    Field::required(
+        "step",
+        Kind::Count,
+        "the number of the step the world stands at",
+    ),
+    Field::required(
+        "time",
+        <Duration>::KIND,
+        "what the clock of the world shows there",
+    ),
+];
+
+fn fields_of_a_moment() -> Kind {
+    Kind::Object(MOMENT_FIELDS)
+}
+
+/// How a moment is written.
+pub const MOMENT: Definition = Definition {
+    name: "moment",
+    about: "A boundary between two steps of the run: its number, and the time of the world \
+            there.",
+    kind: fields_of_a_moment,
+};
+
+impl Described for Moment {
+    const KIND: Kind = Kind::Defined(&MOMENT);
 }
 
 impl Serialize for Moment {
@@ -471,15 +501,8 @@ fn is_zero(value: &u64) -> bool {
     *value == 0
 }
 
-/// Words of the selector language, which may not be names.
-const RESERVED_NAMES: [&str; 1] = ["all"];
-
-/// Whether a text may name an atom or a fragment: a letter, then letters, digits and `_#+-`,
-/// and not a word of the selector language.
+/// Whether a text may name an atom or a fragment: a letter, then letters, digits and `_#+-`.
 pub fn is_valid_name(text: &str) -> bool {
-    if RESERVED_NAMES.contains(&text) {
-        return false;
-    }
     let mut characters = text.chars();
     let Some(first) = characters.next() else {
         return false;
@@ -735,8 +758,11 @@ pub(crate) mod tests {
         assert!(is_valid_name("N1"));
         assert!(is_valid_name("nh3#2"));
         assert!(!is_valid_name("1N"));
-        assert!(!is_valid_name("nh3.lp"));
+        assert!(!is_valid_name("nh3.h"));
         assert!(!is_valid_name(""));
-        assert!(!is_valid_name("all"), "a word of the selector language");
+        assert!(
+            is_valid_name("all"),
+            "no word is kept back: selectors are not texts"
+        );
     }
 }

@@ -1,28 +1,47 @@
-//! Runs a scenario from the command line and prints what happened.
+//! The engine from the command line.
 //!
 //! ```text
-//! chemsim run scenario.json [name=value ...] [--for FS] [--ask '<query>']
-//!             [--journal FILE] [--save FILE]
+//! chemsim mcp [--as NAME]
+//! chemsim run scenario.json [name=value ...] [--for FS] [--until EVENT] [--ask '<query>']
+//!             [--journal FILE] [--save FILE] [--frame FILE]
+//! chemsim reference
+//! chemsim schema
 //! ```
 //!
+//! `mcp` serves the methods of the engine as tools of a Model Context Protocol server, on
+//! its standard input and output. It begins with no world: the agent loads a scenario with
+//! the method `start`. `reference` prints the document of the API, `schema` the
+//! JSON Schema of a scenario. `run` runs a scenario and prints what happened:
+//!
 //! - `name=value` sets a parameter of the scenario.
-//! - `--for FS` stops the run after this much time of the world. A scenario whose program has
-//!   no end, such as a saved world, needs it.
-//! - `--ask '["distance","N1","B1"]'` asks a query at the end of the run. May be repeated.
+//! - `--for FS` stops the run after this much time of the world. A scenario that is not sure
+//!   to pause by itself, such as a saved world, needs it.
+//! - `--until EVENT` goes on through the pauses before the event of this name, and stops
+//!   when it has happened.
+//! - `--ask '{"query":"distance","from":"N1","to":"B1"}'` asks a query where the run
+//!   stopped. May be repeated.
 //! - `--journal FILE` writes the history of the run as a scenario that replays it.
 //! - `--save FILE` writes the final world as a scenario to start from.
+//!
+//! Without `--until` the run goes until an event of the scenario pauses it, and stops there:
+//! what is written out is the world at the pause.
 
+use std::io::{BufRead, Write};
 use std::process::ExitCode;
 
-use chemsim_engine::axtb_calculator::AxtbCalculator;
-use chemsim_engine::json;
+use chemsim_engine::api;
 use chemsim_engine::parameters::ParameterValues;
-use chemsim_engine::run::{Boundary, Done, EventKind, RunState};
+use chemsim_engine::run::{Boundary, EventKind, RunState};
+use chemsim_engine::scenario::Scenario;
 use chemsim_engine::session::{Engine, Session};
 use serde_json::Value;
 
-const USAGE: &str = "usage: chemsim run <scenario.json> [name=value ...] [--for FS] \
-                     [--ask '<query>'] [--journal FILE] [--save FILE] [--frame FILE]";
+const USAGE: &str = "usage:
+  chemsim mcp [--as NAME]
+  chemsim run <scenario.json> [name=value ...] [--for FS] [--until EVENT] [--ask '<query>']
+              [--journal FILE] [--save FILE] [--frame FILE]
+  chemsim reference
+  chemsim schema";
 
 /// What the command line asked for.
 struct Arguments {
@@ -35,10 +54,28 @@ struct Arguments {
     frame_path: Option<String>,
     /// How long to run, in femtoseconds of the world, if the command line says.
     run_for_fs: Option<f64>,
+    /// The event to run until, through the pauses before it, if the command line says.
+    until_event: Option<String>,
 }
 
 fn main() -> ExitCode {
-    match run_from_command_line() {
+    let words: Vec<String> = std::env::args().skip(1).collect();
+    let done = match words.first().map(String::as_str) {
+        Some("run") => run_from_command_line(words),
+        Some("mcp") => serve(&words[1..]),
+        Some("reference") => {
+            print!("{}", chemsim_engine::reference::reference(&engine()));
+            Ok(())
+        }
+        Some("schema") => {
+            let schema = Scenario::schema();
+            let text = serde_json::to_string_pretty(&schema).expect("a schema is plain data");
+            println!("{text}");
+            Ok(())
+        }
+        _ => Err(USAGE.to_string()),
+    };
+    match done {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
             eprintln!("chemsim: {message}");
@@ -47,52 +84,124 @@ fn main() -> ExitCode {
     }
 }
 
-fn run_from_command_line() -> Result<(), String> {
-    let arguments = parse_arguments(std::env::args().skip(1).collect())?;
+/// The engine of this build, which says its name in what it writes.
+fn engine() -> Engine {
+    let build_name = format!("chemsim-engine {}", env!("CARGO_PKG_VERSION"));
+    Engine::new().with_build_name(build_name)
+}
+
+/// Serves the engine as a Model Context Protocol server: one message a line on the standard
+/// input, one reply a line on the standard output, until the input ends. It begins with no
+/// world: the agent loads one with the method `start`.
+fn serve(words: &[String]) -> Result<(), String> {
+    let mut caller = "ai".to_string();
+    let mut words = words.iter();
+    while let Some(word) = words.next() {
+        if word == "--as" {
+            caller = words.next().ok_or("--as needs a name")?.clone();
+        } else {
+            return Err(format!(
+                "unknown argument {word}: a scenario is not given here, the agent loads one \
+                 with the method `start`\n{USAGE}"
+            ));
+        }
+    }
+    let mut server = chemsim_engine::mcp::Server::new(engine(), caller);
+
+    // Nothing but replies goes to the standard output: it is the channel of the protocol.
+    let input = std::io::stdin().lock();
+    let mut output = std::io::stdout().lock();
+    for line in input.lines() {
+        let line = line.map_err(|error| error.to_string())?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        if let Some(reply) = server.handle_line(&line) {
+            writeln!(output, "{reply}").map_err(|error| error.to_string())?;
+            output.flush().map_err(|error| error.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+fn run_from_command_line(words: Vec<String>) -> Result<(), String> {
+    let arguments = parse_arguments(words)?;
     let scenario = read_json(&arguments.scenario_path)?;
 
-    let build_name = format!("chemsim-engine {}", env!("CARGO_PKG_VERSION"));
-    let engine = Engine::new(|| Box::new(AxtbCalculator::new())).with_build_name(build_name);
+    let engine = engine();
     let mut session =
-        json::start(&engine, &scenario, &arguments.parameters).map_err(|error| error.message)?;
+        start(&engine, &scenario, &arguments.parameters).map_err(|error| error.message)?;
     for warning in session.warnings() {
         println!("warning: {warning}");
     }
     println!("start: {}", describe_world(&mut session));
 
-    if !session.has_an_end() && arguments.run_for_fs.is_none() {
+    if !session.is_sure_to_pause() && arguments.run_for_fs.is_none() {
         return Err(
-            "the program of this scenario has no end: say how long to run with --for FS".into(),
+            "nothing in this scenario is sure to stop the run: say how long to run with --for \
+             FS, or give the scenario an event that pauses when a time has passed, { \"name\": \
+             ..., \"when\": { \"elapsed\": ... }, \"pause\": true }"
+                .into(),
         );
     }
     let stop_at_fs = arguments
         .run_for_fs
         .map(|duration| session.world().time_fs() + duration);
 
+    if let Some(name) = &arguments.until_event {
+        let names = session.event_names();
+        if !names.contains(name) {
+            return Err(format!(
+                "--until {name}: the scenario has no event of this name; it has: {}",
+                names.join(", ")
+            ));
+        }
+    }
+    let has_happened = |session: &Session, name: &Option<String>| match name {
+        Some(name) => session.run().happened().contains_key(name),
+        None => false,
+    };
+
     print_boundary(session.boundary_at_start());
-    // The loop ends when the run does, whatever the reason; the state says which it was.
-    while let Some(boundary) = session.next_boundary() {
-        print_boundary(&boundary);
-        if stop_at_fs.is_some_and(|stop| boundary.at.time_fs >= stop) {
+    loop {
+        // This loop ends when the run does not go on, whatever the reason; the state says
+        // which it was.
+        let mut time_is_up = false;
+        while let Some(boundary) = session.next_boundary() {
+            print_boundary(&boundary);
+            time_is_up = stop_at_fs.is_some_and(|stop| boundary.at.time_fs >= stop);
+            if time_is_up || has_happened(&session, &arguments.until_event) {
+                break;
+            }
+        }
+        // A pause before the event that was asked for is passed, as long as something is
+        // still sure to stop the run.
+        let wants_more = arguments.until_event.is_some()
+            && !has_happened(&session, &arguments.until_event)
+            && !time_is_up;
+        let something_stops_it = session.is_sure_to_pause() || stop_at_fs.is_some();
+        let goes_on = wants_more && something_stops_it && session.resume();
+        if !goes_on {
             break;
         }
     }
     // A run that did not get to where it was going is a failure of the command too, once
     // what it did get to has been written out.
     let trouble = match session.state() {
-        RunState::Running | RunState::Ended => None,
+        RunState::Running => None,
+        RunState::Paused { on } => {
+            println!("paused on: {}", on.join(", "));
+            None
+        }
         RunState::Stalled { failure } => {
             Some(format!("the run stalled on the calculator: {failure}"))
         }
         RunState::Failed { failure } => Some(format!("the run failed: {failure}")),
     };
     println!("end:   {}", describe_world(&mut session));
-    for (name, made) in session.run().marks() {
-        println!("mark \"{name}\" at {} fs", made.time_fs);
-    }
 
     for query in &arguments.queries {
-        println!("{query} -> {}", json::observe(&mut session, query));
+        println!("{query} -> {}", ask(&mut session, query));
     }
     if let Some(path) = &arguments.journal_path {
         write_json(path, &session.journal().to_json())?;
@@ -101,12 +210,34 @@ fn run_from_command_line() -> Result<(), String> {
         write_json(path, &session.save_world().to_json())?;
     }
     if let Some(path) = &arguments.frame_path {
-        write_json(path, &json::frame(&mut session, true))?;
+        let with_orbitals = serde_json::json!({ "orbitals": true });
+        write_json(
+            path,
+            &api::call(&mut session, CALLER, "frame", &with_orbitals),
+        )?;
     }
     match trouble {
         None => Ok(()),
         Some(message) => Err(message),
     }
+}
+
+/// Reads the scenario with the parameters of the command line and starts a session from it.
+fn start(
+    engine: &Engine,
+    written: &Value,
+    parameters: &ParameterValues,
+) -> chemsim_engine::Result<Session> {
+    let scenario = Scenario::from_json(written, parameters)?;
+    engine.start(scenario)
+}
+
+/// Who the command line is, where the engine asks.
+const CALLER: &str = "command line";
+
+/// Asks a query, written as the tool `query` takes it.
+fn ask(session: &mut Session, query: &Value) -> Value {
+    api::call(session, CALLER, "query", query)
 }
 
 fn parse_arguments(words: Vec<String>) -> Result<Arguments, String> {
@@ -124,6 +255,7 @@ fn parse_arguments(words: Vec<String>) -> Result<Arguments, String> {
         save_path: None,
         frame_path: None,
         run_for_fs: None,
+        until_event: None,
     };
     while let Some(word) = words.next() {
         let mut value_of = |option: &str| words.next().ok_or(format!("{option} needs a value"));
@@ -137,6 +269,7 @@ fn parse_arguments(words: Vec<String>) -> Result<Arguments, String> {
             "--journal" => arguments.journal_path = Some(value_of("--journal")?),
             "--save" => arguments.save_path = Some(value_of("--save")?),
             "--frame" => arguments.frame_path = Some(value_of("--frame")?),
+            "--until" => arguments.until_event = Some(value_of("--until")?),
             "--for" => {
                 let text = value_of("--for")?;
                 let duration: f64 = text
@@ -173,7 +306,7 @@ fn write_json(path: &str, value: &Value) -> Result<(), String> {
 /// The time, the composition and the energy of the world, in one line.
 fn describe_world(session: &mut Session) -> String {
     let mut answer_to =
-        |kind: &str| json::observe(session, &serde_json::json!([kind]))["answer"].take();
+        |kind: &str| ask(session, &serde_json::json!({ "query": kind }))["answer"].take();
     let composition = answer_to("composition");
     let energy = answer_to("energy");
     let temperature = answer_to("temperature");
@@ -195,14 +328,12 @@ fn print_boundary(boundary: &Boundary) {
             EventKind::BondBroken { atoms } => format!("bond {}-{} broke", atoms[0], atoms[1]),
             EventKind::Composition { from, to } => format!("{from} -> {to}"),
             EventKind::EngineFailed { error, .. } => format!("the calculator failed: {error}"),
+            EventKind::Named { name, .. } => format!("event \"{name}\""),
         };
         println!("{time:>8} fs  {what}");
     }
     for entry in &boundary.applied {
-        let what = match &entry.done {
-            Done::Mark(name) => format!("mark \"{name}\""),
-            Done::Action(resolved) => resolved.to_json().to_string(),
-        };
+        let what = entry.action.to_json();
         println!("{time:>8} fs  {}: {what}", entry.by);
     }
     for error in &boundary.errors {

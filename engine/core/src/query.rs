@@ -1,8 +1,11 @@
 //! Queries: what the engine answers about the world as it is now.
 //!
-//! A query is written as a list, `[kind, ...arguments]`, where the arguments that name places
-//! are selectors, points and axes (see [`crate::select`]). The answer says, where the engine
-//! had to interpret the world, by what rule it did so. Every amount in an answer is a
+//! A query is written as an object: which question it is, and its arguments by name,
+//! `{ "query": "distance", "from": "N1", "to": "B1" }`. The arguments that name places are
+//! selectors, points and axes (see [`crate::select`]). Every kind of query is in one list,
+//! [`QUERIES`], with what it asks, the fields it takes and what it answers: a query is read
+//! by that list, and an agent is shown it. The answer says, where the engine had to
+//! interpret the world, by what rule it did so. Every amount in an answer is a
 //! quantity with its unit (see [`crate::quantity`]).
 //!
 //! Queries that need a calculation (the interaction of two parts, charges, the energy of a
@@ -16,51 +19,28 @@ use serde_json::Value;
 use crate::bonds::{composition, formula, BOND_RULE};
 use crate::calculator::{Calculator, Calculators, Computed};
 use crate::error::{Error, Result};
+use crate::fields::Fields;
 use crate::integrate::{
     add_wall, kinetic_energy, request_for, temperature, Calculation, RequestOptions,
 };
 use crate::quantity::{
-    Angle, AngleUnit, Energy, EnergyUnit, Force, ForceUnit, Length, LengthUnit, Quantity,
-    Temperature, TemperatureUnit, Unit, Velocity, VelocityUnit,
+    Angle, Energy, Force, Length, LengthUnit, Quantity, Temperature, Velocity, VelocityUnit,
 };
 use crate::select::{
     atoms_of_point, axis, point, resolve, resolve_one, AxisSpec, PointSpec, Reading, Selector,
+    AXIS, POINT, SELECTOR,
 };
+use crate::shape::{AmountShape, Definition, Described, Field, Kind};
 use crate::units::{bohr_to_angstrom, electron_count, BOLTZMANN};
 use crate::vector::{
     add, angle_between, centroid, cross, distance, dot, length, scale, subtract, unit, Vec3, ZERO,
 };
-use crate::world::World;
+use crate::world::{Moment, World};
 
 const CONTACT_RULE: &str = "van der Waals radii: Bondi, Alvarez for the rest, 2.0 A where neither \
      has one; bonded pairs left out";
 const PARTS_RULE: &str = "charges of the parts: the Mulliken charges of the whole world, summed \
      over each part and rounded; unpaired electrons: 0 or 1 by the parity of the electron count";
-
-/// The kinds of query, as they are written.
-pub const QUERY_KINDS: [&str; 21] = [
-    "molecules",
-    "world",
-    "model",
-    "run",
-    "position",
-    "distance",
-    "angle",
-    "dihedral",
-    "axis_angle",
-    "bond",
-    "bonds",
-    "composition",
-    "pieces",
-    "near",
-    "contacts",
-    "interaction",
-    "collision",
-    "charges",
-    "part",
-    "energy",
-    "temperature",
-];
 
 /// A question to the engine.
 #[derive(Clone, Debug, PartialEq)]
@@ -101,9 +81,12 @@ pub enum Query {
     World,
     /// The model the world is computed with, as it stands now.
     Model,
-    /// The run: its state, when it started and its marks. A session answers it; a condition
-    /// of a program cannot ask it.
-    Run,
+    /// The run: its state, when it started, the events that happened and those waited for.
+    /// A session answers it; a condition of an event cannot ask it.
+    Status,
+    /// The calculator of the world: which it is, its settings as they stand, and what each
+    /// setting means. A session answers it.
+    Calculator,
     /// The names of the molecules an `add` may name. A session answers it.
     Molecules,
 }
@@ -130,7 +113,8 @@ impl Query {
             Query::Energy => "energy",
             Query::World => "world",
             Query::Model => "model",
-            Query::Run => "run",
+            Query::Status => "status",
+            Query::Calculator => "calculator",
             Query::Molecules => "molecules",
             Query::Temperature => "temperature",
         }
@@ -191,37 +175,42 @@ impl Query {
             | Query::Temperature
             | Query::World
             | Query::Model
-            | Query::Run
+            | Query::Status
+            | Query::Calculator
             | Query::Molecules => {}
         }
         names
     }
 
-    /// What the answer is, as far as a condition of a program is concerned. It is told
-    /// before asking, so a program is checked against it when it is read. The fields of an
-    /// answer come from the same list the answer itself is read by ([`FieldOf`]).
+    /// What the answer is, as far as a condition of an event is concerned. It is told
+    /// before asking, so an event is checked against it when it is read. It comes from the
+    /// table the answer is described by ([`QueryKind::answer_kind`]), which is also the
+    /// schema an agent is shown and what a condition reads its value by ([`fact_of`]).
     pub fn shape(&self) -> Shape {
-        match self {
-            Query::Distance(..) => Shape::One(Part::Quantity(LengthUnit::MEASURES)),
-            Query::Angle(..) | Query::Dihedral(..) | Query::AxisAngle(..) => {
-                Shape::One(Part::Quantity(AngleUnit::MEASURES))
-            }
-            Query::Temperature => Shape::One(Part::Quantity(TemperatureUnit::MEASURES)),
-            Query::Bond(..) => Shape::One(Part::YesNo),
-            Query::Composition => Shape::One(Part::Text),
-            Query::Position(_)
-            | Query::Bonds(_)
-            | Query::Pieces
-            | Query::Near(..)
-            | Query::Contacts(_) => Shape::One(Part::Other),
-            Query::Interaction(..) => Shape::of_fields(Interaction::FIELDS),
-            Query::Collision(..) => Shape::of_fields(Collision::FIELDS),
-            Query::Part(_) => Shape::of_fields(PartState::FIELDS),
-            Query::Energy => Shape::of_fields(Energies::FIELDS),
-            Query::World => Shape::of_fields(WorldDescription::FIELDS),
-            Query::Charges(_) => Shape::ByAtom(Part::Number),
-            Query::Model | Query::Run | Query::Molecules => Shape::NotForConditions,
+        let is_about_the_session = matches!(
+            self,
+            Query::Model | Query::Status | Query::Calculator | Query::Molecules
+        );
+        if is_about_the_session {
+            return Shape::NotForConditions;
         }
+        match self.described().answer_kind {
+            Kind::Object(fields) => Shape::Fields(
+                fields
+                    .iter()
+                    .map(|field| (field.name, part_of(&field.kind)))
+                    .collect(),
+            ),
+            Kind::Map(of_each) => Shape::ByAtom(part_of(of_each)),
+            one => Shape::One(part_of(&one)),
+        }
+    }
+
+    /// What the list of queries says of this kind of query.
+    pub fn described(&self) -> &'static QueryKind {
+        let name = self.kind();
+        let found = QUERIES.iter().find(|kind| kind.name == name);
+        found.expect("every query that is read is in the list")
     }
 }
 
@@ -249,19 +238,8 @@ pub enum Shape {
     Fields(Vec<(&'static str, Part)>),
     /// The answer is an object with a field for each atom it was asked about, by its id.
     ByAtom(Part),
-    /// The answer is about the session, and a condition of a program cannot ask for it.
+    /// The answer is about the session, and a condition of an event cannot ask for it.
     NotForConditions,
-}
-
-impl Shape {
-    fn of_fields<T>(fields: &[FieldOf<T>]) -> Shape {
-        Shape::Fields(
-            fields
-                .iter()
-                .map(|field| (field.name, field.part))
-                .collect(),
-        )
-    }
 }
 
 /// What a condition reads out of an answer: the answer itself, or one field of it.
@@ -282,151 +260,672 @@ pub enum Fact {
     Other,
 }
 
-impl Fact {
-    fn quantity<U: Unit>(quantity: &Quantity<U>) -> Fact {
-        Fact::Quantity {
-            measures: U::MEASURES,
-            amount: quantity.in_engine_units(),
-        }
-    }
-
-    fn optional_quantity<U: Unit>(quantity: &Option<Quantity<U>>) -> Fact {
-        match quantity {
-            Some(quantity) => Fact::quantity(quantity),
-            None => Fact::Absent,
-        }
+/// What a written value is to a condition: a quantity in the engine's own unit of its
+/// kind, a number, a yes or no, a text. What is not there is absent.
+fn fact_in(written: Option<&Value>) -> Fact {
+    match written {
+        None | Some(Value::Null) => Fact::Absent,
+        Some(Value::Bool(yes)) => Fact::YesNo(*yes),
+        Some(Value::String(text)) => Fact::Text(text.clone()),
+        Some(Value::Number(number)) => match number.as_f64() {
+            Some(number) => Fact::Number(number),
+            None => Fact::Other,
+        },
+        Some(written) => match crate::quantity::in_engine_units(written) {
+            Some((measures, amount)) => Fact::Quantity { measures, amount },
+            None => Fact::Other,
+        },
     }
 }
 
-/// One field of an answer: its name, what it is, and how it is read. The same list tells
-/// what an answer has before it is asked for ([`Query::shape`]) and reads it once it is
-/// there ([`Found::fact`]), so the two cannot disagree.
-pub struct FieldOf<T> {
+/// What a condition gets from an answer as it is written: the answer itself, or the field
+/// of it that the condition names. `kind` is what the answer is, by the list of queries.
+/// A field the answer does not have is refused; that is a mistake of whoever named it.
+pub fn fact_of(
+    answer: &Value,
+    kind: &Kind,
+    field: Option<&str>,
+) -> std::result::Result<Fact, String> {
+    match (kind, field) {
+        // The whole of an object: nothing can be compared with it.
+        (Kind::Object(_) | Kind::Map(_), None) => Ok(Fact::Other),
+        (Kind::Object(fields), Some(name)) => {
+            let is_a_field = fields.iter().any(|field| field.name == name);
+            if !is_a_field {
+                let names: Vec<&str> = fields.iter().map(|field| field.name).collect();
+                return Err(format!(
+                    "the answer has no field \"{name}\"; it has: {}",
+                    names.join(", ")
+                ));
+            }
+            Ok(fact_in(answer.get(name)))
+        }
+        // By atom: an atom that is not among those asked about now has nothing to give.
+        // That the name is an atom at all is checked when the run starts.
+        (Kind::Map(_), Some(id)) => Ok(fact_in(answer.get(id))),
+        (_, None) => Ok(fact_in(Some(answer))),
+        (_, Some(field)) => Err(format!("the answer has no fields, and no \"{field}\"")),
+    }
+}
+
+/// What a kind of value is to a condition.
+fn part_of(kind: &Kind) -> Part {
+    match kind {
+        Kind::Quantity {
+            measures,
+            amount: AmountShape::Number,
+            ..
+        } => Part::Quantity(measures),
+        Kind::Number | Kind::Integer | Kind::Count => Part::Number,
+        Kind::YesNo => Part::YesNo,
+        Kind::Text | Kind::OneOf(_) => Part::Text,
+        Kind::OrNull(inner) => part_of(inner),
+        _ => Part::Other,
+    }
+}
+
+/// One kind of query: what it is called, what it asks, the fields it takes, what it answers.
+pub struct QueryKind {
     pub name: &'static str,
-    pub part: Part,
-    pub read: fn(&T) -> Fact,
+    /// What the query asks, in words for whoever chooses one.
+    pub about: &'static str,
+    /// What the answer is, in words.
+    pub answer: &'static str,
+    /// What the answer is written as.
+    pub answer_kind: Kind,
+    /// The fields of the query as it is written: `query`, which names it, then its arguments.
+    pub fields: &'static [Field],
+    /// Arguments that make sense in a world of ammonia (`nh3`) and borane (`bh3`), as JSON.
+    pub example: &'static str,
 }
 
-/// The arguments of a query as they were written, read one by one.
-struct Arguments<'a> {
-    kind: &'a str,
-    items: &'a [Value],
-    next: usize,
+impl QueryKind {
+    /// The arguments of the query: its fields without the one that names it.
+    pub fn arguments(&self) -> &'static [Field] {
+        &self.fields[1..]
+    }
 }
 
-impl<'a> Arguments<'a> {
-    fn take(&mut self, what: &str) -> Result<&'a Value> {
-        let item = self.items.get(self.next).ok_or_else(|| {
-            Error::selector(format!(
-                "the query \"{}\" needs {what} as argument {}",
-                self.kind,
-                self.next + 1
-            ))
-        })?;
-        self.next += 1;
-        Ok(item)
-    }
+/// The field that says which query an object is: `"query": "distance"`.
+const fn named(name: &'static [&'static str]) -> Field {
+    Field::required("query", Kind::OneOf(name), "which question this is")
+}
 
-    fn take_optional(&mut self) -> Option<&'a Value> {
-        let item = self.items.get(self.next)?;
-        self.next += 1;
-        Some(item)
-    }
+const SECOND_SET: &str = "the other set; not written: every atom that is not in `of`";
 
-    fn point(&mut self) -> Result<PointSpec> {
-        PointSpec::from_json(self.take("a point")?)
-    }
+const CONTACT: &[Field] = &[
+    Field::required(
+        "atoms",
+        Kind::ListOf(&Kind::Text, 2),
+        "the ids of the two atoms",
+    ),
+    Field::required("distance", <Length>::KIND, "how far apart they are"),
+    Field::required(
+        "vdw_sum",
+        <Length>::KIND,
+        "the sum of their van der Waals radii",
+    ),
+    Field::required(
+        "overlap",
+        <Length>::KIND,
+        "how far the two spheres overlap: above zero is a clash, below zero a gap",
+    ),
+];
 
-    fn selector(&mut self) -> Result<Selector> {
-        Selector::from_json(self.take("a selector")?)
-    }
+/// How a contact is written.
+pub const CONTACTS: Kind = Kind::List(&Kind::Object(CONTACT));
 
-    fn optional_selector(&mut self) -> Result<Option<Selector>> {
-        self.take_optional().map(Selector::from_json).transpose()
-    }
+/// How the answer of `interaction` is written.
+pub const INTERACTION: &[Field] = &[
+    Field::required(
+        "energy",
+        <Energy>::KIND,
+        "the energy of the two together less that of each alone: negative when they hold \
+         together",
+    ),
+    Field::required(
+        "force",
+        <Force>::KIND,
+        "the force between them along the line of their centres: positive pushes them apart",
+    ),
+    Field::required(
+        "force_in_words",
+        Kind::OneOf(&["pushes apart", "pulls together", "about zero"]),
+        "what the force does",
+    ),
+    Field::required(
+        "charges",
+        Kind::ListOf(&Kind::Integer, 2),
+        "the charge each of the two sets was computed with on its own",
+    ),
+    Field::required(
+        "unpaired",
+        Kind::ListOf(&Kind::Integer, 2),
+        "the unpaired electrons each was computed with on its own",
+    ),
+];
 
-    fn atom(&mut self) -> Result<Selector> {
-        Selector::from_json(self.take("an atom")?)
-    }
+/// How the answer of `collision` is written.
+pub const COLLISION: &[Field] = &[
+    Field::required(
+        "distance",
+        <Length>::KIND,
+        "how far apart the centres of mass are",
+    ),
+    Field::required(
+        "closing_speed",
+        <Velocity>::KIND,
+        "how quickly they approach; negative: they recede",
+    ),
+    Field::required(
+        "kinetic",
+        <Energy>::KIND,
+        "the kinetic energy of the relative motion of the centres of mass",
+    ),
+    Field::required(
+        "kinetic_along_line",
+        <Energy>::KIND,
+        "the part of it along the line of the centres; negative: they recede",
+    ),
+    Field::required(
+        "impact",
+        Kind::OrNull(&<Length>::KIND),
+        "how far from the other's centre the motion aims; null: they do not move relative to \
+         each other",
+    ),
+    Field::optional(
+        "thermal",
+        <Energy>::KIND,
+        "3/2 kT at the thermostat's temperature, for scale; not there without a thermostat",
+    ),
+];
 
-    fn finish(self) -> Result<()> {
-        if self.next < self.items.len() {
-            return Err(Error::selector(format!(
-                "the query \"{}\" takes {} arguments, not {}",
-                self.kind,
-                self.next,
-                self.items.len()
-            )));
-        }
-        Ok(())
-    }
+const PART: &[Field] = &[
+    Field::required(
+        "charge",
+        Kind::Integer,
+        "the charge the part would leave with",
+    ),
+    Field::required(
+        "unpaired",
+        Kind::Integer,
+        "the unpaired electrons it would leave with",
+    ),
+];
+
+const ENERGIES: &[Field] = &[
+    Field::required(
+        "potential",
+        <Energy>::KIND,
+        "the calculator's energy plus the wall's",
+    ),
+    Field::required(
+        "kinetic",
+        <Energy>::KIND,
+        "the energy of the motion of the atoms",
+    ),
+    Field::required("total", <Energy>::KIND, "the two together"),
+];
+
+const WORLD_ATOM: &[Field] = &[
+    Field::required("id", Kind::Text, "the id of the atom"),
+    Field::required("element", Kind::Element, "its element"),
+];
+
+const WORLD_FRAGMENT: &[Field] = &[
+    Field::required("name", Kind::Text, "the name of the fragment"),
+    Field::required(
+        "atoms",
+        Kind::List(&Kind::Text),
+        "the ids of its atoms that are in the world",
+    ),
+];
+
+/// How the answer of `world` is written.
+pub const WORLD: &[Field] = &[
+    Field::required("charge", Kind::Integer, "the charge of the whole world"),
+    Field::required("unpaired", Kind::Integer, "its unpaired electrons"),
+    Field::required(
+        "atoms",
+        Kind::List(&Kind::Object(WORLD_ATOM)),
+        "the atoms that are in the world",
+    ),
+    Field::required(
+        "fragments",
+        Kind::List(&Kind::Object(WORLD_FRAGMENT)),
+        "the fragments: the atoms that came into the world together",
+    ),
+    Field::required(
+        "gone",
+        Kind::List(&Kind::Text),
+        "the ids of the atoms that have left",
+    ),
+];
+
+const PIECE: &[Field] = &[
+    Field::required("formula", Kind::Text, "the formula of the molecule"),
+    Field::required("atoms", Kind::List(&Kind::Text), "the ids of its atoms"),
+];
+
+const NEAR_ATOM: &[Field] = &[
+    Field::required("id", Kind::Text, "the id of the atom"),
+    Field::required("distance", <Length>::KIND, "how far it is from the point"),
+];
+
+/// How the answer of `status` is written: the state of the run, and its events.
+pub const STATUS: &[Field] = &[
+    crate::run::STATE[0],
+    crate::run::STATE[1],
+    crate::run::STATE[2],
+    Field::required("started", Moment::KIND, "the boundary the run started at"),
+    Field::required(
+        "happened",
+        Kind::Map(&Moment::KIND),
+        "the events that have happened, by name, each with its moment",
+    ),
+    Field::required(
+        "waiting_for",
+        Kind::List(&Kind::Text),
+        "the names of the events still looked for",
+    ),
+];
+
+const CALCULATOR: &[Field] = &[
+    Field::required("name", Kind::Text, "which calculator it is"),
+    Field::required("about", Kind::Text, "what it is"),
+    Field::required("settings", Kind::Anything, "its settings as they stand"),
+    Field::required(
+        "may_be_set",
+        Kind::Anything,
+        "the settings there are, as a JSON Schema: what each takes and means",
+    ),
+    Field::required(
+        "engine_has",
+        Kind::List(&Kind::Text),
+        "the names of the calculators the engine has, one of which a scenario names",
+    ),
+];
+
+/// Every kind of query there is.
+pub const QUERIES: &[QueryKind] = &[
+    QueryKind {
+        name: "world",
+        about: "What the world has: read this first, to learn the names before using them.",
+        answer: "what the world has",
+        answer_kind: Kind::Object(WORLD),
+        fields: &[named(&["world"])],
+        example: "{}",
+    },
+    QueryKind {
+        name: "position",
+        about: "Where atoms are.",
+        answer: "where each atom is, by its id, in A",
+        answer_kind: <Length<ByAtom<Vec3>>>::KIND,
+        fields: &[
+            named(&["position"]),
+            Field::required("of", Kind::Defined(&SELECTOR), "the atoms"),
+        ],
+        example: "{ \"of\": \"nh3\" }",
+    },
+    QueryKind {
+        name: "distance",
+        about: "The distance between two points.",
+        answer: "the distance, in A",
+        answer_kind: <Length>::KIND,
+        fields: &[
+            named(&["distance"]),
+            Field::required("from", Kind::Defined(&POINT), "one point"),
+            Field::required("to", Kind::Defined(&POINT), "the other point"),
+        ],
+        example: "{ \"from\": \"N1\", \"to\": \"B1\" }",
+    },
+    QueryKind {
+        name: "angle",
+        about: "The angle at a point between the directions to two others.",
+        answer: "the angle, in deg",
+        answer_kind: <Angle>::KIND,
+        fields: &[
+            named(&["angle"]),
+            Field::required("from", Kind::Defined(&POINT), "the point one side goes to"),
+            Field::required("at", Kind::Defined(&POINT), "the point the angle is at"),
+            Field::required(
+                "to",
+                Kind::Defined(&POINT),
+                "the point the other side goes to",
+            ),
+        ],
+        example: "{ \"from\": \"H1\", \"at\": \"N1\", \"to\": \"H2\" }",
+    },
+    QueryKind {
+        name: "dihedral",
+        about: "The dihedral angle of four points: the turn about the line from the second to \
+                the third.",
+        answer: "the angle, in deg",
+        answer_kind: <Angle>::KIND,
+        fields: &[
+            named(&["dihedral"]),
+            Field::required(
+                "points",
+                Kind::ListOf(&Kind::Defined(&POINT), 4),
+                "the four points, in order",
+            ),
+        ],
+        example: "{ \"points\": [\"H1\", \"N1\", \"B1\", \"H4\"] }",
+    },
+    QueryKind {
+        name: "axis_angle",
+        about: "The angle between an axis and the direction from where it starts to a point: \
+                zero when the axis points at it.",
+        answer: "the angle, in deg",
+        answer_kind: <Angle>::KIND,
+        fields: &[
+            named(&["axis_angle"]),
+            Field::required("axis", Kind::Defined(&AXIS), "the axis"),
+            Field::required("to", Kind::Defined(&POINT), "the point"),
+        ],
+        example: "{ \"axis\": { \"lone_pair_of\": \"nh3\" }, \"to\": \"B1\" }",
+    },
+    QueryKind {
+        name: "bond",
+        about: "Whether two atoms are bonded, by the engine's rule of distances.",
+        answer: "whether they are bonded",
+        answer_kind: Kind::YesNo,
+        fields: &[
+            named(&["bond"]),
+            Field::required(
+                "between",
+                Kind::ListOf(&Kind::Defined(&SELECTOR), 2),
+                "the two atoms: each of the two selectors must name exactly one atom",
+            ),
+        ],
+        example: "{ \"between\": [\"N1\", \"B1\"] }",
+    },
+    QueryKind {
+        name: "bonds",
+        about: "The bonded pairs of atoms.",
+        answer: "the bonded pairs, each as the ids of its two atoms",
+        answer_kind: Kind::List(&Kind::ListOf(&Kind::Text, 2)),
+        fields: &[
+            named(&["bonds"]),
+            Field::optional(
+                "of",
+                Kind::Defined(&SELECTOR),
+                "only the bonds that touch these atoms; not written: all bonds",
+            ),
+        ],
+        example: "{ \"of\": \"N1\" }",
+    },
+    QueryKind {
+        name: "composition",
+        about: "The formulas of the molecules the world is in now.",
+        answer: "the formulas, like \"H3N + BH3\"",
+        answer_kind: Kind::Text,
+        fields: &[named(&["composition"])],
+        example: "{}",
+    },
+    QueryKind {
+        name: "pieces",
+        about: "The molecules the world is in now, each with its atoms.",
+        answer: "the molecules",
+        answer_kind: Kind::List(&Kind::Object(PIECE)),
+        fields: &[named(&["pieces"])],
+        example: "{}",
+    },
+    QueryKind {
+        name: "near",
+        about: "The atoms within a radius of a point.",
+        answer: "the atoms, the nearest first",
+        answer_kind: Kind::List(&Kind::Object(NEAR_ATOM)),
+        fields: &[
+            named(&["near"]),
+            Field::required("point", Kind::Defined(&POINT), "the centre"),
+            Field::required("within", <Length>::KIND, "the radius"),
+        ],
+        example: "{ \"point\": \"B1\", \"within\": { \"unit\": \"A\", \"amount\": 2.5 } }",
+    },
+    QueryKind {
+        name: "contacts",
+        about: "The closest pairs of atoms that are not bonded, with how far they overlap: \
+                between the molecules of the world, or between two sets.",
+        answer: "the pairs, the most overlapping first",
+        answer_kind: CONTACTS,
+        fields: &[
+            named(&["contacts"]),
+            Field::optional(
+                "of",
+                Kind::Defined(&SELECTOR),
+                "one set of atoms; not written: between the molecules of the world",
+            ),
+            Field::optional("with", Kind::Defined(&SELECTOR), SECOND_SET),
+        ],
+        example: "{ \"of\": \"nh3\", \"with\": \"bh3\" }",
+    },
+    QueryKind {
+        name: "interaction",
+        about: "How two sets of atoms interact: the energy of the two together less that of \
+                each alone, and the force between them. It costs four calculations.",
+        answer: "how the two interact",
+        answer_kind: Kind::Object(INTERACTION),
+        fields: &[
+            named(&["interaction"]),
+            Field::required("of", Kind::Defined(&SELECTOR), "one set of atoms"),
+            Field::optional("with", Kind::Defined(&SELECTOR), SECOND_SET),
+        ],
+        example: "{ \"of\": \"nh3\", \"with\": \"bh3\" }",
+    },
+    QueryKind {
+        name: "collision",
+        about: "How two sets of atoms move relative to each other.",
+        answer: "how the two move",
+        answer_kind: Kind::Object(COLLISION),
+        fields: &[
+            named(&["collision"]),
+            Field::required("of", Kind::Defined(&SELECTOR), "one set of atoms"),
+            Field::optional("with", Kind::Defined(&SELECTOR), SECOND_SET),
+        ],
+        example: "{ \"of\": \"nh3\", \"with\": \"bh3\" }",
+    },
+    QueryKind {
+        name: "charges",
+        about: "The charges of atoms (Mulliken), from a calculation of the whole world.",
+        answer: "the charge of each atom, by its id",
+        answer_kind: Kind::Map(&Kind::Number),
+        fields: &[
+            named(&["charges"]),
+            Field::optional(
+                "of",
+                Kind::Defined(&SELECTOR),
+                "the atoms; not written: all of them",
+            ),
+        ],
+        example: "{ \"of\": \"nh3\" }",
+    },
+    QueryKind {
+        name: "part",
+        about: "The charge and the unpaired electrons a part of the world would leave with: \
+                what `remove` should be told.",
+        answer: "what the part would leave with",
+        answer_kind: Kind::Object(PART),
+        fields: &[
+            named(&["part"]),
+            Field::required("of", Kind::Defined(&SELECTOR), "the atoms of the part"),
+        ],
+        example: "{ \"of\": \"bh3\" }",
+    },
+    QueryKind {
+        name: "energy",
+        about: "The energy of the world.",
+        answer: "the energies, in Eh",
+        answer_kind: Kind::Object(ENERGIES),
+        fields: &[named(&["energy"])],
+        example: "{}",
+    },
+    QueryKind {
+        name: "temperature",
+        about: "The temperature of the world, from the motion of its atoms.",
+        answer: "the temperature, in K",
+        answer_kind: <Temperature>::KIND,
+        fields: &[named(&["temperature"])],
+        example: "{}",
+    },
+    QueryKind {
+        name: "model",
+        about: "How the world is computed, as it stands now: the calculator and its settings, \
+                the time step, the thermostat, the wall.",
+        answer: "the model, as a scenario writes it",
+        answer_kind: Kind::Object(crate::model::Model::FIELDS),
+        fields: &[named(&["model"])],
+        example: "{}",
+    },
+    QueryKind {
+        name: "calculator",
+        about: "The calculator of this world: which it is, its settings as they stand, and \
+                what each setting takes and means. Read this before changing a setting with \
+                `set`.",
+        answer: "the calculator and what can be set",
+        answer_kind: Kind::Object(CALCULATOR),
+        fields: &[named(&["calculator"])],
+        example: "{}",
+    },
+    QueryKind {
+        name: "status",
+        about: "The state of the run: whether it goes on, when it started, which events have \
+                happened and which are still waited for.",
+        answer: "the state of the run and its events",
+        answer_kind: Kind::Object(STATUS),
+        fields: &[named(&["status"])],
+        example: "{}",
+    },
+    QueryKind {
+        name: "molecules",
+        about: "The molecules of the scenario, which `add` may name.",
+        answer: "the names",
+        answer_kind: Kind::List(&Kind::Text),
+        fields: &[named(&["molecules"])],
+        example: "{}",
+    },
+];
+
+/// How a query is written: one of the kinds, by the field `query`.
+pub const QUERY: Definition = Definition {
+    name: "query",
+    about: "A question to the engine about the world: `query` says which, the other fields \
+            are its arguments.",
+    kind: one_of_the_queries,
+};
+
+fn one_of_the_queries() -> Kind {
+    Kind::OneObjectOf(tables_of_queries)
+}
+
+fn tables_of_queries() -> Vec<&'static [Field]> {
+    QUERIES.iter().map(|kind| kind.fields).collect()
+}
+
+impl Described for Query {
+    const KIND: Kind = Kind::Defined(&QUERY);
+}
+
+/// The names of the kinds of query, for a refusal.
+fn names_of_queries() -> String {
+    let names: Vec<&str> = QUERIES.iter().map(|kind| kind.name).collect();
+    names.join(", ")
 }
 
 impl Query {
+    /// Reads a query as it is written: `{ "query": kind, ...arguments }`.
     pub fn from_json(value: &Value) -> Result<Query> {
-        let not_a_query =
-            || Error::selector(format!("a query is [kind, ...arguments], not {value}"));
-        let items = value.as_array().ok_or_else(not_a_query)?;
-        let kind = items
-            .first()
+        let not_a_query = || {
+            Error::selector(format!(
+                "a query is an object, {{ \"query\": kind, ...arguments }}, not {value}; the \
+                 kinds are: {}",
+                names_of_queries()
+            ))
+        };
+        let written = value.as_object().ok_or_else(not_a_query)?;
+        let name = written
+            .get("query")
             .and_then(Value::as_str)
             .ok_or_else(not_a_query)?;
-        let mut arguments = Arguments {
-            kind,
-            items: &items[1..],
-            next: 0,
+        let kind = QUERIES
+            .iter()
+            .find(|kind| kind.name == name)
+            .ok_or_else(|| {
+                Error::selector(format!(
+                    "unknown query \"{name}\"; known: {}",
+                    names_of_queries()
+                ))
+            })?;
+        Query::from_fields(kind, written)
+            .map_err(|error| Error::selector(format!("{name}: {}", error.message)))
+    }
+
+    /// Reads the arguments of a query of a kind, by the table of that kind.
+    fn from_fields(kind: &QueryKind, written: &serde_json::Map<String, Value>) -> Result<Query> {
+        let fields = Fields::of_map(written, "", kind.fields)?;
+        let pair_of_atoms = |written: &Value, path: &str| -> Result<[Selector; 2]> {
+            let atoms: Vec<Selector> = serde_json::from_value(written.clone())
+                .map_err(|error| Error::selector(format!("{path}: {error}")))?;
+            <[Selector; 2]>::try_from(atoms)
+                .map_err(|_| Error::selector(format!("{path} takes two atoms: [a, b]")))
+        };
+        let four_points = |written: &Value, path: &str| -> Result<[PointSpec; 4]> {
+            let points: Vec<PointSpec> = serde_json::from_value(written.clone())
+                .map_err(|error| Error::selector(format!("{path}: {error}")))?;
+            <[PointSpec; 4]>::try_from(points)
+                .map_err(|_| Error::selector(format!("{path} takes four points: [a, b, c, d]")))
         };
 
-        let query = match kind {
-            "position" => Query::Position(arguments.selector()?),
-            "distance" => Query::Distance(arguments.point()?, arguments.point()?),
-            "angle" => Query::Angle(arguments.point()?, arguments.point()?, arguments.point()?),
-            "dihedral" => Query::Dihedral(
-                arguments.point()?,
-                arguments.point()?,
-                arguments.point()?,
-                arguments.point()?,
+        Ok(match kind.name {
+            "world" => Query::World,
+            "position" => Query::Position(fields.required("of")?),
+            "distance" => Query::Distance(fields.required("from")?, fields.required("to")?),
+            "angle" => Query::Angle(
+                fields.required("from")?,
+                fields.required("at")?,
+                fields.required("to")?,
             ),
-            "axis_angle" => {
-                let axis_spec = AxisSpec::from_json(arguments.take("an axis")?)?;
-                Query::AxisAngle(axis_spec, arguments.point()?)
+            "dihedral" => {
+                let [first, second, third, fourth] = fields.required_with("points", four_points)?;
+                Query::Dihedral(first, second, third, fourth)
             }
-            "bond" => Query::Bond(arguments.atom()?, arguments.atom()?),
-            "bonds" => Query::Bonds(arguments.optional_selector()?),
+            "axis_angle" => Query::AxisAngle(fields.required("axis")?, fields.required("to")?),
+            "bond" => {
+                let [first, second] = fields.required_with("between", pair_of_atoms)?;
+                Query::Bond(first, second)
+            }
+            "bonds" => Query::Bonds(fields.optional("of")?),
             "composition" => Query::Composition,
             "pieces" => Query::Pieces,
-            "near" => {
-                let centre = arguments.point()?;
-                let radius = arguments.take("a radius")?;
-                let radius = serde_json::from_value(radius.clone())
-                    .map_err(|error| Error::selector(format!("near: the radius: {error}")))?;
-                Query::Near(centre, radius)
+            "near" => Query::Near(fields.required("point")?, fields.required("within")?),
+            "contacts" => {
+                let first: Option<Selector> = fields.optional("of")?;
+                let second: Option<Selector> = fields.optional("with")?;
+                match (first, second) {
+                    (Some(first), second) => Query::Contacts(Some((first, second))),
+                    (None, None) => Query::Contacts(None),
+                    (None, Some(_)) => {
+                        return Err(Error::selector(
+                            "`with` is the second of two sets, and needs `of`: the first",
+                        ))
+                    }
+                }
             }
-            "contacts" => match arguments.optional_selector()? {
-                Some(first) => Query::Contacts(Some((first, arguments.optional_selector()?))),
-                None => Query::Contacts(None),
-            },
-            "interaction" => {
-                Query::Interaction(arguments.selector()?, arguments.optional_selector()?)
+            "interaction" => Query::Interaction(fields.required("of")?, fields.optional("with")?),
+            "collision" => Query::Collision(fields.required("of")?, fields.optional("with")?),
+            "charges" => {
+                let chosen: Option<Selector> = fields.optional("of")?;
+                Query::Charges(chosen.unwrap_or(Selector::All))
             }
-            "collision" => Query::Collision(arguments.selector()?, arguments.optional_selector()?),
-            "charges" => Query::Charges(arguments.optional_selector()?.unwrap_or(Selector::All)),
-            "part" => Query::Part(arguments.selector()?),
+            "part" => Query::Part(fields.required("of")?),
             "energy" => Query::Energy,
             "temperature" => Query::Temperature,
-            "world" => Query::World,
             "model" => Query::Model,
-            "run" => Query::Run,
+            "calculator" => Query::Calculator,
+            "status" => Query::Status,
             "molecules" => Query::Molecules,
-            _ => {
-                return Err(Error::selector(format!(
-                    "unknown query \"{kind}\"; known: {}",
-                    QUERY_KINDS.join(", ")
-                )))
-            }
-        };
-        arguments.finish()?;
-        Ok(query)
+            other => unreachable!("the query \"{other}\" is in the list and is not read"),
+        })
     }
 }
 
@@ -497,73 +996,9 @@ pub enum Found {
     World(WorldDescription),
     Model(Box<crate::model::Model>),
     Run(RunDescription),
+    Calculator(CalculatorDescription),
     /// Names: of the molecules an `add` may name.
     Names(Vec<String>),
-}
-
-impl Found {
-    /// What a condition gets from this answer: the answer itself, or the field it names.
-    /// A field the answer does not have is refused; that is a mistake of whoever named it.
-    pub fn fact(&self, field: Option<&str>) -> std::result::Result<Fact, String> {
-        match self {
-            Found::Length(length) => the_whole(field, Fact::quantity(length)),
-            Found::Angle(angle) => the_whole(field, Fact::quantity(angle)),
-            Found::Temperature(temperature) => the_whole(field, Fact::quantity(temperature)),
-            Found::YesNo(yes) => the_whole(field, Fact::YesNo(*yes)),
-            Found::Composition(text) => the_whole(field, Fact::Text(text.clone())),
-            Found::Interaction(found) => the_field(found, Interaction::FIELDS, field),
-            Found::Collision(found) => the_field(found, Collision::FIELDS, field),
-            Found::Part(found) => the_field(found, PartState::FIELDS, field),
-            Found::Energies(found) => the_field(found, Energies::FIELDS, field),
-            Found::World(found) => the_field(found, WorldDescription::FIELDS, field),
-            Found::Charges(by_atom) => match field {
-                None => Ok(Fact::Other),
-                // An atom that is not among those asked about now has no charge to give.
-                // That the name is an atom at all is checked when the run starts.
-                Some(id) => match by_atom.of(id) {
-                    Some(charge) => Ok(Fact::Number(*charge)),
-                    None => Ok(Fact::Absent),
-                },
-            },
-            Found::Positions(_)
-            | Found::Bonds(_)
-            | Found::Pieces(_)
-            | Found::Near(_)
-            | Found::Contacts(_)
-            | Found::Model(_)
-            | Found::Run(_)
-            | Found::Names(_) => the_whole(field, Fact::Other),
-        }
-    }
-}
-
-/// The answer itself, for an answer that has no fields.
-fn the_whole(field: Option<&str>, fact: Fact) -> std::result::Result<Fact, String> {
-    match field {
-        None => Ok(fact),
-        Some(field) => Err(format!("the answer has no fields, and no \"{field}\"")),
-    }
-}
-
-/// One field of an answer that has fields; without a name, the whole object.
-fn the_field<T>(
-    found: &T,
-    fields: &[FieldOf<T>],
-    field: Option<&str>,
-) -> std::result::Result<Fact, String> {
-    let Some(name) = field else {
-        return Ok(Fact::Other);
-    };
-    match fields.iter().find(|known| known.name == name) {
-        Some(known) => Ok((known.read)(found)),
-        None => {
-            let names: Vec<&str> = fields.iter().map(|known| known.name).collect();
-            Err(format!(
-                "the answer has no field \"{name}\"; it has: {}",
-                names.join(", ")
-            ))
-        }
-    }
 }
 
 /// Values by atom id, in the order of the atoms in the world. Written as an object.
@@ -575,6 +1010,10 @@ impl<T> ByAtom<T> {
         let found = self.0.iter().find(|(known, _)| known == id);
         found.map(|(_, value)| value)
     }
+}
+
+impl crate::quantity::ShapedAmount for ByAtom<Vec3> {
+    const SHAPE: AmountShape = AmountShape::VectorByAtom;
 }
 
 impl<T: Serialize> Serialize for ByAtom<T> {
@@ -609,26 +1048,6 @@ pub struct Energies {
     pub total: Energy,
 }
 
-impl Energies {
-    const FIELDS: &'static [FieldOf<Energies>] = &[
-        FieldOf {
-            name: "potential",
-            part: Part::Quantity(EnergyUnit::MEASURES),
-            read: |found| Fact::quantity(&found.potential),
-        },
-        FieldOf {
-            name: "kinetic",
-            part: Part::Quantity(EnergyUnit::MEASURES),
-            read: |found| Fact::quantity(&found.kinetic),
-        },
-        FieldOf {
-            name: "total",
-            part: Part::Quantity(EnergyUnit::MEASURES),
-            read: |found| Fact::quantity(&found.total),
-        },
-    ];
-}
-
 /// What the world has, for somebody who is about to name things in it.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct WorldDescription {
@@ -654,44 +1073,28 @@ pub struct WorldFragment {
     pub atoms: Vec<String>,
 }
 
-impl WorldDescription {
-    const FIELDS: &'static [FieldOf<WorldDescription>] = &[
-        FieldOf {
-            name: "charge",
-            part: Part::Number,
-            read: |found| Fact::Number(found.charge as f64),
-        },
-        FieldOf {
-            name: "unpaired",
-            part: Part::Number,
-            read: |found| Fact::Number(found.unpaired as f64),
-        },
-        FieldOf {
-            name: "atoms",
-            part: Part::Other,
-            read: |_| Fact::Other,
-        },
-        FieldOf {
-            name: "fragments",
-            part: Part::Other,
-            read: |_| Fact::Other,
-        },
-        FieldOf {
-            name: "gone",
-            part: Part::Other,
-            read: |_| Fact::Other,
-        },
-    ];
-}
-
-/// The run: its state, when it started, its marks, and whether its program names an end.
+/// The run: its state, when it started, the named events that have happened, each with its
+/// moment, and the names of those still waited for.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct RunDescription {
     #[serde(flatten)]
     pub state: crate::run::RunState,
     pub started: crate::world::Moment,
-    pub marks: std::collections::BTreeMap<String, crate::world::Moment>,
-    pub has_an_end: bool,
+    pub happened: std::collections::BTreeMap<String, crate::world::Moment>,
+    pub waiting_for: Vec<String>,
+}
+
+/// The calculator of a world: which it is, how it is set, and what can be set.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct CalculatorDescription {
+    pub name: String,
+    pub about: String,
+    /// The settings as they stand.
+    pub settings: crate::calculator::Settings,
+    /// The settings there are, as a JSON Schema: what each takes and means.
+    pub may_be_set: Value,
+    /// The names of the calculators the engine has, one of which a scenario names.
+    pub engine_has: Vec<String>,
 }
 
 /// Answers a query about the world at this boundary.
@@ -835,7 +1238,7 @@ pub fn ask(
         Query::Energy => answer_energy(world, calculation, side),
         Query::World => Ok(Answer::plain(Found::World(describe_world(world)))),
         Query::Model => Ok(Answer::plain(Found::Model(Box::new(world.model.clone())))),
-        Query::Run | Query::Molecules => Err(Error::selector(format!(
+        Query::Status | Query::Calculator | Query::Molecules => Err(Error::selector(format!(
             "\"{}\" is asked of a session; here there is only a world",
             query.kind()
         ))),
@@ -1115,21 +1518,6 @@ pub struct PartState {
     pub unpaired: i64,
 }
 
-impl PartState {
-    const FIELDS: &'static [FieldOf<PartState>] = &[
-        FieldOf {
-            name: "charge",
-            part: Part::Number,
-            read: |found| Fact::Number(found.charge as f64),
-        },
-        FieldOf {
-            name: "unpaired",
-            part: Part::Number,
-            read: |found| Fact::Number(found.unpaired as f64),
-        },
-    ];
-}
-
 /// What the parts of some atoms are, read from one calculation of all of them together.
 struct PartsReading {
     /// The calculation of all the atoms of the parts together.
@@ -1246,36 +1634,6 @@ pub struct Interaction {
     pub unpaired: [i64; 2],
 }
 
-impl Interaction {
-    const FIELDS: &'static [FieldOf<Interaction>] = &[
-        FieldOf {
-            name: "energy",
-            part: Part::Quantity(EnergyUnit::MEASURES),
-            read: |found| Fact::quantity(&found.energy),
-        },
-        FieldOf {
-            name: "force",
-            part: Part::Quantity(ForceUnit::MEASURES),
-            read: |found| Fact::quantity(&found.force),
-        },
-        FieldOf {
-            name: "force_in_words",
-            part: Part::Text,
-            read: |found| Fact::Text(found.force_in_words.to_string()),
-        },
-        FieldOf {
-            name: "charges",
-            part: Part::Other,
-            read: |_| Fact::Other,
-        },
-        FieldOf {
-            name: "unpaired",
-            part: Part::Other,
-            read: |_| Fact::Other,
-        },
-    ];
-}
-
 pub fn interaction(
     world: &World,
     side: &mut dyn Calculator,
@@ -1374,43 +1732,6 @@ pub struct Collision {
     /// 3/2 kT at the thermostat's temperature, for scale.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thermal: Option<Energy>,
-}
-
-impl Collision {
-    const FIELDS: &'static [FieldOf<Collision>] = &[
-        FieldOf {
-            name: "distance",
-            part: Part::Quantity(LengthUnit::MEASURES),
-            read: |found| Fact::quantity(&found.distance),
-        },
-        FieldOf {
-            name: "closing_speed",
-            part: Part::Quantity(VelocityUnit::MEASURES),
-            read: |found| Fact::quantity(&found.closing_speed),
-        },
-        FieldOf {
-            name: "kinetic",
-            part: Part::Quantity(EnergyUnit::MEASURES),
-            read: |found| Fact::quantity(&found.kinetic),
-        },
-        FieldOf {
-            name: "kinetic_along_line",
-            part: Part::Quantity(EnergyUnit::MEASURES),
-            read: |found| Fact::quantity(&found.kinetic_along_line),
-        },
-        // Two bodies at rest relative to each other aim nowhere.
-        FieldOf {
-            name: "impact",
-            part: Part::Quantity(LengthUnit::MEASURES),
-            read: |found| Fact::optional_quantity(&found.impact),
-        },
-        // A world without a thermostat has no temperature to give a scale by.
-        FieldOf {
-            name: "thermal",
-            part: Part::Quantity(EnergyUnit::MEASURES),
-            read: |found| Fact::optional_quantity(&found.thermal),
-        },
-    ];
 }
 
 pub fn collision(world: &World, first: &[usize], second: &[usize]) -> Collision {
@@ -1515,7 +1836,7 @@ mod tests {
     use serde_json::json;
 
     fn calculators() -> Calculators {
-        Calculators::from_factory(&|| Box::new(Springs::new()))
+        Calculators::from_factory(|| Box::new(Springs::new()))
     }
 
     fn answer(world: &mut World, query: Value) -> Answer {
@@ -1533,14 +1854,30 @@ mod tests {
     #[test]
     fn distances_and_angles_are_measured() {
         let mut world = ammonia_and_borane();
-        let apart = amount(&mut world, json!(["distance", "N1", "B1"]), "A");
+        let apart = amount(
+            &mut world,
+            json!({ "query": "distance", "from": "N1", "to": "B1" }),
+            "A",
+        );
         assert!((apart - 3.2).abs() < 1e-12);
-        let half = amount(&mut world, json!(["distance", "mid N1 B1", "B1"]), "A");
+        let half = amount(
+            &mut world,
+            json!({ "query": "distance", "from": { "middle_of": ["N1", "B1"] }, "to": "B1" }),
+            "A",
+        );
         assert!((half - 1.6).abs() < 1e-12);
-        let angle = amount(&mut world, json!(["angle", "H4", "B1", "N1"]), "deg");
+        let angle = amount(
+            &mut world,
+            json!({ "query": "angle", "from": "H4", "at": "B1", "to": "N1" }),
+            "deg",
+        );
         assert!((angle - 90.0).abs() < 1e-9, "H4-B1-N1 is {angle}");
         // The test geometry is only roughly symmetric, so the lone pair is a little off.
-        let lone_pair = amount(&mut world, json!(["axis_angle", "nh3.lp", "B1"]), "deg");
+        let lone_pair = amount(
+            &mut world,
+            json!({ "query": "axis_angle", "axis": { "lone_pair_of": "nh3" }, "to": "B1" }),
+            "deg",
+        );
         assert!(
             lone_pair < 0.5,
             "the lone pair is {lone_pair} deg off the boron"
@@ -1550,16 +1887,20 @@ mod tests {
     #[test]
     fn positions_are_given_in_angstrom_by_atom() {
         let mut world = ammonia_and_borane();
-        let found = answer(&mut world, json!(["position", "bh3"])).written();
+        let found = answer(&mut world, json!({ "query": "position", "of": "bh3" })).written();
         assert_eq!(found["unit"], json!("A"), "one unit for all of them");
         let boron = &found["amount"]["B1"];
         assert!((boron[0].as_f64().unwrap() - 3.2).abs() < 1e-12, "{boron}");
         assert_eq!(found["amount"].as_object().unwrap().len(), 4);
 
         // What is read can be written back: a position is a point.
-        let one = answer(&mut world, json!(["position", "H4"])).written();
+        let one = answer(&mut world, json!({ "query": "position", "of": "H4" })).written();
         let as_a_point = json!({ "unit": one["unit"], "amount": one["amount"]["H4"] });
-        let back = amount(&mut world, json!(["distance", "H4", as_a_point]), "A");
+        let back = amount(
+            &mut world,
+            json!({ "query": "distance", "from": "H4", "to": as_a_point }),
+            "A",
+        );
         assert!(back < 1e-12);
     }
 
@@ -1567,17 +1908,20 @@ mod tests {
     fn bonds_and_pieces_are_read() {
         let mut world = ammonia_and_borane();
         assert_eq!(
-            answer(&mut world, json!(["bonds", "N1"])).written(),
+            answer(&mut world, json!({ "query": "bonds", "of": "N1" })).written(),
             json!([["N1", "H1"], ["N1", "H2"], ["N1", "H3"]])
         );
         assert_eq!(
-            answer(&mut world, json!(["composition"])).written(),
+            answer(&mut world, json!({ "query": "composition" })).written(),
             json!("H3N + BH3")
         );
-        let bond = answer(&mut world, json!(["bond", "N1", "B1"]));
+        let bond = answer(
+            &mut world,
+            json!({ "query": "bond", "between": ["N1", "B1"] }),
+        );
         assert_eq!(bond.written(), json!(false));
         assert!((bond.distance.unwrap().in_angstrom() - 3.2).abs() < 1e-12);
-        let pieces = answer(&mut world, json!(["pieces"])).written();
+        let pieces = answer(&mut world, json!({ "query": "pieces" })).written();
         assert_eq!(
             pieces[1],
             json!({ "formula": "BH3", "atoms": ["B1", "H4", "H5", "H6"] })
@@ -1588,7 +1932,11 @@ mod tests {
     fn near_lists_the_atoms_around_a_point_and_not_the_point_itself() {
         let mut world = ammonia_and_borane();
         let radius = json!({ "unit": "A", "amount": 1.5 });
-        let near = answer(&mut world, json!(["near", "B1", radius])).written();
+        let near = answer(
+            &mut world,
+            json!({ "query": "near", "point": "B1", "within": radius }),
+        )
+        .written();
         assert_eq!(near[0]["distance"]["unit"], json!("A"));
         let ids: Vec<&str> = near
             .as_array()
@@ -1599,10 +1947,11 @@ mod tests {
         assert_eq!(ids.len(), 3);
         assert!(ids.iter().all(|id| ["H4", "H5", "H6"].contains(id)));
 
-        let bare = Query::from_json(&json!(["near", "B1", 1.5])).unwrap_err();
+        let bare = Query::from_json(&json!({ "query": "near", "point": "B1", "within": 1.5 }))
+            .unwrap_err();
         assert!(
             bare.message
-                .contains("near: the radius: a length is written with its unit"),
+                .contains("near: within: a length is written with its unit"),
             "{}",
             bare.message
         );
@@ -1611,7 +1960,11 @@ mod tests {
     #[test]
     fn contacts_come_most_overlapping_first() {
         let mut world = ammonia_and_borane();
-        let contacts = answer(&mut world, json!(["contacts", "nh3", "bh3"])).written();
+        let contacts = answer(
+            &mut world,
+            json!({ "query": "contacts", "of": "nh3", "with": "bh3" }),
+        )
+        .written();
         let list = contacts.as_array().unwrap();
         assert_eq!(list.len(), 5);
         assert_eq!(list[0]["atoms"], json!(["N1", "B1"]));
@@ -1623,24 +1976,85 @@ mod tests {
     }
 
     #[test]
+    fn every_kind_of_query_in_the_list_is_read_and_fits_what_the_list_says() {
+        let examples = [
+            json!({ "query": "world" }),
+            json!({ "query": "position", "of": "nh3" }),
+            json!({ "query": "distance", "from": "N1", "to": { "middle_of": ["H4", "H5"] } }),
+            json!({ "query": "angle", "from": "H1", "at": "N1", "to": "H2" }),
+            json!({ "query": "dihedral", "points": ["H1", "N1", "B1", "H4"] }),
+            json!({ "query": "axis_angle", "axis": { "lone_pair_of": "nh3" }, "to": "B1" }),
+            json!({ "query": "bond", "between": ["N1", "H1"] }),
+            json!({ "query": "bonds" }),
+            json!({ "query": "bonds", "of": "N1" }),
+            json!({ "query": "composition" }),
+            json!({ "query": "pieces" }),
+            json!({ "query": "near", "point": "B1", "within": { "unit": "A", "amount": 1.5 } }),
+            json!({ "query": "contacts" }),
+            json!({ "query": "contacts", "of": "nh3", "with": "bh3" }),
+            json!({ "query": "interaction", "of": "nh3" }),
+            json!({ "query": "collision", "of": "nh3", "with": "bh3" }),
+            json!({ "query": "charges" }),
+            json!({ "query": "part", "of": "bh3" }),
+            json!({ "query": "energy" }),
+            json!({ "query": "temperature" }),
+            json!({ "query": "model" }),
+            json!({ "query": "calculator" }),
+            json!({ "query": "status" }),
+            json!({ "query": "molecules" }),
+        ];
+        let mut kinds_read = Vec::new();
+        for written in &examples {
+            let query = Query::from_json(written).unwrap_or_else(|error| {
+                panic!("{written}: {}", error.message);
+            });
+            assert_eq!(json!(query.kind()), written["query"]);
+            assert_eq!(
+                crate::shape::fits(written, &Query::KIND, "query"),
+                Ok(()),
+                "{written}"
+            );
+            kinds_read.push(query.kind());
+        }
+        for kind in QUERIES {
+            assert!(
+                kinds_read.contains(&kind.name),
+                "no example of {}",
+                kind.name
+            );
+            assert!(!kind.about.is_empty() && !kind.answer.is_empty());
+        }
+    }
+
+    #[test]
     fn a_query_is_refused_in_words() {
-        let unknown = Query::from_json(&json!(["weight", "N1"])).unwrap_err();
+        let unknown = Query::from_json(&json!({ "query": "weight", "of": "N1" })).unwrap_err();
         assert!(
             unknown.message.contains("unknown query \"weight\""),
             "{}",
             unknown.message
         );
-        let short = Query::from_json(&json!(["distance", "N1"])).unwrap_err();
-        assert!(
-            short.message.contains("needs a point as argument 2"),
-            "{}",
-            short.message
+        let short = Query::from_json(&json!({ "query": "distance", "from": "N1" })).unwrap_err();
+        assert_eq!(short.message, "distance: missing field `to`");
+        let long = Query::from_json(&json!({ "query": "composition", "of": "N1" })).unwrap_err();
+        assert_eq!(
+            long.message,
+            "composition: unknown field `of`; it may have: query"
         );
-        let long = Query::from_json(&json!(["composition", "N1"])).unwrap_err();
+        let misspelled =
+            Query::from_json(&json!({ "query": "distance", "from": "N1", "too": "B1" }));
+        assert_eq!(
+            misspelled.unwrap_err().message,
+            "distance: unknown field `too`; it may have: query, from, to"
+        );
+        let half_a_pair = Query::from_json(&json!({ "query": "contacts", "with": "bh3" }));
+        assert!(half_a_pair.unwrap_err().message.contains("needs `of`"));
+        // The list of the old notation is told how a query is written.
+        let a_list = Query::from_json(&json!(["distance", "N1", "B1"])).unwrap_err();
         assert!(
-            long.message.contains("takes 0 arguments"),
+            a_list.message.starts_with("a query is an object"),
             "{}",
-            long.message
+            a_list.message
         );
         assert!(Query::from_json(&json!("distance")).is_err());
     }
@@ -1652,7 +2066,11 @@ mod tests {
         for atom in 4..8 {
             world.velocities[atom] = [-1e-4, 0.0, 0.0];
         }
-        let found = answer(&mut world, json!(["collision", "nh3", "bh3"])).written();
+        let found = answer(
+            &mut world,
+            json!({ "query": "collision", "of": "nh3", "with": "bh3" }),
+        )
+        .written();
         assert_eq!(found["closing_speed"]["unit"], json!("A_ps"));
         assert!(found["closing_speed"]["amount"].as_f64().unwrap() > 0.0);
         assert_eq!(found["kinetic_along_line"]["unit"], json!("kcal_mol"));
@@ -1670,16 +2088,21 @@ mod tests {
             refused.unwrap_err().message
         };
         // The whole world against the rest of it: there is no rest.
-        let nothing_left = refusal(json!(["collision", "all"]));
+        let nothing_left = refusal(json!({ "query": "collision", "of": { "all": true } }));
         assert!(
             nothing_left.contains("the second set has no atoms"),
             "{nothing_left}"
         );
-        let shared = refusal(json!(["collision", "nh3", "N1"]));
+        let shared = refusal(json!({ "query": "collision", "of": "nh3", "with": "N1" }));
         assert_eq!(shared, "the two sets share atoms");
-        let empty = refusal(json!(["collision", "H bonded to H1", "bh3"]));
+        let empty = refusal(
+            json!({ "query": "collision", "of": { "bonded_to": "H1", "element": "H" }, "with": "bh3" }),
+        );
         assert_eq!(empty, "the first set has no atoms");
-        assert_eq!(refusal(json!(["interaction", "all"])), nothing_left);
+        assert_eq!(
+            refusal(json!({ "query": "interaction", "of": { "all": true } })),
+            nothing_left
+        );
     }
 
     /// Springs for the forces, with a charge of +0.9 on every nitrogen, and a record of the
@@ -1716,7 +2139,7 @@ mod tests {
         world.charge = 1;
         let asked_charges = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let record = asked_charges.clone();
-        let mut calculators = Calculators::from_factory(&move || {
+        let mut calculators = Calculators::from_factory(move || {
             Box::new(ChargedNitrogen {
                 springs: Springs::new(),
                 asked_charges: record.clone(),
@@ -1724,7 +2147,8 @@ mod tests {
         });
 
         // Two atoms of the eight: the nitrogen, which holds the charge, and one hydrogen.
-        let query = Query::from_json(&json!(["interaction", "N1", "H1"])).unwrap();
+        let query =
+            Query::from_json(&json!({ "query": "interaction", "of": "N1", "with": "H1" })).unwrap();
         let found = ask(&mut world, None, &mut calculators, &query).unwrap();
         assert_eq!(found.written()["charges"], json!([1, 0]));
 
@@ -1737,7 +2161,7 @@ mod tests {
     #[test]
     fn the_world_and_the_model_can_be_asked_for() {
         let mut world = ammonia_and_borane();
-        let found = answer(&mut world, json!(["world"])).written();
+        let found = answer(&mut world, json!({ "query": "world" })).written();
         assert_eq!(found["charge"], json!(0));
         assert_eq!(found["unpaired"], json!(0));
         assert_eq!(found["atoms"][0], json!({ "id": "N1", "element": "N" }));
@@ -1748,7 +2172,7 @@ mod tests {
         );
         assert_eq!(found["gone"], json!([]));
 
-        let model = answer(&mut world, json!(["model"])).written();
+        let model = answer(&mut world, json!({ "query": "model" })).written();
         assert_eq!(
             model["dynamics"]["thermostat"]["temperature"],
             json!({ "unit": "K", "amount": 300.0 })
@@ -1758,11 +2182,16 @@ mod tests {
     #[test]
     fn contacts_of_one_set_that_is_everything_are_refused() {
         let mut world = ammonia_and_borane();
-        let between = answer(&mut world, json!(["contacts", "nh3", "bh3"])).written();
+        let between = answer(
+            &mut world,
+            json!({ "query": "contacts", "of": "nh3", "with": "bh3" }),
+        )
+        .written();
         assert_eq!(between.as_array().unwrap().len(), 5);
 
         // One list is one set, and here it is the whole world.
-        let query = Query::from_json(&json!(["contacts", ["nh3", "bh3"]])).unwrap();
+        let query =
+            Query::from_json(&json!({ "query": "contacts", "of": ["nh3", "bh3"] })).unwrap();
         let refused = ask(&mut world, None, &mut calculators(), &query).unwrap_err();
         assert!(
             refused.message.contains("give two arguments"),
@@ -1779,11 +2208,11 @@ mod tests {
             world.velocities[atom] = [-1e-4, 1e-5, 0.0];
         }
         let queries = [
-            json!(["interaction", "nh3", "bh3"]),
-            json!(["collision", "nh3", "bh3"]),
-            json!(["part", "nh3"]),
-            json!(["energy"]),
-            json!(["world"]),
+            json!({ "query": "interaction", "of": "nh3", "with": "bh3" }),
+            json!({ "query": "collision", "of": "nh3", "with": "bh3" }),
+            json!({ "query": "part", "of": "nh3" }),
+            json!({ "query": "energy" }),
+            json!({ "query": "world" }),
         ];
         for written in queries {
             let query = Query::from_json(&written).unwrap();
@@ -1804,7 +2233,8 @@ mod tests {
 
             // And each field reads as what it was said to be.
             for (name, part) in fields {
-                let fact = found.answer.fact(Some(name)).unwrap();
+                let kind = query.described().answer_kind;
+                let fact = fact_of(&found.written(), &kind, Some(name)).unwrap();
                 let fits = match (part, &fact) {
                     (Part::Quantity(said), Fact::Quantity { measures, .. }) => said == *measures,
                     (Part::Number, Fact::Number(_)) => true,
@@ -1823,16 +2253,24 @@ mod tests {
         // At rest two bodies aim nowhere, and without a thermostat there is no scale.
         let mut world = ammonia_and_borane();
         world.model.dynamics.thermostat = None;
-        let query = Query::from_json(&json!(["collision", "nh3", "bh3"])).unwrap();
+        let query =
+            Query::from_json(&json!({ "query": "collision", "of": "nh3", "with": "bh3" })).unwrap();
         let found = ask(&world, None, &mut calculators(), &query).unwrap();
-        assert_eq!(found.answer.fact(Some("impact")), Ok(Fact::Absent));
-        assert_eq!(found.answer.fact(Some("thermal")), Ok(Fact::Absent));
+        assert_eq!(
+            fact_of(&found.written(), &Kind::Object(COLLISION), Some("impact")),
+            Ok(Fact::Absent)
+        );
+        assert_eq!(
+            fact_of(&found.written(), &Kind::Object(COLLISION), Some("thermal")),
+            Ok(Fact::Absent)
+        );
         assert!(matches!(
-            found.answer.fact(Some("distance")),
+            fact_of(&found.written(), &Kind::Object(COLLISION), Some("distance")),
             Ok(Fact::Quantity { .. })
         ));
         // A field the answer never has is another matter.
-        let no_such = found.answer.fact(Some("speed")).unwrap_err();
+        let no_such =
+            fact_of(&found.written(), &Kind::Object(COLLISION), Some("speed")).unwrap_err();
         assert!(
             no_such.contains("it has: distance, closing_speed"),
             "{no_such}"
@@ -1842,7 +2280,11 @@ mod tests {
     #[test]
     fn at_rest_there_is_no_impact_parameter() {
         let mut world = ammonia_and_borane();
-        let found = answer(&mut world, json!(["collision", "nh3", "bh3"])).written();
+        let found = answer(
+            &mut world,
+            json!({ "query": "collision", "of": "nh3", "with": "bh3" }),
+        )
+        .written();
         assert_eq!(found["impact"], Value::Null);
         assert_eq!(
             found["kinetic"],
@@ -1853,7 +2295,7 @@ mod tests {
     #[test]
     fn the_energy_of_a_changed_world_is_computed_on_the_side() {
         let mut world = ammonia_and_borane();
-        let energy = answer(&mut world, json!(["energy"])).written();
+        let energy = answer(&mut world, json!({ "query": "energy" })).written();
         assert!(energy["potential"]["amount"].as_f64().unwrap() > 0.0);
         assert_eq!(energy["kinetic"], json!({ "unit": "Eh", "amount": 0.0 }));
     }
@@ -1865,7 +2307,7 @@ mod tests {
             forces: vec![ZERO; 8],
             potential_energy: -7.5,
         };
-        let query = Query::from_json(&json!(["energy"])).unwrap();
+        let query = Query::from_json(&json!({ "query": "energy" })).unwrap();
         let found = ask(&mut world, Some(&computed), &mut calculators(), &query).unwrap();
         assert_eq!(
             found.written()["potential"],
