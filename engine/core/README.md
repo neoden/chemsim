@@ -47,10 +47,10 @@ claude mcp add chemsim -- "$PWD/target/release/chemsim" mcp
 `chemsim mcp` is a Model Context Protocol server on its standard input and output. The
 agent is shown thirteen tools, and little about each: `start`, `query`, `act`, `run`,
 `resume`, `retry`, `watch`, `stop_watching`, `journal`, `save_world`, `frame`, `describe`,
-`guide`. The world is asked about with `query` and acted on with `act`; each is written in
-several kinds, as a scenario writes them (`{ "query": "distance", ... }`,
-`{ "action": "push", ... }`), and the kinds are listed in the description of the tool, a
-line each. What a kind takes and answers the agent loads with `describe`, for the kinds it
+`guide`. The world is asked about with `query` and acted on with `act`. Each takes one of
+several kinds, written whole as a scenario writes it and handed over as one argument
+(`{ "ask": { "query": "distance", ... } }`, `{ "do": { "action": "push", ... } }`); the
+kinds are listed in the description of the tool, a line each. What a kind takes and answers the agent loads with `describe`, for the kinds it
 names, when it needs them. The server is connected without a scenario: it begins with no world, and the
 agent loads one with the tool `start`.
 

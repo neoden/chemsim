@@ -4,8 +4,8 @@
 //! ```text
 //! let mut host = Host::new(Engine::new());
 //! host.call("ai", "start", &json!({ "path": "scenario.json" }));
-//! host.call("ai", "query", &json!({ "query": "distance", "from": "N1", "to": "B1" }));
-//! host.call("ai", "act", &json!({ "action": "push", "what": "nh3", "toward": "bh3", ... }));
+//! host.call("ai", "query", &json!({ "ask": { "query": "distance", "from": "N1", "to": "B1" } }));
+//! host.call("ai", "act", &json!({ "do": { "action": "push", "what": "nh3", ... } }));
 //! host.call("ai", "run", &json!({ "for": { "unit": "fs", "amount": 100 } }));
 //! ```
 //!
@@ -15,8 +15,10 @@
 //!
 //! **There are thirteen tools, and a host is shown no more than that at first.** The world
 //! is asked about with one tool, `query`, and acted on with one, `act`. There are many
-//! kinds of query and several actions; each is written whole, as a scenario writes it:
-//! `{ "query": "distance", ... }`, `{ "action": "push", ... }`. What each kind takes and
+//! kinds of query and several actions; each is written whole, as a scenario writes it,
+//! `{ "query": "distance", ... }`, `{ "action": "push", ... }`, and handed to the tool as
+//! one argument: `ask` for a query, as the condition of an event has it, and `do` for an
+//! action, as an entry of a journal has it. What each kind takes and
 //! answers is told by the tool `describe`, for the kinds that are named, when they are
 //! wanted. So a host sees what it can do in a few lines and loads the rest as it needs it.
 //!
@@ -111,9 +113,6 @@ pub struct Method {
     pub answer: &'static str,
     /// The arguments it takes.
     pub arguments: Vec<Field>,
-    /// For a tool that is written in many kinds: what its other arguments are. They depend
-    /// on the kind, and `describe` says them.
-    pub more_arguments: Option<&'static str>,
     /// What comes back, field by field: the reply to a call that is not refused.
     pub reply: Vec<Field>,
     /// Arguments that make sense in a world of ammonia (`nh3`) and borane (`bh3`), as JSON.
@@ -158,12 +157,7 @@ impl Method {
     /// The schema of the arguments, for a document that keeps the definitions of several
     /// schemas in one place.
     pub fn schema_into(&self, definitions: &mut Map<String, Value>) -> Value {
-        let mut schema = schema_into(&self.arguments, definitions);
-        if let Some(more) = self.more_arguments {
-            schema["additionalProperties"] = json!(true);
-            schema["description"] = json!(more);
-        }
-        schema
+        schema_into(&self.arguments, definitions)
     }
 
     /// The schema of the reply, for a document that keeps the definitions of several
@@ -423,8 +417,9 @@ const DESCRIBED_ONE: &[Field] = &[
     Field::required(
         "written",
         Kind::Anything,
-        "the JSON Schema of how it is written: the arguments of the tool it is for. A `$ref` \
-         in it points into `$defs` of this reply",
+        "the JSON Schema of how it is written: for a kind of query, the `ask` of the tool \
+         `query`; for an action, the `do` of the tool `act`; for a tool, its arguments. A \
+         `$ref` in it points into `$defs` of this reply",
     ),
     Field::required(
         "example",
@@ -531,7 +526,6 @@ pub fn methods() -> Vec<Method> {
             kinds: Vec::new(),
             answer: "what there is to work with: the world, the state of the run, the parameters",
             arguments: START.to_vec(),
-            more_arguments: None,
             reply: STARTED.to_vec(),
             example: r#"{ "path": "examples/bh3-nh3.json", "parameters": { "distance": 2.8, "energy": 5 } }"#,
         },
@@ -539,44 +533,39 @@ pub fn methods() -> Vec<Method> {
             name: "query",
             group: Group::Ask,
             about: "Asks about the world as it stands. It changes nothing, and costs nothing \
-                    or a calculation. `query` says which question it is; the other arguments \
-                    are those of that kind.",
+                    or a calculation. What is asked is one of the kinds of query.",
             kinds: kinds_of_query,
             answer: "the answer, and the boundary it was given at",
             arguments: vec![Field::required(
-                "query",
-                Kind::OneOf(QUERY_NAMES.as_slice()),
-                "which question this is",
+                "ask",
+                Kind::Defined(&QUERY),
+                "the query, written whole: { \"query\": kind, ...the arguments of that kind }. \
+                 `describe` says what a kind takes. It is written the same way as `ask` in \
+                 the condition of an event",
             )],
-            more_arguments: Some(
-                "The other arguments depend on the kind of query: `describe` says them, with \
-                 an example. A query is written the same way in the condition of an event.",
-            ),
             reply: ANSWERED.to_vec(),
-            example: r#"{ "query": "distance", "from": "N1", "to": "B1" }"#,
+            example: r#"{ "ask": { "query": "distance", "from": "N1", "to": "B1" } }"#,
         },
         Method {
             name: "act",
             group: Group::Act,
             about: "Does something to the world as it stands, at once. It goes into the \
-                    journal. `action` says what is done; the other arguments are those of \
-                    that action. An action that is refused changes nothing.",
+                    journal. What is done is one of the actions. An action that is refused \
+                    changes nothing.",
             kinds: actions,
             answer: "what the action came to, what the engine noticed, and what it left behind",
             arguments: vec![
                 Field::required(
-                    "action",
-                    Kind::OneOf(ACTION_NAMES.as_slice()),
-                    "what is done",
+                    "do",
+                    Kind::Defined(&ACTION),
+                    "the action, written whole: { \"action\": name, ...the fields of that \
+                     action }. `describe` says what an action takes. It is written the same \
+                     way in the setup of a scenario",
                 ),
                 REPORT,
             ],
-            more_arguments: Some(
-                "The other arguments depend on the action: `describe` says them, with an \
-                 example. An action is written the same way in the setup of a scenario.",
-            ),
             reply: ACTED.to_vec(),
-            example: r#"{ "action": "push", "what": "nh3", "toward": "bh3", "energy": { "unit": "kcal_mol", "amount": 3 } }"#,
+            example: r#"{ "do": { "action": "push", "what": "nh3", "toward": "bh3", "energy": { "unit": "kcal_mol", "amount": 3 } } }"#,
         },
         Method {
             name: "run",
@@ -588,7 +577,6 @@ pub fn methods() -> Vec<Method> {
             answer:
                 "where the world stands now, what was noticed on the way, and why the run came back",
             arguments: RUN.to_vec(),
-            more_arguments: None,
             reply: reply_to_run(),
             example: r#"{ "for": { "unit": "fs", "amount": 20 } }"#,
         },
@@ -600,7 +588,6 @@ pub fn methods() -> Vec<Method> {
             kinds: Vec::new(),
             answer: "the state of the run: running",
             arguments: Vec::new(),
-            more_arguments: None,
             reply: reply_with_the_state(),
             example: "{}",
         },
@@ -613,7 +600,6 @@ pub fn methods() -> Vec<Method> {
             kinds: Vec::new(),
             answer: "the state of the run: running",
             arguments: Vec::new(),
-            more_arguments: None,
             reply: reply_with_the_state(),
             example: "{}",
         },
@@ -626,7 +612,6 @@ pub fn methods() -> Vec<Method> {
             kinds: Vec::new(),
             answer: "the events looked for now",
             arguments: NamedEvent::FIELDS.to_vec(),
-            more_arguments: None,
             reply: vec![WAITING_FOR, AT],
             example: r#"{ "name": "close", "when": { "ask": { "query": "distance", "from": "N1", "to": "B1" }, "below": { "unit": "A", "amount": 2 } }, "pause": true }"#,
         },
@@ -637,7 +622,6 @@ pub fn methods() -> Vec<Method> {
             kinds: Vec::new(),
             answer: "the events looked for now",
             arguments: STOP_WATCHING.to_vec(),
-            more_arguments: None,
             reply: vec![WAITING_FOR, AT],
             example: r#"{ "name": "close" }"#,
         },
@@ -650,7 +634,6 @@ pub fn methods() -> Vec<Method> {
             kinds: Vec::new(),
             answer: "the journal, as a scenario with a `replay` section",
             arguments: Vec::new(),
-            more_arguments: None,
             reply: vec![A_SCENARIO, AT],
             example: "{}",
         },
@@ -661,7 +644,6 @@ pub fn methods() -> Vec<Method> {
             kinds: Vec::new(),
             answer: "the world, as a scenario with a `world` section",
             arguments: Vec::new(),
-            more_arguments: None,
             reply: vec![A_SCENARIO, AT],
             example: "{}",
         },
@@ -673,7 +655,6 @@ pub fn methods() -> Vec<Method> {
             kinds: Vec::new(),
             answer: "the frame",
             arguments: FRAME_ARGUMENTS.to_vec(),
-            more_arguments: None,
             reply: FRAME.to_vec(),
             example: "{}",
         },
@@ -688,7 +669,6 @@ pub fn methods() -> Vec<Method> {
             kinds: Vec::new(),
             answer: "the description and the schemas of what was named",
             arguments: DESCRIBE.to_vec(),
-            more_arguments: None,
             reply: DESCRIBED.to_vec(),
             example: r#"{ "names": ["distance", "push"] }"#,
         },
@@ -700,7 +680,6 @@ pub fn methods() -> Vec<Method> {
             kinds: Vec::new(),
             answer: "the guide",
             arguments: GUIDE.to_vec(),
-            more_arguments: None,
             reply: GUIDE_READ.to_vec(),
             example: r#"{ "name": "run" }"#,
         },
@@ -730,19 +709,20 @@ pub fn call(session: &mut Session, caller: &str, name: &str, arguments: &Value) 
 
 /// The table a reply is described by: for a query or an action, that of its kind.
 fn table_of_the_reply(name: &str, arguments: &Value) -> Vec<Field> {
-    let kind_named = |field: &str| arguments.get(field).and_then(Value::as_str);
+    let kind_named = |argument: &str, field: &str| {
+        let written = arguments.get(argument)?;
+        written.get(field)?.as_str()
+    };
     if name == "query" {
-        let kind = QUERIES
-            .iter()
-            .find(|kind| Some(kind.name) == kind_named("query"));
+        let asked = kind_named("ask", "query");
+        let kind = QUERIES.iter().find(|kind| Some(kind.name) == asked);
         if let Some(kind) = kind {
             return reply_to_a_query(kind);
         }
     }
     if name == "act" {
-        let kind = ACTIONS
-            .iter()
-            .find(|kind| Some(kind.name) == kind_named("action"));
+        let done = kind_named("do", "action");
+        let kind = ACTIONS.iter().find(|kind| Some(kind.name) == done);
         if let Some(kind) = kind {
             return reply_to_an_action(kind);
         }
@@ -781,7 +761,7 @@ fn answer(session: &mut Session, caller: &str, name: &str, arguments: &Value) ->
         )));
     };
     match name {
-        "query" => ask(session, arguments),
+        "query" => ask(session, written),
         "act" => act(session, caller, written),
         "run" | "resume" | "retry" => run(session, name, written),
         "watch" | "stop_watching" => events(session, name, written),
@@ -801,7 +781,25 @@ fn answer(session: &mut Session, caller: &str, name: &str, arguments: &Value) ->
     }
 }
 
-fn ask(session: &mut Session, written: &Value) -> Result<Value> {
+const ASK: &[Field] = &[Field::required(
+    "ask",
+    Kind::Defined(&QUERY),
+    "the query, written whole",
+)];
+
+const DO: &[Field] = &[
+    Field::required("do", Kind::Defined(&ACTION), "the action, written whole"),
+    REPORT,
+];
+
+fn ask(session: &mut Session, arguments: &Map<String, Value>) -> Result<Value> {
+    let in_tool = |error: Error| error.in_context("query");
+    let fields = Fields::of_map(arguments, "", ASK).map_err(in_tool)?;
+    let written = fields.written("ask").ok_or_else(|| {
+        Error::action(
+            "query: say what is asked: { \"ask\": { \"query\": kind, ...its arguments } }",
+        )
+    })?;
     let query = Query::from_json(written)?;
     // What a reader accepted, the description must accept: the schema an agent is shown is
     // made from the same tables, and this holds the two together wherever a call is made.
@@ -815,17 +813,14 @@ fn ask(session: &mut Session, written: &Value) -> Result<Value> {
 }
 
 fn act(session: &mut Session, caller: &str, arguments: &Map<String, Value>) -> Result<Value> {
-    let mut written = arguments.clone();
-    let want_report = match written.remove("report") {
-        None => true,
-        Some(Value::Bool(want_report)) => want_report,
-        Some(other) => {
-            return Err(Error::action(format!(
-                "act: report is true or false, not {other}"
-            )))
-        }
-    };
-    let action = read_action(session, &Value::Object(written))?;
+    let in_tool = |error: Error| error.in_context("act");
+    let fields = Fields::of_map(arguments, "", DO).map_err(in_tool)?;
+    let written = fields.written("do").ok_or_else(|| {
+        Error::action("act: say what is done: { \"do\": { \"action\": name, ...its fields } }")
+    })?;
+    let without_report: Option<bool> = fields.optional("report").map_err(in_tool)?;
+    let want_report = without_report.unwrap_or(true);
+    let action = read_action(session, written)?;
     let done = session.intervene(&action, caller, want_report)?;
     Ok(to_json(&done))
 }
@@ -964,11 +959,11 @@ fn described_query(kind: &'static QueryKind, definitions: &mut Map<String, Value
     let reply = reply_to_a_query(kind);
     json!({
         "name": kind.name,
-        "is": "a kind of query: it is written for the tool `query`, and as `ask` in the \
-               condition of an event",
+        "is": "a kind of query: it is the `ask` of the tool `query`, and of the condition \
+               of an event",
         "about": in_one_line(kind.about),
         "written": schema_into(kind.fields, definitions),
-        "example": written_whole("query", kind.name, kind.example),
+        "example": json!({ "ask": written_whole("query", kind.name, kind.example) }),
         "answers": kind.answer,
         "reply": schema_narrowing(&ANSWER, &reply[..1], definitions)
     })
@@ -976,17 +971,15 @@ fn described_query(kind: &'static QueryKind, definitions: &mut Map<String, Value
 
 /// The description of one action.
 fn described_action(kind: &'static ActionKind, definitions: &mut Map<String, Value>) -> Value {
-    let mut fields = written_fields(kind.name)
-        .expect("an action in the list is written")
-        .to_vec();
-    fields.push(REPORT);
+    let fields = written_fields(kind.name).expect("an action in the list is written");
     let reply = reply_to_an_action(kind);
     json!({
         "name": kind.name,
-        "is": "an action: it is written for the tool `act`, and in the setup of a scenario",
+        "is": "an action: it is the `do` of the tool `act`, and an item of the setup of a \
+               scenario",
         "about": in_one_line(kind.about),
-        "written": schema_into(&fields, definitions),
-        "example": written_whole("action", kind.name, kind.example),
+        "written": schema_into(fields, definitions),
+        "example": json!({ "do": written_whole("action", kind.name, kind.example) }),
         "answers": kind.report,
         "reply": schema_narrowing(&DONE, &reply[3..], definitions)
     })
@@ -1153,8 +1146,18 @@ impl Host {
             .session
             .as_mut()
             .expect("a scenario that started has a session");
-        let world = call(session, caller, "query", &json!({ "query": "world" }));
-        let status = call(session, caller, "query", &json!({ "query": "status" }));
+        let world = call(
+            session,
+            caller,
+            "query",
+            &json!({ "ask": { "query": "world" } }),
+        );
+        let status = call(
+            session,
+            caller,
+            "query",
+            &json!({ "ask": { "query": "status" } }),
+        );
         json!({
             "at": session.moment(),
             "started": true,
@@ -1355,11 +1358,11 @@ mod tests {
     }
 
     fn query(session: &mut Session, written: Value) -> Value {
-        call(session, "ai", "query", &written)
+        call(session, "ai", "query", &json!({ "ask": written }))
     }
 
     fn act(session: &mut Session, written: Value) -> Value {
-        call(session, "ai", "act", &written)
+        call(session, "ai", "act", &json!({ "do": written }))
     }
 
     fn message(answer: &Value) -> String {
@@ -1419,7 +1422,14 @@ mod tests {
         assert_eq!(query.kinds.len(), QUERIES.len());
         assert_eq!(query.kinds[2].0, "distance");
         assert_eq!(query.kinds[2].1, "The distance between two points.");
-        assert_eq!(query.schema()["additionalProperties"], json!(true));
+        // What is asked is one argument, said to be an object: so a client hands it over
+        // as it is written, lists and all.
+        let schema = query.schema();
+        assert_eq!(schema["required"], json!(["ask"]));
+        assert_eq!(schema["properties"]["ask"]["type"], json!("object"));
+        assert_eq!(schema["additionalProperties"], json!(false));
+        let act = methods[2].schema();
+        assert_eq!(act["properties"]["do"]["type"], json!("object"));
         assert_eq!(methods[2].kinds.len(), ACTIONS.len());
 
         // What a host reads before it has asked for anything is small.
@@ -1496,10 +1506,10 @@ mod tests {
 
         // Without a report, when it is not wanted.
         let turn = json!({
-            "action": "orient", "what": "bh3", "axis": { "normal_of": "bh3" },
-            "toward": "N1", "report": false
+            "action": "orient", "what": "bh3", "axis": { "normal_of": "bh3" }, "toward": "N1"
         });
-        let turned = call(&mut session, "user", "act", &turn);
+        let without_report = json!({ "do": turn, "report": false });
+        let turned = call(&mut session, "user", "act", &without_report);
         assert!(turned["report"].is_null(), "{turned}");
         assert_eq!(session.run().journal().last().unwrap().by, "user");
 
@@ -1583,7 +1593,7 @@ mod tests {
     fn a_host_loads_a_world_and_then_the_tools_work_on_it() {
         let mut host = Host::new(engine());
         // Before a world is loaded a tool says what to do, and nothing was written wrong.
-        let early = host.call("ai", "query", &json!({ "query": "world" }));
+        let early = host.call("ai", "query", &json!({ "ask": { "query": "world" } }));
         assert_eq!(
             early["error"],
             json!("query: no world is loaded: call `start` with a scenario first")
@@ -1613,7 +1623,7 @@ mod tests {
         );
         assert_eq!(started["parameters"]["seed_noise"]["value"], json!(1));
 
-        let between = json!({ "query": "distance", "from": "left", "to": "right" });
+        let between = json!({ "ask": { "query": "distance", "from": "left", "to": "right" } });
         let distance = host.call("ai", "query", &between);
         assert!((distance["answer"]["amount"].as_f64().unwrap() - 4.0).abs() < 1e-9);
         host.call("ai", "run", &json!({ "for": fs(3) }));
@@ -1791,7 +1801,7 @@ mod tests {
         );
         assert_eq!(
             distance["example"],
-            json!({ "query": "distance", "from": "N1", "to": "B1" })
+            json!({ "ask": { "query": "distance", "from": "N1", "to": "B1" } })
         );
         assert_eq!(distance["answers"], json!("the distance, in A"));
         // The reply is the reply to any query, written once, with its own answer.
@@ -1812,8 +1822,7 @@ mod tests {
             push["written"]["required"],
             json!(["action", "what", "toward", "energy"])
         );
-        assert!(push["written"]["properties"]["report"].is_object());
-        assert_eq!(push["example"]["action"], json!("push"));
+        assert_eq!(push["example"]["do"]["action"], json!("push"));
         assert_eq!(push["reply"]["$ref"], json!("#/$defs/done"));
         let report = &push["reply"]["properties"]["report"];
         assert!(report["anyOf"][0]["properties"]["collision"].is_object());
@@ -1882,7 +1891,8 @@ mod tests {
         // table would catch a reply that is wrong.
         let mut session = session();
         let energy = query(&mut session, json!({ "query": "energy" }));
-        let table = table_of_the_reply("query", &json!({ "query": "energy" }));
+        let asked = json!({ "ask": { "query": "energy" } });
+        let table = table_of_the_reply("query", &asked);
         assert_eq!(fits_fields(&energy, &table, "energy"), Ok(()));
         let mut spoiled = energy.clone();
         spoiled["answer"]["total"] = json!(1.5);

@@ -50,10 +50,11 @@ world, act on it, and let time pass, each with a tool.
 Begin with `start`, which loads a scenario: no world is loaded until then. Its answer says \
 what the world has and which parameters the scenario has.
 
-Ask about the world with `query` and act on it with `act`. Each is written in several kinds, \
-which its description lists: { \"query\": \"distance\", ... }, { \"action\": \"push\", ... }. \
-Before you use a kind for the first time, `describe` it: that gives its arguments, an example \
-and what it answers.
+Ask about the world with `query` and act on it with `act`. Each has several kinds, which \
+its description lists, and takes one of them written whole: { \"ask\": { \"query\": \
+\"distance\", ... } }, { \"do\": { \"action\": \"push\", ... } }. Before you use a kind for \
+the first time, `describe` it: that gives its arguments, an example to send as it is, and \
+what it answers.
 
 Time passes only when you call `run`, which says for how long. To be told when something \
 happens, `watch` for it with \"pause\": true and `run`: the run comes back where it happened.
@@ -482,12 +483,35 @@ mod tests {
         for tool in tools {
             let name = &tool["name"];
             assert_eq!(tool["inputSchema"]["type"], json!("object"), "{name}");
+            assert_eq!(
+                tool["inputSchema"]["additionalProperties"],
+                json!(false),
+                "{name}"
+            );
             let missing = crate::shape::references_to_nowhere(&tool["inputSchema"]);
             assert!(missing.is_empty(), "{name} refers to {missing:?}");
+            // Every argument that is an object or a list is said to be one, in the schema
+            // of the tool itself: a client that is not told hands it over as a text.
+            let properties = tool["inputSchema"]["properties"].as_object().unwrap();
+            for (argument, schema) in properties {
+                assert!(
+                    schema["type"].is_string(),
+                    "{name}.{argument} has no type: {schema}"
+                );
+            }
         }
+        let named = |name: &str| tools.iter().find(|tool| tool["name"] == name).unwrap();
+        let type_of = |tool: &str, argument: &str| {
+            named(tool)["inputSchema"]["properties"][argument]["type"].clone()
+        };
+        assert_eq!(type_of("query", "ask"), json!("object"));
+        assert_eq!(type_of("act", "do"), json!("object"));
+        assert_eq!(type_of("run", "for"), json!("object"));
+        assert_eq!(type_of("watch", "when"), json!("object"));
+        assert_eq!(type_of("start", "scenario"), json!("object"));
+        assert_eq!(type_of("describe", "names"), json!("array"));
 
         // The client sees which tool only reads and which changes the world.
-        let named = |name: &str| tools.iter().find(|tool| tool["name"] == name).unwrap();
         assert_eq!(named("query")["annotations"]["readOnlyHint"], json!(true));
         assert_eq!(named("act")["annotations"]["readOnlyHint"], json!(false));
         assert_eq!(
@@ -495,19 +519,15 @@ mod tests {
             json!(true)
         );
 
-        // `query` lists its kinds, a line each, and takes the arguments of the kind.
+        // `query` lists its kinds, a line each, and takes what is asked as one object.
         let query = named("query");
         let description = query["description"].as_str().unwrap();
         assert!(description.contains("\n- distance: The distance between two points."));
         assert!(description.contains("\n- energy: The energy of the world."));
-        assert_eq!(query["inputSchema"]["required"], json!(["query"]));
-        assert_eq!(query["inputSchema"]["additionalProperties"], json!(true));
-        let kinds = query["inputSchema"]["properties"]["query"]["enum"]
-            .as_array()
-            .unwrap();
-        assert!(kinds.contains(&json!("distance")));
+        assert_eq!(query["inputSchema"]["required"], json!(["ask"]));
         let act = named("act");
         assert!(act["description"].as_str().unwrap().contains("\n- push: "));
+        assert_eq!(act["inputSchema"]["required"], json!(["do"]));
 
         // What is large is named in a schema and not written out.
         let scenario = &named("start")["inputSchema"]["$defs"]["scenario"];
@@ -516,11 +536,12 @@ mod tests {
             .unwrap()
             .contains("`describe`"));
         assert!(scenario.get("properties").is_none());
-        let asked = &named("watch")["inputSchema"]["$defs"]["query"];
+        let asked = &query["inputSchema"]["$defs"]["query"];
         assert!(asked["description"]
             .as_str()
             .unwrap()
-            .contains("the tool `query`"));
+            .contains("`describe`"));
+        assert_eq!(asked["type"], json!("object"));
     }
 
     #[test]
@@ -534,11 +555,9 @@ mod tests {
             distance["written"]["required"],
             json!(["query", "from", "to"])
         );
-        let example = distance["example"].clone();
-        assert_eq!(
-            example,
-            json!({ "query": "distance", "from": "N1", "to": "B1" })
-        );
+        // The example is the arguments of the tool, to be sent as they are.
+        let whole = json!({ "ask": { "query": "distance", "from": "N1", "to": "B1" } });
+        assert_eq!(distance["example"], whole);
 
         // 2. Load a world, and ask as the example is written.
         let started = call(&mut server, "start", json!({ "scenario": two_hydrogens() }));
@@ -546,7 +565,7 @@ mod tests {
         let world = &started["structuredContent"]["world"];
         assert_eq!(world["fragments"][0]["name"], json!("left"));
 
-        let between = json!({ "query": "distance", "from": "left", "to": "right" });
+        let between = json!({ "ask": { "query": "distance", "from": "left", "to": "right" } });
         let asked = call(&mut server, "query", between);
         let answer = &asked["structuredContent"]["answer"];
         assert!(
@@ -558,16 +577,20 @@ mod tests {
         let text: Value = serde_json::from_str(text).unwrap();
         assert_eq!(text, asked["structuredContent"]);
 
+        // A list inside what is asked arrives as a list.
+        let four = json!({ "ask": { "query": "dihedral", "points": ["H1", "H2", "H3", "H4"] } });
+        let turned = call(&mut server, "query", four);
+        assert_eq!(turned["isError"], json!(false), "{turned}");
+        assert_eq!(turned["structuredContent"]["answer"]["unit"], json!("deg"));
+
         // 3. Act, and let time pass.
-        let push = json!({
+        let push = json!({ "do": {
             "action": "push", "what": "left", "toward": "right",
             "energy": { "unit": "kcal_mol", "amount": 3 }
-        });
+        } });
         let done = call(&mut server, "act", push);
-        assert_eq!(
-            done["structuredContent"]["resolved"][0]["action"],
-            json!("set_state")
-        );
+        let resolved = &done["structuredContent"]["resolved"];
+        assert_eq!(resolved[0]["action"], json!("set_state"), "{done}");
         let for_a_while = json!({ "for": { "unit": "fs", "amount": 100 } });
         let ran = call(&mut server, "run", for_a_while);
         assert_eq!(ran["structuredContent"]["state"], json!("paused"));
@@ -578,16 +601,25 @@ mod tests {
     fn what_the_engine_refuses_is_an_answer_to_read_and_not_an_error_of_the_protocol() {
         let mut server = server();
         // Before a world is loaded a tool says what to do, and nothing was written wrong.
-        let early = call(&mut server, "query", json!({ "query": "world" }));
+        let early = call(&mut server, "query", json!({ "ask": { "query": "world" } }));
         let refusal = refusal_in(&early);
         assert_eq!(refusal["consequence"], json!("not_now"));
         assert!(refusal["error"].as_str().unwrap().contains("`start`"));
 
         call(&mut server, "start", json!({ "scenario": two_hydrogens() }));
-        let half = json!({ "query": "distance", "from": "left" });
+        let half = json!({ "ask": { "query": "distance", "from": "left" } });
         let refused = call(&mut server, "query", half);
         let refusal = refusal_in(&refused);
         assert_eq!(refusal["error"], json!("distance: missing field `to`"));
+
+        // A query that is not handed over as `ask` is told how it is.
+        let bare = json!({ "query": "distance", "from": "left", "to": "right" });
+        let refused = call(&mut server, "query", bare);
+        let refusal = refusal_in(&refused);
+        assert_eq!(
+            refusal["error"],
+            json!("query: unknown field `query`; it may have: ask")
+        );
 
         let mut wrong = two_hydrogens();
         wrong["model"]["calculator"]["name"] = json!("GFN9");

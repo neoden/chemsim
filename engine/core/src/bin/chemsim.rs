@@ -235,9 +235,14 @@ fn start(
 /// Who the command line is, where the engine asks.
 const CALLER: &str = "command line";
 
-/// Asks a query, written as the tool `query` takes it.
+/// Asks a query, written whole: `{ "query": kind, ...its arguments }`.
 fn ask(session: &mut Session, query: &Value) -> Value {
-    api::call(session, CALLER, "query", query)
+    api::call(
+        session,
+        CALLER,
+        "query",
+        &serde_json::json!({ "ask": query }),
+    )
 }
 
 fn parse_arguments(words: Vec<String>) -> Result<Arguments, String> {

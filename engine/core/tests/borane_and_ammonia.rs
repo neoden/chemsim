@@ -35,15 +35,14 @@ fn example() -> Value {
     serde_json::from_str(&text).expect("the example scenario is JSON")
 }
 
-/// Asks a query, written as the tool `query` takes it.
+/// Asks a query, written whole: `{ "query": kind, ...its arguments }`.
 fn observe(session: &mut Session, query: &Value) -> Value {
-    api::call(session, "test", "query", query)
+    api::call(session, "test", "query", &json!({ "ask": query }))
 }
 
-/// Does an action, written as the tool `act` takes it.
+/// Does an action, written whole: `{ "action": name, ...its fields }`.
 fn intervene(session: &mut Session, action: &Value, by: &str, want_report: bool) -> Value {
-    let mut written = action.clone();
-    written["report"] = json!(want_report);
+    let written = json!({ "do": action, "report": want_report });
     api::call(session, by, "act", &written)
 }
 

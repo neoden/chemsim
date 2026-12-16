@@ -237,10 +237,11 @@ pub fn leave_out(definition: &Definition, found_at: &str, definitions: &mut Map<
         "{} It is not written out here: {found_at}.",
         definition.about
     );
-    definitions.insert(
-        definition.name.to_string(),
-        json!({ "description": description }),
-    );
+    let mut left_out = json!({ "description": description });
+    if let Some(written_as) = json_type(&(definition.kind)()) {
+        left_out["type"] = json!(written_as);
+    }
+    definitions.insert(definition.name.to_string(), left_out);
 }
 
 /// Keeps in `definitions` only what `schemas` refer to, directly or through a definition
@@ -313,6 +314,12 @@ fn object_schema(fields: &[Field], definitions: &mut Map<String, Value>) -> Valu
         if is_reference {
             property = json!({ "allOf": [property] });
         }
+        // The type is said here too, beside the reference: see [`json_type`].
+        if property.get("type").is_none() {
+            if let Some(written_as) = json_type(&field.kind) {
+                property["type"] = json!(written_as);
+            }
+        }
         property["description"] = json!(field.about);
         properties.insert(field.name.to_string(), property);
         if field.required {
@@ -325,6 +332,48 @@ fn object_schema(fields: &[Field], definitions: &mut Map<String, Value>) -> Valu
         "required": required,
         "additionalProperties": false
     })
+}
+
+/// The JSON type a kind is always written as, if there is one: `object`, `array`, `string`.
+/// A kind that may be written as one type or another (a selector: a name, an object or a
+/// list) has none.
+///
+/// A schema says it beside every reference, so that a client that does not follow
+/// references still knows an object from a text: one that did not would hand the engine a
+/// list written out as a text.
+pub fn json_type(kind: &Kind) -> Option<&'static str> {
+    json_type_within(kind, 0)
+}
+
+fn json_type_within(kind: &Kind, depth: usize) -> Option<&'static str> {
+    // A kind that is made of itself has no end to follow: a few levels tell enough.
+    if depth > 4 {
+        return None;
+    }
+    let all_the_same = |types: Vec<Option<&'static str>>| -> Option<&'static str> {
+        let first = types.first().copied().flatten()?;
+        let all_are = types.iter().all(|one| *one == Some(first));
+        all_are.then_some(first)
+    };
+    match kind {
+        Kind::Text | Kind::Element | Kind::OneOf(_) => Some("string"),
+        Kind::YesNo | Kind::True => Some("boolean"),
+        Kind::Integer | Kind::Count => Some("integer"),
+        Kind::Number => Some("number"),
+        Kind::Quantity { .. } | Kind::Object(_) | Kind::Map(_) | Kind::OneObjectOf(_) => {
+            Some("object")
+        }
+        Kind::List(_) | Kind::ListOf(_, _) => Some("array"),
+        Kind::Either(kinds) => {
+            let types = kinds
+                .iter()
+                .map(|kind| json_type_within(kind, depth + 1))
+                .collect();
+            all_the_same(types)
+        }
+        Kind::Defined(definition) => json_type_within(&(definition.kind)(), depth + 1),
+        Kind::OrNull(_) | Kind::Nothing | Kind::Anything => None,
+    }
 }
 
 /// The name a quantity is written under in `$defs`: `length`, `energy`, and for an amount
@@ -447,6 +496,11 @@ fn kind_schema(kind: &Kind, definitions: &mut Map<String, Value>) -> Value {
                 definitions.insert(definition.name.to_string(), Value::Null);
                 let mut written = kind_schema(&(definition.kind)(), definitions);
                 written["description"] = json!(definition.about);
+                if written.get("type").is_none() {
+                    if let Some(written_as) = json_type(kind) {
+                        written["type"] = json!(written_as);
+                    }
+                }
                 definitions.insert(definition.name.to_string(), written);
             }
             json!({ "$ref": format!("#/$defs/{}", definition.name) })

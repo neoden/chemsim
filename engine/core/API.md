@@ -8,8 +8,9 @@ reads its input by. Do not edit it: change the description where the thing is de
 
 There is one way in: thirteen tools, each with a description and the schema of its
 arguments, called by name. The world is asked about with the tool `query` and acted on with
-the tool `act`; each is written in several kinds, `{ "query": "distance", ... }`,
-`{ "action": "push", ... }`, which are listed below under [the kinds of
+the tool `act`. Each takes one of several kinds, written whole as a scenario writes it and
+handed over as one argument: `{ "ask": { "query": "distance", ... } }`,
+`{ "do": { "action": "push", ... } }`. The kinds are listed below under [the kinds of
 query](#the-kinds-of-query) and [the actions](#the-actions).
 
 - **An agent** connects to `chemsim mcp`, a Model Context Protocol server, and sees the
@@ -137,15 +138,13 @@ Answers what there is to work with: the world, the state of the run, the paramet
 
 #### `query`
 
-Asks about the world as it stands. It changes nothing, and costs nothing or a calculation. `query` says which question it is; the other arguments are those of that kind.
-
-The other arguments depend on the kind of query: `describe` says them, with an example. A query is written the same way in the condition of an event.
+Asks about the world as it stands. It changes nothing, and costs nothing or a calculation. What is asked is one of the kinds of query.
 
 | Field | | Takes | Meaning |
 |---|---|---|---|
-| `query` | required | `"world"` or `"position"` or `"distance"` or `"angle"` or `"dihedral"` or `"axis_angle"` or `"bond"` or `"bonds"` or `"composition"` or `"pieces"` or `"near"` or `"contacts"` or `"interaction"` or `"collision"` or `"charges"` or `"part"` or `"energy"` or `"temperature"` or `"model"` or `"calculator"` or `"status"` or `"molecules"` | which question this is |
+| `ask` | required | [query](#query) | the query, written whole: { "query": kind, ...the arguments of that kind }. `describe` says what a kind takes. It is written the same way as `ask` in the condition of an event |
 
-Example: `{ "query": "distance", "from": "N1", "to": "B1" }`
+Example: `{ "ask": { "query": "distance", "from": "N1", "to": "B1" } }`
 
 Answers the answer, and the boundary it was given at:
 
@@ -161,16 +160,14 @@ Answers the answer, and the boundary it was given at:
 
 #### `act`
 
-Does something to the world as it stands, at once. It goes into the journal. `action` says what is done; the other arguments are those of that action. An action that is refused changes nothing.
-
-The other arguments depend on the action: `describe` says them, with an example. An action is written the same way in the setup of a scenario.
+Does something to the world as it stands, at once. It goes into the journal. What is done is one of the actions. An action that is refused changes nothing.
 
 | Field | | Takes | Meaning |
 |---|---|---|---|
-| `action` | required | `"add"` or `"remove"` or `"place"` or `"orient"` or `"push"` or `"thermalize"` or `"shake"` or `"set"` | what is done |
+| `do` | required | [action](#action) | the action, written whole: { "action": name, ...the fields of that action }. `describe` says what an action takes. It is written the same way in the setup of a scenario |
 | `report` |  | `true` or `false` | false: do not work out what the action left behind. Not written, the answer has a report; for an action that moves atoms into place it costs four calculations |
 
-Example: `{ "action": "push", "what": "nh3", "toward": "bh3", "energy": { "unit": "kcal_mol", "amount": 3 } }`
+Example: `{ "do": { "action": "push", "what": "nh3", "toward": "bh3", "energy": { "unit": "kcal_mol", "amount": 3 } } }`
 
 Answers what the action came to, what the engine noticed, and what it left behind:
 
@@ -365,7 +362,7 @@ Answers the description and the schemas of what was named:
 | `described.name` | required | text | what it is called |
 | `described.is` | required | text | what it is: a kind of query, an action, or a tool |
 | `described.about` | required | text | what it does |
-| `described.written` | required | as described | the JSON Schema of how it is written: the arguments of the tool it is for. A `$ref` in it points into `$defs` of this reply |
+| `described.written` | required | as described | the JSON Schema of how it is written: for a kind of query, the `ask` of the tool `query`; for an action, the `do` of the tool `act`; for a tool, its arguments. A `$ref` in it points into `$defs` of this reply |
 | `described.example` | required | as described | arguments that are right, to go by |
 | `described.answers` | required | text | what it answers, in a sentence |
 | `described.reply` | required | as described | the JSON Schema of what it answers |
@@ -397,7 +394,7 @@ Answers the guide:
 
 ## The kinds of query
 
-Each is written for the tool `query`, and as `ask` in the condition of an event: `query` says which it is. The reply to every query is `{ answer, rule?, warning?, at }`; below, `answer` is what each kind answers.
+Each is the `ask` of the tool `query`, and of the condition of an event: `query` says which it is. The reply to every query is `{ answer, rule?, warning?, at }`; below, `answer` is what each kind answers.
 
 ### `world`
 
@@ -407,7 +404,7 @@ What the world has: read this first, to learn the names before using them.
 |---|---|---|---|
 | `query` | required | `"world"` | which question this is |
 
-Example: `{"query":"world"}`
+Example: `query { "ask": {"query":"world"} }`
 
 Answers what the world has:
 
@@ -433,7 +430,7 @@ Where atoms are.
 | `query` | required | `"position"` | which question this is |
 | `of` | required | [selector](#selector) | the atoms |
 
-Example: `{"query":"position","of":"nh3"}`
+Example: `query { "ask": {"query":"position","of":"nh3"} }`
 
 Answers where each atom is, by its id, in A:
 
@@ -451,7 +448,7 @@ The distance between two points.
 | `from` | required | [point](#point) | one point |
 | `to` | required | [point](#point) | the other point |
 
-Example: `{"query":"distance","from":"N1","to":"B1"}`
+Example: `query { "ask": {"query":"distance","from":"N1","to":"B1"} }`
 
 Answers the distance, in A:
 
@@ -470,7 +467,7 @@ The angle at a point between the directions to two others.
 | `at` | required | [point](#point) | the point the angle is at |
 | `to` | required | [point](#point) | the point the other side goes to |
 
-Example: `{"query":"angle","from":"H1","at":"N1","to":"H2"}`
+Example: `query { "ask": {"query":"angle","from":"H1","at":"N1","to":"H2"} }`
 
 Answers the angle, in deg:
 
@@ -487,7 +484,7 @@ The dihedral angle of four points: the turn about the line from the second to th
 | `query` | required | `"dihedral"` | which question this is |
 | `points` | required | list of 4: [point](#point) | the four points, in order |
 
-Example: `{"query":"dihedral","points":["H1","N1","B1","H4"]}`
+Example: `query { "ask": {"query":"dihedral","points":["H1","N1","B1","H4"]} }`
 
 Answers the angle, in deg:
 
@@ -505,7 +502,7 @@ The angle between an axis and the direction from where it starts to a point: zer
 | `axis` | required | [axis](#axis) | the axis |
 | `to` | required | [point](#point) | the point |
 
-Example: `{"query":"axis_angle","axis":{"lone_pair_of":"nh3"},"to":"B1"}`
+Example: `query { "ask": {"query":"axis_angle","axis":{"lone_pair_of":"nh3"},"to":"B1"} }`
 
 Answers the angle, in deg:
 
@@ -522,7 +519,7 @@ Whether two atoms are bonded, by the engine's rule of distances.
 | `query` | required | `"bond"` | which question this is |
 | `between` | required | list of 2: [selector](#selector) | the two atoms: each of the two selectors must name exactly one atom |
 
-Example: `{"query":"bond","between":["N1","B1"]}`
+Example: `query { "ask": {"query":"bond","between":["N1","B1"]} }`
 
 Answers whether they are bonded:
 
@@ -539,7 +536,7 @@ The bonded pairs of atoms.
 | `query` | required | `"bonds"` | which question this is |
 | `of` |  | [selector](#selector) | only the bonds that touch these atoms; not written: all bonds |
 
-Example: `{"query":"bonds","of":"N1"}`
+Example: `query { "ask": {"query":"bonds","of":"N1"} }`
 
 Answers the bonded pairs, each as the ids of its two atoms:
 
@@ -555,7 +552,7 @@ The formulas of the molecules the world is in now.
 |---|---|---|---|
 | `query` | required | `"composition"` | which question this is |
 
-Example: `{"query":"composition"}`
+Example: `query { "ask": {"query":"composition"} }`
 
 Answers the formulas, like "H3N + BH3":
 
@@ -571,7 +568,7 @@ The molecules the world is in now, each with its atoms.
 |---|---|---|---|
 | `query` | required | `"pieces"` | which question this is |
 
-Example: `{"query":"pieces"}`
+Example: `query { "ask": {"query":"pieces"} }`
 
 Answers the molecules:
 
@@ -591,7 +588,7 @@ The atoms within a radius of a point.
 | `point` | required | [point](#point) | the centre |
 | `within` | required | a length (`A`, `bohr`) | the radius |
 
-Example: `{"query":"near","point":"B1","within":{"unit":"A","amount":2.5}}`
+Example: `query { "ask": {"query":"near","point":"B1","within":{"unit":"A","amount":2.5}} }`
 
 Answers the atoms, the nearest first:
 
@@ -611,7 +608,7 @@ The closest pairs of atoms that are not bonded, with how far they overlap: betwe
 | `of` |  | [selector](#selector) | one set of atoms; not written: between the molecules of the world |
 | `with` |  | [selector](#selector) | the other set; not written: every atom that is not in `of` |
 
-Example: `{"query":"contacts","of":"nh3","with":"bh3"}`
+Example: `query { "ask": {"query":"contacts","of":"nh3","with":"bh3"} }`
 
 Answers the pairs, the most overlapping first:
 
@@ -633,7 +630,7 @@ How two sets of atoms interact: the energy of the two together less that of each
 | `of` | required | [selector](#selector) | one set of atoms |
 | `with` |  | [selector](#selector) | the other set; not written: every atom that is not in `of` |
 
-Example: `{"query":"interaction","of":"nh3","with":"bh3"}`
+Example: `query { "ask": {"query":"interaction","of":"nh3","with":"bh3"} }`
 
 Answers how the two interact:
 
@@ -656,7 +653,7 @@ How two sets of atoms move relative to each other.
 | `of` | required | [selector](#selector) | one set of atoms |
 | `with` |  | [selector](#selector) | the other set; not written: every atom that is not in `of` |
 
-Example: `{"query":"collision","of":"nh3","with":"bh3"}`
+Example: `query { "ask": {"query":"collision","of":"nh3","with":"bh3"} }`
 
 Answers how the two move:
 
@@ -679,7 +676,7 @@ The charges of atoms (Mulliken), from a calculation of the whole world.
 | `query` | required | `"charges"` | which question this is |
 | `of` |  | [selector](#selector) | the atoms; not written: all of them |
 
-Example: `{"query":"charges","of":"nh3"}`
+Example: `query { "ask": {"query":"charges","of":"nh3"} }`
 
 Answers the charge of each atom, by its id:
 
@@ -696,7 +693,7 @@ The charge and the unpaired electrons a part of the world would leave with: what
 | `query` | required | `"part"` | which question this is |
 | `of` | required | [selector](#selector) | the atoms of the part |
 
-Example: `{"query":"part","of":"bh3"}`
+Example: `query { "ask": {"query":"part","of":"bh3"} }`
 
 Answers what the part would leave with:
 
@@ -714,7 +711,7 @@ The energy of the world.
 |---|---|---|---|
 | `query` | required | `"energy"` | which question this is |
 
-Example: `{"query":"energy"}`
+Example: `query { "ask": {"query":"energy"} }`
 
 Answers the energies, in Eh:
 
@@ -733,7 +730,7 @@ The temperature of the world, from the motion of its atoms.
 |---|---|---|---|
 | `query` | required | `"temperature"` | which question this is |
 
-Example: `{"query":"temperature"}`
+Example: `query { "ask": {"query":"temperature"} }`
 
 Answers the temperature, in K:
 
@@ -749,7 +746,7 @@ How the world is computed, as it stands now: the calculator and its settings, th
 |---|---|---|---|
 | `query` | required | `"model"` | which question this is |
 
-Example: `{"query":"model"}`
+Example: `query { "ask": {"query":"model"} }`
 
 Answers the model, as a scenario writes it:
 
@@ -783,7 +780,7 @@ The calculator of this world: which it is, its settings as they stand, and what 
 |---|---|---|---|
 | `query` | required | `"calculator"` | which question this is |
 
-Example: `{"query":"calculator"}`
+Example: `query { "ask": {"query":"calculator"} }`
 
 Answers the calculator and what can be set:
 
@@ -804,7 +801,7 @@ The state of the run: whether it goes on, when it started, which events have hap
 |---|---|---|---|
 | `query` | required | `"status"` | which question this is |
 
-Example: `{"query":"status"}`
+Example: `query { "ask": {"query":"status"} }`
 
 Answers the state of the run and its events:
 
@@ -826,7 +823,7 @@ The molecules of the scenario, which `add` may name.
 |---|---|---|---|
 | `query` | required | `"molecules"` | which question this is |
 
-Example: `{"query":"molecules"}`
+Example: `query { "ask": {"query":"molecules"} }`
 
 Answers the names:
 
@@ -836,7 +833,7 @@ Answers the names:
 
 ## The actions
 
-Each is written for the tool `act`, and in the setup of a scenario: `action` says which it is. With the tool, `report: false` leaves out the report. The reply to every action is `{ at, resolved, events, report }`; below, `report` is what each action reports.
+Each is the `do` of the tool `act`, and an item of the setup of a scenario: `action` says which it is. Beside `do`, `report: false` leaves out the report. The reply to every action is `{ at, resolved, events, report }`; below, `report` is what each action reports.
 
 ### `add`
 
@@ -856,7 +853,7 @@ Brings a molecule into the world as a new fragment. The engine names the new ato
 | `as` |  | text | the name of the new fragment; not written: the name of the molecule with a number, like nh3_1 |
 | `may_bond` |  | `true` or `false` | true: the atoms may end so close to others that they bond to them. Not written, an action that would bond a moved atom to one it was not bonded to is refused, with the pairs and their distances |
 
-Example: `{"action":"add","molecule":{"charge":0,"elements":["H","H"],"positions":{"unit":"A","amount":[[0,0,0],[0.74,0,0]]}},"center":{"unit":"A","amount":[0,6,0]},"as":"hydrogen"}`
+Example: `act { "do": {"action":"add","molecule":{"charge":0,"elements":["H","H"],"positions":{"unit":"A","amount":[[0,0,0],[0.74,0,0]]}},"center":{"unit":"A","amount":[0,6,0]},"as":"hydrogen"} }`
 
 Reports the new fragment and atoms, and what placing them left behind:
 
@@ -893,7 +890,7 @@ Takes atoms out of the world. They stay listed, as gone, and their ids are never
 | `what` | required | [selector](#selector) | the atoms to take out; they stay listed, as gone, and keep their ids |
 | `charge` | required | whole number | the charge the atoms take with them: the charge of the world falls by this much. The engine cannot know it; the query `part` gives an estimate |
 
-Example: `{"action":"remove","what":"bh3","charge":0}`
+Example: `act { "do": {"action":"remove","what":"bh3","charge":0} }`
 
 Reports the atoms that left, and the charge and spin of the world now:
 
@@ -919,7 +916,7 @@ Moves atoms, without turning them, so that a point of theirs lands at a target.
 | `anchor` |  | [point](#point) | the point of the moved atoms that lands at the target; not written: their centroid |
 | `may_bond` |  | `true` or `false` | true: the atoms may end so close to others that they bond to them. Not written, an action that would bond a moved atom to one it was not bonded to is refused, with the pairs and their distances |
 
-Example: `{"action":"place","what":"bh3","at":{"from":"N1","distance":{"unit":"A","amount":4},"along":{"lone_pair_of":"nh3"}}}`
+Example: `act { "do": {"action":"place","what":"bh3","at":{"from":"N1","distance":{"unit":"A","amount":4},"along":{"lone_pair_of":"nh3"}}} }`
 
 Reports what placing the atoms left behind:
 
@@ -957,7 +954,7 @@ Turns atoms about the point an axis starts from, so that the axis points at a ta
 | `roll.toward` | required | [point](#point) | the point that atom is to face |
 | `may_bond` |  | `true` or `false` | true: the atoms may end so close to others that they bond to them. Not written, an action that would bond a moved atom to one it was not bonded to is refused, with the pairs and their distances |
 
-Example: `{"action":"orient","what":"bh3","axis":{"normal_of":"bh3"},"toward":"N1"}`
+Example: `act { "do": {"action":"orient","what":"bh3","axis":{"normal_of":"bh3"},"toward":"N1"} }`
 
 Reports how far the atoms were turned, and what that left behind:
 
@@ -996,7 +993,7 @@ Sends atoms at a target with a collision energy. Only the pushed atoms change: t
 | `impact` |  | a length (`A`, `bohr`) | how far from the centre of the target the motion aims; not written: head on |
 | `side` |  | [point](#point) | which way the aim is off centre: towards this point. It needs `impact` |
 
-Example: `{"action":"push","what":"nh3","toward":"bh3","energy":{"unit":"kcal_mol","amount":3}}`
+Example: `act { "do": {"action":"push","what":"nh3","toward":"bh3","energy":{"unit":"kcal_mol","amount":3}} }`
 
 Reports how the two move now:
 
@@ -1022,7 +1019,7 @@ Gives atoms thermal velocities at exactly a temperature, without drift.
 | `seed` | required | whole number, not negative | the same seed gives the same velocities |
 | `what` |  | [selector](#selector) | the atoms that get velocities; not written: all of them |
 
-Example: `{"action":"thermalize","temperature":{"unit":"K","amount":300},"seed":7}`
+Example: `act { "do": {"action":"thermalize","temperature":{"unit":"K","amount":300},"seed":7} }`
 
 Reports the temperature that was given:
 
@@ -1046,7 +1043,7 @@ Shakes molecules, each on its own, at a temperature for a while, and lays each b
 | `charges` |  | list of: whole number | the charge of each molecule on its own, in the order of `molecules`; not written: the charge each has in the world, which costs one calculation |
 | `unpaired` |  | list of: whole number | the unpaired electrons of each molecule on its own; not written: the fewest its electrons allow |
 
-Example: `{"action":"shake","molecules":["nh3","bh3"],"temperature":{"unit":"K","amount":300},"duration":{"unit":"fs","amount":20},"seed":1}`
+Example: `act { "do": {"action":"shake","molecules":["nh3","bh3"],"temperature":{"unit":"K","amount":300},"duration":{"unit":"fs","amount":20},"seed":1} }`
 
 Reports what was shaken and what was not:
 
@@ -1089,7 +1086,7 @@ Changes how the world is computed: the settings of the calculator, the time step
 | `world_charge` |  | whole number | the charge of the whole world |
 | `world_unpaired` |  | whole number | the number of unpaired electrons of the whole world |
 
-Example: `{"action":"set","thermostat":{"temperature":{"unit":"K","amount":350}}}`
+Example: `act { "do": {"action":"set","thermostat":{"temperature":{"unit":"K","amount":350}}} }`
 
 Reports nothing:
 
@@ -1325,7 +1322,7 @@ claude mcp add chemsim -- /path/to/chemsim mcp
 | `name=value` | sets a parameter, in the unit the scenario declares |
 | `--for FS` | stops after this many femtoseconds of the world |
 | `--until EVENT` | goes on through the pauses before this event, and stops when it has happened |
-| `--ask` | asks a query where the run stopped, written as the tool `query` takes it; may be repeated |
+| `--ask` | asks a query where the run stopped, written whole: `{ "query": kind, ... }`; may be repeated |
 | `--journal`, `--save`, `--frame` | write the journal, the world, the last frame with orbitals |
 
 Without `--until` the run stops at the first event that pauses it. The command refuses to
@@ -1343,7 +1340,7 @@ let engine = Engine::new();
 let scenario = Scenario::from_json(&written, &ParameterValues::new())?;
 let mut session = engine.start(scenario)?;
 
-let asked = json!({ "query": "distance", "from": "N1", "to": "B1" });
+let asked = json!({ "ask": { "query": "distance", "from": "N1", "to": "B1" } });
 let answer = api::call(&mut session, "ai", "query", &asked);
 let ran = api::call(&mut session, "ai", "run", &json!({ "for": { "unit": "fs", "amount": 100 } }));
 ```
@@ -1354,7 +1351,7 @@ A host that begins with no world holds an `api::Host` instead, and loads one wit
 ```rust
 let mut host = api::Host::new(Engine::new());
 host.call("ai", "start", &json!({ "path": "scenario.json" }));
-host.call("ai", "query", &json!({ "query": "world" }));
+host.call("ai", "query", &json!({ "ask": { "query": "world" } }));
 ```
 
 `api::methods()` gives every tool with its name, description, arguments and `schema()`;

@@ -27,8 +27,9 @@ reads its input by. Do not edit it: change the description where the thing is de
 
 There is one way in: thirteen tools, each with a description and the schema of its
 arguments, called by name. The world is asked about with the tool `query` and acted on with
-the tool `act`; each is written in several kinds, `{ \"query\": \"distance\", ... }`,
-`{ \"action\": \"push\", ... }`, which are listed below under [the kinds of
+the tool `act`. Each takes one of several kinds, written whole as a scenario writes it and
+handed over as one argument: `{ \"ask\": { \"query\": \"distance\", ... } }`,
+`{ \"do\": { \"action\": \"push\", ... } }`. The kinds are listed below under [the kinds of
 query](#the-kinds-of-query) and [the actions](#the-actions).
 
 - **An agent** connects to `chemsim mcp`, a Model Context Protocol server, and sees the
@@ -97,7 +98,7 @@ claude mcp add chemsim -- /path/to/chemsim mcp
 | `name=value` | sets a parameter, in the unit the scenario declares |
 | `--for FS` | stops after this many femtoseconds of the world |
 | `--until EVENT` | goes on through the pauses before this event, and stops when it has happened |
-| `--ask` | asks a query where the run stopped, written as the tool `query` takes it; may be repeated |
+| `--ask` | asks a query where the run stopped, written whole: `{ \"query\": kind, ... }`; may be repeated |
 | `--journal`, `--save`, `--frame` | write the journal, the world, the last frame with orbitals |
 
 Without `--until` the run stops at the first event that pauses it. The command refuses to
@@ -117,7 +118,7 @@ let engine = Engine::new();
 let scenario = Scenario::from_json(&written, &ParameterValues::new())?;
 let mut session = engine.start(scenario)?;
 
-let asked = json!({ \"query\": \"distance\", \"from\": \"N1\", \"to\": \"B1\" });
+let asked = json!({ \"ask\": { \"query\": \"distance\", \"from\": \"N1\", \"to\": \"B1\" } });
 let answer = api::call(&mut session, \"ai\", \"query\", &asked);
 let ran = api::call(&mut session, \"ai\", \"run\", &json!({ \"for\": { \"unit\": \"fs\", \"amount\": 100 } }));
 ```
@@ -128,7 +129,7 @@ A host that begins with no world holds an `api::Host` instead, and loads one wit
 ```rust
 let mut host = api::Host::new(Engine::new());
 host.call(\"ai\", \"start\", &json!({ \"path\": \"scenario.json\" }));
-host.call(\"ai\", \"query\", &json!({ \"query\": \"world\" }));
+host.call(\"ai\", \"query\", &json!({ \"ask\": { \"query\": \"world\" } }));
 ```
 
 `api::methods()` gives every tool with its name, description, arguments and `schema()`;
@@ -168,8 +169,8 @@ pub fn reference(engine: &Engine) -> String {
     }
 
     text.push_str(
-        "\n## The kinds of query\n\nEach is written for the tool `query`, and as `ask` in the \
-         condition of an event: `query` says which it is. The reply to every query is `{ \
+        "\n## The kinds of query\n\nEach is the `ask` of the tool `query`, and of the condition \
+         of an event: `query` says which it is. The reply to every query is `{ \
          answer, rule?, warning?, at }`; below, `answer` is what each kind answers.\n",
     );
     for kind in QUERIES {
@@ -180,14 +181,14 @@ pub fn reference(engine: &Engine) -> String {
         ));
         text.push_str(&table_of(kind.fields));
         let example = written_whole("query", kind.name, kind.example);
-        text.push_str(&format!("\nExample: `{example}`\n\n"));
+        text.push_str(&format!("\nExample: `query {{ \"ask\": {example} }}`\n\n"));
         text.push_str(&format!("Answers {}:\n\n", kind.answer));
         text.push_str(&table_of(&api::reply_to_a_query(kind)[..1]));
     }
 
     text.push_str(
-        "\n## The actions\n\nEach is written for the tool `act`, and in the setup of a \
-         scenario: `action` says which it is. With the tool, `report: false` leaves out the \
+        "\n## The actions\n\nEach is the `do` of the tool `act`, and an item of the setup of a \
+         scenario: `action` says which it is. Beside `do`, `report: false` leaves out the \
          report. The reply to every action is `{ at, resolved, events, report }`; below, \
          `report` is what each action reports.\n",
     );
@@ -200,7 +201,7 @@ pub fn reference(engine: &Engine) -> String {
         let fields = written_fields(kind.name).expect("an action in the list is written");
         text.push_str(&table_of(fields));
         let example = written_whole("action", kind.name, kind.example);
-        text.push_str(&format!("\nExample: `{example}`\n\n"));
+        text.push_str(&format!("\nExample: `act {{ \"do\": {example} }}`\n\n"));
         text.push_str(&format!("Reports {}:\n\n", kind.report));
         text.push_str(&table_of(&api::reply_to_an_action(kind)[3..]));
     }
@@ -258,9 +259,6 @@ fn method_text(method: &Method) -> String {
         method.name,
         in_one_line(method.about)
     );
-    if let Some(more) = method.more_arguments {
-        text.push_str(&format!("{more}\n\n"));
-    }
     if method.arguments.is_empty() {
         text.push_str("It takes no arguments.\n\n");
     } else {
