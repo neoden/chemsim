@@ -297,6 +297,57 @@ impl Action {
         }
     }
 
+    /// The names of atoms and fragments the action refers to: what it acts on and what it
+    /// aims at. Not the names it gives: those are new.
+    pub fn names(&self) -> Vec<&str> {
+        let mut names = Vec::new();
+        match self {
+            Action::Add(_) | Action::Set(_) | Action::Mark(_) | Action::Resolved(_) => {}
+            Action::Remove(remove) => remove.what.collect_names(&mut names),
+            Action::Place(place) => {
+                place.what.collect_names(&mut names);
+                if let Some(anchor) = &place.anchor {
+                    anchor.collect_names(&mut names);
+                }
+                if let PlaceTarget::FromPoint { from, along, .. } = &place.at {
+                    from.collect_names(&mut names);
+                    match along {
+                        Some(Direction::Axis(axis)) => axis.collect_names(&mut names),
+                        Some(Direction::Toward(point)) => point.collect_names(&mut names),
+                        None => {}
+                    }
+                }
+            }
+            Action::Orient(orient) => {
+                orient.what.collect_names(&mut names);
+                orient.axis.collect_names(&mut names);
+                orient.toward.collect_names(&mut names);
+                if let Some(roll) = &orient.roll {
+                    roll.atom.collect_names(&mut names);
+                    roll.toward.collect_names(&mut names);
+                }
+            }
+            Action::Push(push) => {
+                push.what.collect_names(&mut names);
+                push.toward.collect_names(&mut names);
+                if let Some(side) = &push.side {
+                    side.collect_names(&mut names);
+                }
+            }
+            Action::Thermalize(thermalize) => {
+                if let Some(what) = &thermalize.what {
+                    what.collect_names(&mut names);
+                }
+            }
+            Action::Shake(shake) => {
+                for molecule in &shake.molecules {
+                    molecule.collect_names(&mut names);
+                }
+            }
+        }
+        names
+    }
+
     /// The name the action is written with.
     pub fn name(&self) -> &'static str {
         match self {

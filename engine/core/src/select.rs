@@ -33,7 +33,7 @@ use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
 use crate::bonds::{BondGraph, Pieces};
-use crate::error::{Error, Result};
+use crate::error::{as_the_world_is, Error, Result};
 use crate::quantity::Length;
 use crate::units::{bohr_to_angstrom, Element};
 use crate::vector::{
@@ -67,6 +67,55 @@ pub enum Selector {
     PieceOf(Box<Selector>),
     /// The atoms of any of these.
     Union(Vec<Selector>),
+}
+
+impl Selector {
+    /// The names of atoms and fragments the selector refers to, added to `names`.
+    pub fn collect_names<'a>(&'a self, names: &mut Vec<&'a str>) {
+        match self {
+            Selector::All => {}
+            Selector::Named(name) => names.push(name),
+            Selector::FromFragment { fragment, .. } => names.push(fragment),
+            Selector::BondedTo { base, .. } | Selector::NearestTo { base, .. } => {
+                base.collect_names(names);
+            }
+            Selector::PieceOf(inner) => inner.collect_names(names),
+            Selector::Union(items) => {
+                for item in items {
+                    item.collect_names(names);
+                }
+            }
+        }
+    }
+}
+
+impl PointSpec {
+    /// The names the point refers to, added to `names`.
+    pub fn collect_names<'a>(&'a self, names: &mut Vec<&'a str>) {
+        match self {
+            PointSpec::Position(_) => {}
+            PointSpec::Centroid(selector) => selector.collect_names(names),
+            PointSpec::Middle(first, second) => {
+                first.collect_names(names);
+                second.collect_names(names);
+            }
+        }
+    }
+}
+
+impl AxisSpec {
+    /// The names the axis refers to, added to `names`.
+    pub fn collect_names<'a>(&'a self, names: &mut Vec<&'a str>) {
+        match self {
+            AxisSpec::LonePair { fragment } | AxisSpec::Normal { fragment } => {
+                names.push(fragment);
+            }
+            AxisSpec::Between { from, to } => {
+                from.collect_names(names);
+                to.collect_names(names);
+            }
+        }
+    }
 }
 
 /// Which atoms a form like `H bonded to N1` keeps: those of one element, or all.
@@ -434,7 +483,7 @@ pub fn resolve(world: &World, reading: &Reading, selector: &Selector) -> Result<
 pub fn resolve_some(world: &World, reading: &Reading, selector: &Selector) -> Result<Vec<usize>> {
     let indices = resolve(world, reading, selector)?;
     if indices.is_empty() {
-        return Err(Error::action(format!(
+        return Err(as_the_world_is(format!(
             "{} matches no atom",
             selector.describe()
         )));
@@ -449,11 +498,13 @@ pub fn resolve_one(world: &World, reading: &Reading, selector: &Selector) -> Res
         return Ok(index);
     }
     let ids = world.ids_of(&indices);
-    let message = if ids.is_empty() {
-        format!("{} matches no atom", selector.describe())
-    } else {
-        format!("{} is ambiguous: {}", selector.describe(), ids.join(", "))
-    };
+    if ids.is_empty() {
+        // Nothing is there now: that depends on the world, not on what was written.
+        let message = format!("{} matches no atom", selector.describe());
+        return Err(as_the_world_is(message));
+    }
+    // One atom was wanted and the selector is not that exact: whoever wrote it must choose.
+    let message = format!("{} is ambiguous: {}", selector.describe(), ids.join(", "));
     Err(Error::selector(message).with_candidates(ids))
 }
 
@@ -501,7 +552,7 @@ fn nearest_atom(
     }
     nearest
         .map(|(index, _)| index)
-        .ok_or_else(|| Error::selector(format!("no {} other than {base}", element.word())))
+        .ok_or_else(|| as_the_world_is(format!("no {} other than {base}", element.word())))
 }
 
 /// The atoms a fragment brought that are still in the world, in order.
@@ -549,7 +600,7 @@ pub fn atoms_of_point(world: &World, reading: &Reading, spec: &PointSpec) -> Res
 fn centroid_of(world: &World, reading: &Reading, selector: &Selector) -> Result<Vec3> {
     let indices = resolve(world, reading, selector)?;
     if indices.is_empty() {
-        return Err(Error::selector(format!(
+        return Err(as_the_world_is(format!(
             "{} matches no atom",
             selector.describe()
         )));
@@ -590,7 +641,7 @@ pub fn axis(world: &World, reading: &Reading, spec: &AxisSpec) -> Result<Axis> {
             let origin = point(world, reading, from)?;
             let target = point(world, reading, to)?;
             if distance(origin, target) < 1e-9 {
-                return Err(Error::selector(
+                return Err(as_the_world_is(
                     "an axis { from, to }: from and to are the same point",
                 ));
             }
@@ -625,7 +676,7 @@ fn lone_pair_axis(world: &World, reading: &Reading, fragment: &str) -> Result<Ax
         }
     }
     let Some(centre) = centre else {
-        return Err(Error::selector(format!(
+        return Err(as_the_world_is(format!(
             "{fragment} has no bonds: no lone pair direction"
         )));
     };
@@ -640,7 +691,7 @@ fn lone_pair_axis(world: &World, reading: &Reading, fragment: &str) -> Result<Ax
     // The bonds of a planar or linear centre sum to (nearly) nothing: there is no direction.
     let least_sum = 0.25 * most_bonds as f64 / 3.0;
     if most_bonds > 1 && length(sum_of_bond_directions) < least_sum {
-        return Err(Error::selector(format!(
+        return Err(as_the_world_is(format!(
             "{fragment}: the bonds of {} are (nearly) planar, there is no lone pair direction",
             world.atoms[centre].id
         )));
@@ -657,7 +708,7 @@ fn lone_pair_axis(world: &World, reading: &Reading, fragment: &str) -> Result<Ax
 fn normal_axis(world: &World, fragment: &str) -> Result<Axis> {
     let atoms = fragment_atoms(world, fragment)?;
     if atoms.len() < 3 {
-        return Err(Error::selector(format!(
+        return Err(as_the_world_is(format!(
             "{fragment} has fewer than 3 atoms: no plane"
         )));
     }
@@ -678,7 +729,7 @@ fn normal_axis(world: &World, fragment: &str) -> Result<Axis> {
 
     if out_of_plane.value > 0.02 * in_plane.value {
         let rms = bohr_to_angstrom((out_of_plane.value / atoms.len() as f64).sqrt());
-        return Err(Error::selector(format!(
+        return Err(as_the_world_is(format!(
             "{fragment} is not planar (out of plane {rms} A rms)"
         )));
     }

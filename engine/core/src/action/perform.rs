@@ -12,7 +12,7 @@ use super::{
 };
 use crate::bonds::{bond_changes, bonding_distance_angstrom, formula, BondGraph};
 use crate::calculator::Calculators;
-use crate::error::{require, Error, Result};
+use crate::error::{require, require_of_the_world, Error, Result};
 use crate::integrate::{evaluate, step, temperature, thermal_velocities};
 use crate::model::{Thermostat, ThermostatKind};
 use crate::quantity::{Angle, Duration, Length, Temperature, Velocity};
@@ -336,7 +336,7 @@ impl Performing<'_> {
                         unit(subtract(point(world, &reading, spec)?, origin))
                     }
                 };
-                require(length(direction) > 0.0, || {
+                require_of_the_world(length(direction) > 0.0, || {
                     "place: no direction to place along".into()
                 })?;
                 add(origin, scale(direction, distance.in_bohr()))
@@ -364,7 +364,7 @@ impl Performing<'_> {
             point(self.world, &reading, &action.toward)?,
             origin,
         ));
-        require(length(to_target) > 0.0, || {
+        require_of_the_world(length(to_target) > 0.0, || {
             "orient: the target is at the origin of the axis".into()
         })?;
 
@@ -740,7 +740,7 @@ impl Performing<'_> {
                 ));
             }
         }
-        require(new_bonds.is_empty(), || {
+        require_of_the_world(new_bonds.is_empty(), || {
             format!(
                 "{op}: this would bond {}. Put them further apart, or add \"may_bond\": true if \
                  the bond is meant",
@@ -874,7 +874,7 @@ fn free_fragment_name(world: &World, molecule: &Molecule, new_ids: &[String]) ->
 /// `side` says which way to miss; without it the aim is off towards +z, or towards +x if the
 /// line of the centres is along z.
 fn aim_off_centre(head_on: Vec3, distance: f64, impact: f64, side: Option<Vec3>) -> Result<Vec3> {
-    require(impact < distance, || {
+    require_of_the_world(impact < distance, || {
         format!(
             "push: the impact, {:.3} A, is not less than the distance between the two, {:.3} A",
             bohr_to_angstrom(impact),

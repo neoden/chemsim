@@ -136,6 +136,67 @@ impl Query {
         }
     }
 
+    /// The names of atoms and fragments the query refers to.
+    pub fn names(&self) -> Vec<&str> {
+        let mut names = Vec::new();
+        match self {
+            Query::Position(selector) | Query::Charges(selector) | Query::Part(selector) => {
+                selector.collect_names(&mut names);
+            }
+            Query::Distance(first, second) => {
+                first.collect_names(&mut names);
+                second.collect_names(&mut names);
+            }
+            Query::Angle(first, vertex, second) => {
+                for point in [first, vertex, second] {
+                    point.collect_names(&mut names);
+                }
+            }
+            Query::Dihedral(a, b, c, d) => {
+                for point in [a, b, c, d] {
+                    point.collect_names(&mut names);
+                }
+            }
+            Query::AxisAngle(axis, toward) => {
+                axis.collect_names(&mut names);
+                toward.collect_names(&mut names);
+            }
+            Query::Bond(first, second) => {
+                first.collect_names(&mut names);
+                second.collect_names(&mut names);
+            }
+            Query::Bonds(selector) => {
+                if let Some(selector) = selector {
+                    selector.collect_names(&mut names);
+                }
+            }
+            Query::Near(centre, _) => centre.collect_names(&mut names),
+            Query::Contacts(sets) => {
+                if let Some((first, second)) = sets {
+                    first.collect_names(&mut names);
+                    if let Some(second) = second {
+                        second.collect_names(&mut names);
+                    }
+                }
+            }
+            Query::Interaction(first, second) | Query::Collision(first, second) => {
+                first.collect_names(&mut names);
+                if let Some(second) = second {
+                    second.collect_names(&mut names);
+                }
+            }
+            Query::Composition
+            | Query::Pieces
+            | Query::Energy
+            | Query::Temperature
+            | Query::World
+            | Query::Model
+            | Query::Run
+            | Query::Molecules => {}
+        }
+        names
+    }
+
     /// What the answer is, as far as a condition of a program is concerned. It is told
     /// before asking, so a program is checked against it when it is read. The fields of an
     /// answer come from the same list the answer itself is read by ([`FieldOf`]).
@@ -457,9 +518,11 @@ impl Found {
             Found::World(found) => the_field(found, WorldDescription::FIELDS, field),
             Found::Charges(by_atom) => match field {
                 None => Ok(Fact::Other),
+                // An atom that is not among those asked about now has no charge to give.
+                // That the name is an atom at all is checked when the run starts.
                 Some(id) => match by_atom.of(id) {
                     Some(charge) => Ok(Fact::Number(*charge)),
-                    None => Err(format!("the answer has no atom \"{id}\"")),
+                    None => Ok(Fact::Absent),
                 },
             },
             Found::Positions(_)

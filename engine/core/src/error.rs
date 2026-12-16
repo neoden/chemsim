@@ -105,6 +105,22 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+/// A refusal of what is well formed and does not fit the world as it stands: a selector that
+/// matches no atom now, a placement that would bond. Whether it fits depends on where the
+/// atoms are, so nobody wrote anything wrong ([`Consequence::NotNow`]).
+pub fn as_the_world_is(message: impl Into<String>) -> Error {
+    Error::selector(message).not_now()
+}
+
+/// As [`require`], for a condition that depends on the world as it stands.
+pub fn require_of_the_world(condition: bool, message: impl FnOnce() -> String) -> Result<()> {
+    if condition {
+        Ok(())
+    } else {
+        Err(Error::action(message()).not_now())
+    }
+}
+
 /// Refuses with an action error unless the condition holds.
 pub fn require(condition: bool, message: impl FnOnce() -> String) -> Result<()> {
     if condition {

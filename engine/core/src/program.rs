@@ -295,11 +295,11 @@ impl Test {
         }
     }
 
-    /// Whether what was found passes the test. A value that is not there now passes none.
+    /// Whether what was found passes the test. A value that is not there is not for this
+    /// function: it neither passes nor fails (see `Question::look`).
     fn passes(&self, found: &Fact) -> std::result::Result<bool, String> {
         let not_what_was_read = || format!("the answer is {found:?}, not what the test is for");
         match (self, found) {
-            (_, Fact::Absent) => Ok(false),
             (Test::IsYes(expected), Fact::YesNo(yes)) => Ok(yes == expected),
             (Test::IsNumber(expected), Fact::Number(number)) => Ok(number == expected),
             (Test::IsText(expected), Fact::Text(text)) => Ok(text == expected),
@@ -332,8 +332,10 @@ impl Test {
 pub enum Seen {
     Holds,
     DoesNot,
-    /// The calculator failed on a question, so it cannot be told now. It is neither a yes
-    /// nor a no, and nothing may treat it as either.
+    /// It cannot be told: the calculator failed on a question, or the question has no
+    /// answer in the world as it is (an atom it asks about has left, a value it compares is
+    /// not there). It is neither a yes nor a no, and nothing may treat it as either: `not`
+    /// of it is unknown too, a step does not fire on it, an `else` is not done for it.
     Unknown,
 }
 
@@ -428,6 +430,64 @@ impl Program {
                 _ => &[],
             };
             step.actions.iter().chain(otherwise)
+        })
+    }
+
+    /// Checks every name the program refers to against the world it starts in.
+    ///
+    /// A name must be an atom or a fragment the world has at the start, or a fragment the
+    /// program itself adds, under the name it gives with `as`. Anything else is refused
+    /// here, before a step is taken: a slip of the pen, or an atom the program expects one
+    /// of its own `add`s to bring. The engine names new atoms by what the world has had, so
+    /// the program cannot know those names if anybody else adds atoms too; it names what it
+    /// adds through the fragment (`"H from third"`).
+    pub fn check_names(&self, world: &World) -> Result<()> {
+        for (number, step) in self.steps.iter().enumerate() {
+            let place = format!("program.steps[{number}]");
+            let mut names: Vec<(String, &str)> = Vec::new();
+            for action in &step.actions {
+                for name in action.names() {
+                    names.push((format!("{place}.do"), name));
+                }
+            }
+            if let Trigger::When {
+                condition,
+                deadline,
+                ..
+            } = &step.trigger
+            {
+                for name in condition.names() {
+                    names.push((format!("{place}.when"), name));
+                }
+                for action in deadline.iter().flat_map(|deadline| &deadline.otherwise) {
+                    for name in action.names() {
+                        names.push((format!("{place}.else"), name));
+                    }
+                }
+            }
+            for (place, name) in names {
+                let is_in_the_world = world.name_like(name) == Some(name);
+                if is_in_the_world || self.names_fragment_exactly(name) {
+                    continue;
+                }
+                let advice = match world.name_like(name) {
+                    Some(known) => format!(" The world has {known}."),
+                    None => String::new(),
+                };
+                return Err(Error::scenario(format!(
+                    "{place}: \"{name}\" is neither an atom nor a fragment of the world at the \
+                     start, nor a fragment the program adds.{advice} Atoms the program adds \
+                     are named through their fragment, like \"H from third\""
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    fn names_fragment_exactly(&self, name: &str) -> bool {
+        self.actions().any(|action| match action {
+            Action::Add(add) => add.fragment_name.as_deref() == Some(name),
+            _ => false,
         })
     }
 
@@ -526,6 +586,22 @@ fn actions_from_json(written: &Value, place: &str) -> Result<Vec<Action>> {
         .collect()
 }
 
+/// In a program an `add` says what its fragment is called. The name the engine would give
+/// depends on what else the world has had, and a program that counted on `h2_1` would act on
+/// somebody else's molecule if another came first.
+fn refuse_adds_without_a_name(actions: &[Action], place: &str) -> Result<()> {
+    let unnamed = actions
+        .iter()
+        .any(|action| matches!(action, Action::Add(add) if add.fragment_name.is_none()));
+    if unnamed {
+        return Err(Error::scenario(format!(
+            "{place}: an add in a program names its fragment with \"as\": the name the engine \
+             would give depends on what else is in the world by then"
+        )));
+    }
+    Ok(())
+}
+
 impl ProgramStep {
     fn from_json(value: &Value, place: &str) -> Result<ProgramStep> {
         let refuse = |message: &str| Error::scenario(format!("{place}: {message}"));
@@ -559,6 +635,7 @@ impl ProgramStep {
             .get("do")
             .ok_or_else(|| refuse("a step has \"do\": an action or a list of them"))?;
         let actions = actions_from_json(written_actions, &format!("{place}.do"))?;
+        refuse_adds_without_a_name(&actions, &format!("{place}.do"))?;
 
         if fields.contains_key("else") && !fields.contains_key("within") {
             return Err(refuse("\"else\" needs \"within\""));
@@ -609,6 +686,7 @@ impl ProgramStep {
                         Some(written) => actions_from_json(written, &format!("{place}.else"))?,
                         None => Vec::new(),
                     };
+                    refuse_adds_without_a_name(&otherwise, &format!("{place}.else"))?;
                     Some(Deadline {
                         within_fs,
                         otherwise,
@@ -635,6 +713,25 @@ impl ProgramStep {
 }
 
 impl Condition {
+    /// The names of atoms and fragments the condition asks about, the field of an answer
+    /// by atom included.
+    fn names(&self) -> Vec<&str> {
+        match self {
+            Condition::All(parts) | Condition::Any(parts) => {
+                parts.iter().flat_map(Condition::names).collect()
+            }
+            Condition::Not(inner) => inner.names(),
+            Condition::Ask(question) => {
+                let mut names = question.query.names();
+                let is_by_atom = matches!(question.query.shape(), Shape::ByAtom(_));
+                if let (true, Some(atom)) = (is_by_atom, &question.field) {
+                    names.push(atom);
+                }
+                names
+            }
+        }
+    }
+
     fn from_json(value: &Value, place: &str) -> Result<Condition> {
         let refuse = |message: &str| Error::scenario(format!("{place}: {message}"));
         let fields = value
@@ -704,10 +801,8 @@ impl Condition {
     /// Looks at the condition at this boundary. `calculation` is what was computed for the
     /// world as it stands, if anything was (see [`ask`]).
     ///
-    /// - `Ok(Seen::Holds)` and `Ok(Seen::DoesNot)`: it holds, or it does not. A question
-    ///   about what is no more (an atom that has left), or whose answer has no value now,
-    ///   does not hold: nobody wrote anything wrong.
-    /// - `Ok(Seen::Unknown)`: the calculator failed on a question.
+    /// - `Ok(Seen::Holds)` and `Ok(Seen::DoesNot)`: it holds, or it does not.
+    /// - `Ok(Seen::Unknown)`: it cannot be told (see [`Seen::Unknown`]).
     /// - `Err`: a question cannot be asked of this world at all (a name it never had). That
     ///   is a mistake of the program, and no boundary will mend it.
     ///
@@ -811,11 +906,13 @@ impl Question {
                         troubles.push(in_words(&error.message));
                         Ok(Seen::Unknown)
                     }
-                    // What it asks about is no more: that is known, and it is a no.
+                    // The question has no answer in the world as it is: the atom it asks
+                    // about has left, its selector matches nothing. That is neither a yes
+                    // nor a no, and `not` makes neither of it. What had held holds no more.
                     Consequence::NotNow => {
                         troubles.push(in_words(&error.message));
                         since.remove(path);
-                        Ok(Seen::DoesNot)
+                        Ok(Seen::Unknown)
                     }
                 };
             }
@@ -824,6 +921,12 @@ impl Question {
             .answer
             .fact(self.field.as_deref())
             .map_err(|why| Error::scenario(in_words(&why)))?;
+        if found == Fact::Absent {
+            // There is no such value now. A test of it is neither passed nor failed.
+            troubles.push(in_words("there is no such value now"));
+            since.remove(path);
+            return Ok(Seen::Unknown);
+        }
         let passes = self
             .test
             .passes(&found)

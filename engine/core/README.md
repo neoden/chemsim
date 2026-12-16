@@ -187,12 +187,25 @@ temperature, say).
   the mark is made already) or `engine_failed` (the same request may be answered the next
   time). `kind` says where it came from. Every refusal of an action begins with the name of
   the action.
+- **What depends on where the atoms are is `not_now`, by where it is refused.** A selector
+  that matches no atom, an axis that is not there, a placement that would bond, an atom that
+  has left: these are refused where the world is read, and all of them say `not_now`. A name
+  the world never had, a selector that is not exact enough, a charge that does not fit are
+  mistakes.
 - **A program is not held to an agent's standard.** An agent that is refused reads why and
-  tries something else; a program cannot. So in a program a question about what is no more,
-  or whose answer has no value now, does not hold; an action that cannot be done as the
-  world is now is left out and reported; only a mistake, or a failed calculation in an
-  action, stops the run. A program that is wrong from its first moment does not start:
-  `start` refuses it.
+  tries something else; a program cannot. So in a program a question that has no answer in
+  the world as it is cannot be told (see the third answer of a condition); an action that
+  cannot be done as the world is now is left out and reported; only a mistake, or a failed
+  calculation in an action, stops the run.
+- **A journal is held to more.** A resolved action is exact. If it does not fit the world,
+  the world is not the one it was resolved for, and the run stops: a replay that went on
+  without an action would be another run.
+- **The names in a program are checked when it starts.** Every atom and fragment it refers
+  to must be in the world at the start, or be a fragment the program itself adds. A slip of
+  the pen in the last step is refused before the first. An `add` in a program must say `as`,
+  and the atoms it brings are named through the fragment (`"H from third"`): the names the
+  engine gives depend on what else the world has had, and a program that counted on `h2_1`
+  or `H5` would act on somebody else's atoms if another came first.
 - **The names a program gives are its own.** A live action that makes a mark the program
   makes, or adds a fragment under a name the program gives, is refused: the agent can choose
   another name, the program could only fail.
@@ -206,8 +219,8 @@ temperature, say).
   read.
 - **An answer is a type, not a document.** Each query has an answer of its own type; what a
   condition may name in it and how it is read come from one list. A value that is not there
-  now (no impact parameter at rest, no thermal energy without a thermostat) passes no test
-  and is no mistake.
+  now (no impact parameter at rest, no thermal energy without a thermostat) is no mistake,
+  and a test of it is neither passed nor failed.
 - **`["molecules"]`** answers the names an `add` may use; an unknown name is refused with
   the known ones.
 - **What costs calculations:** `interaction`, and the report of a placement, take four (the
@@ -264,9 +277,11 @@ temperature, say).
   answer does not have, or a limit of another kind, is refused when the program is read. In
   the JavaScript engine it counted as not holding: its
   `else` was done at the deadline, and `not` made a "yes" of it.
-- **A condition has a third answer: it cannot be told now.** When the calculator fails on a
-  question, the condition is neither true nor false at that boundary. Nothing fires, `not`
-  of it cannot be told either, and it is asked again at the next boundary.
+- **A condition has a third answer: it cannot be told.** When the calculator fails on a
+  question, or the question has no answer in the world as it is (an atom it asks about has
+  left, a value it compares is not there), the condition is neither true nor false. Nothing
+  fires, no `else` is done, `not` of it cannot be told either, and it is asked again at the
+  next boundary. It is reported once, when it begins.
 - **`collision` and `interaction` refuse sets they cannot compare:** an empty one, two that
   share atoms, the whole world against nothing.
 - **Parts of a charged world keep their charge.** `interaction` and `part` read the charges

@@ -117,6 +117,7 @@ impl Engine {
             setup,
             parameters: scenario.parameters,
         };
+        scenario.program.check_names(&world)?;
         let run = Run::new(beginning, scenario.program.steps.len(), world.moment());
         let at_start = Boundary {
             at: world.moment(),
@@ -890,7 +891,12 @@ impl Session {
                     boundary.applied.extend(applied.entries);
                     boundary.events.extend(applied.events);
                 }
-                Err(error) if error.consequence == Consequence::NotNow => {
+                // A resolved action is exact: if it does not fit, the world is not the one it
+                // was resolved for, and a journal that went on would be another run.
+                Err(error)
+                    if error.consequence == Consequence::NotNow
+                        && !matches!(action, Action::Resolved(_)) =>
+                {
                     let left_out =
                         format!("program.steps[{step}].{place}: left out: {}", error.message);
                     boundary.errors.push(left_out);
@@ -1102,12 +1108,12 @@ mod tests {
     #[test]
     fn an_action_of_the_program_that_cannot_be_done_fails_the_run() {
         let mut scenario = two_hydrogens();
-        // The selector reads well, but the world has no fragment of that name.
+        // Every name is one the world has, but nothing can be pushed at itself.
         scenario["program"] = json!({
             "end": { "at": fs(20) },
             "steps": [{
                 "at": fs(2),
-                "do": { "op": "push", "what": "left", "toward": "middle", "energy": kcal_mol(3) }
+                "do": { "op": "push", "what": "left", "toward": "left", "energy": kcal_mol(3) }
             }]
         });
         let mut session = start(&scenario);
@@ -1120,10 +1126,7 @@ mod tests {
         let RunState::Failed { failure } = &last.run else {
             panic!("the run failed");
         };
-        assert_eq!(
-            failure,
-            "program.steps[0].do: push: \"middle\" is neither an atom nor a fragment of this world"
-        );
+        assert_eq!(failure, "program.steps[0].do: push: the two sets overlap");
         assert_eq!(&last.errors[0], failure);
         assert!(
             session.next_boundary().is_none(),
@@ -1156,7 +1159,7 @@ mod tests {
         assert!(
             refused
                 .message
-                .starts_with("program.steps[1].when: [\"distance\",\"lefft\",\"right\"]: "),
+                .starts_with("program.steps[1].when: \"lefft\" is neither an atom nor a fragment"),
             "{}",
             refused.message
         );
@@ -1252,7 +1255,7 @@ mod tests {
     }
 
     #[test]
-    fn a_condition_on_a_value_that_is_not_there_does_not_hold_and_harms_nothing() {
+    fn a_condition_on_a_value_that_is_not_there_is_neither_yes_nor_no() {
         let mut scenario = two_hydrogens();
         // Without a thermostat a collision has no thermal energy to compare with.
         scenario["model"]["dynamics"]["thermostat"] = json!(null);
@@ -1279,10 +1282,160 @@ mod tests {
         let mut session = start(&scenario);
         let boundaries = run_to_the_end(&mut session);
 
+        // Nothing is wrong, so the run goes to its end. And nothing is known, so neither
+        // the step nor its `else` is done: an `else` is for a condition known not to hold.
         assert_eq!(session.state(), &RunState::Ended);
         let marks = session.run().marks();
-        assert!(marks.contains_key("no scale") && !marks.contains_key("warm"));
-        assert!(boundaries.iter().all(|boundary| boundary.errors.is_empty()));
+        assert!(!marks.contains_key("warm") && !marks.contains_key("no scale"));
+        // The impact parameter is there as soon as the two move, and then its step is done.
+        assert!(marks.contains_key("aimed"));
+
+        // What cannot be told is said once, where it begins, and not at every boundary.
+        let mut told: Vec<String> = vec![];
+        told.extend(session.boundary_at_start().errors.iter().cloned());
+        told.extend(boundaries.iter().flat_map(|b| b.errors.iter().cloned()));
+        let about_the_scale: Vec<&String> = told
+            .iter()
+            .filter(|trouble| trouble.starts_with("program.steps[0].when"))
+            .collect();
+        assert_eq!(about_the_scale.len(), 1, "{told:?}");
+        assert!(about_the_scale[0].contains("there is no such value now"));
+    }
+
+    #[test]
+    fn a_program_names_what_it_adds_and_acts_on_nothing_else() {
+        let add_h2 = |name: Option<&str>| {
+            let mut add = json!({ "op": "add", "molecule": "h2", "center": angstrom([0, 9, 0]) });
+            if let Some(name) = name {
+                add["as"] = json!(name);
+            }
+            add
+        };
+        let with_steps = |steps: Value| {
+            let mut scenario = two_hydrogens();
+            scenario["program"] = json!({ "end": { "at": fs(4) }, "steps": steps });
+            scenario
+        };
+        let refusal = |steps: Value| start_with(&with_steps(steps), &[]).err().unwrap().message;
+
+        // The name the engine would give depends on who else added what: a program says it.
+        let unnamed = refusal(json!([{ "at": fs(1), "do": add_h2(None) }]));
+        assert!(
+            unnamed.contains("an add in a program names its fragment with \"as\""),
+            "{unnamed}"
+        );
+        // So does the id of an atom it adds: H5 here, unless somebody added atoms before.
+        let by_id = refusal(json!([
+            { "at": fs(1), "do": add_h2(Some("mine")) },
+            { "at": fs(2), "do": { "op": "remove", "what": "H5", "charge": 0 } }
+        ]));
+        assert!(
+            by_id.starts_with("program.steps[1].do: \"H5\" is neither an atom"),
+            "{by_id}"
+        );
+        assert!(by_id.contains("named through their fragment"), "{by_id}");
+
+        // Named by the program, what it adds is what it acts on, whoever else adds what.
+        let scenario = with_steps(json!([
+            { "at": fs(1), "do": add_h2(Some("mine")) },
+            { "at": fs(2), "do": { "op": "remove", "what": "mine", "charge": 0 } }
+        ]));
+        let mut session = start(&scenario);
+        let of_the_agent = json!({
+            "op": "add", "molecule": "h2", "center": angstrom([0, 14, 0])
+        });
+        let of_the_agent = crate::json::read_action(&session, &of_the_agent).unwrap();
+        let added = session.intervene(&of_the_agent, "ai", false).unwrap();
+        let Some(Report::Added { atoms, .. }) = added.report else {
+            panic!("an add reports what it added");
+        };
+        assert_eq!(
+            atoms,
+            ["H5", "H6"],
+            "the agent came first and has these ids"
+        );
+
+        run_to_the_end(&mut session);
+        assert_eq!(session.state(), &RunState::Ended);
+        // The program removed its own H7 and H8; the agent's molecule is still there.
+        assert_eq!(session.world().ids(), ["H1", "H2", "H3", "H4", "H5", "H6"]);
+    }
+
+    #[test]
+    fn what_does_not_fit_the_world_now_is_left_out_of_a_program_but_stops_a_journal() {
+        let with_step = |action: Value| {
+            let mut scenario = two_hydrogens_and_one_that_left();
+            scenario["program"] = json!({
+                "end": { "at": fs(3) },
+                "steps": [{ "at": fs(1), "do": action }]
+            });
+            scenario
+        };
+
+        // Nothing is bonded to the molecule but its own atoms: the selector matches nothing
+        // now. Nobody wrote anything wrong, and a program goes on without the action.
+        let nothing_there = json!({ "op": "remove", "what": "bonded to left", "charge": 0 });
+        let mut session = start(&with_step(nothing_there.clone()));
+        let boundaries = run_to_the_end(&mut session);
+        assert_eq!(session.state(), &RunState::Ended);
+        let told: Vec<&String> = boundaries.iter().flat_map(|b| &b.errors).collect();
+        assert_eq!(told.len(), 1);
+        assert!(
+            told[0].starts_with("program.steps[0].do: left out: remove: "),
+            "{told:?}"
+        );
+
+        // The same request from an agent is refused, and says it is no mistake.
+        let mut session = start(&two_hydrogens());
+        let refused = session
+            .intervene(&action(nothing_there), "ai", false)
+            .unwrap_err();
+        assert_eq!(refused.consequence, crate::error::Consequence::NotNow);
+
+        // A resolved action is exact, as a journal has it. If it does not fit, the world is
+        // not the one it was resolved for, and going on would be another run.
+        let resolved = json!({
+            "op": "translate", "atoms": ["H5"], "by": { "unit": "bohr", "amount": [0, 0, 1] }
+        });
+        let mut session = start(&with_step(resolved));
+        run_to_the_end(&mut session);
+        let RunState::Failed { failure } = session.state() else {
+            panic!("the run stopped: {:?}", session.state());
+        };
+        assert_eq!(
+            failure,
+            "program.steps[0].do: translate: atom H5 has left the world"
+        );
+    }
+
+    #[test]
+    fn not_makes_no_yes_of_a_question_that_has_no_answer() {
+        let mut scenario = two_hydrogens_and_one_that_left();
+        // H5 has left the world. Whether it is far from H1 or near it cannot be told, and
+        // the opposite of what cannot be told cannot be told either.
+        let far = json!({ "ask": ["distance", "H1", "H5"], "above": angstrom(50) });
+        let near = json!({ "ask": ["distance", "H1", "H5"], "below": angstrom(50) });
+        // A charge by an atom that is not among those asked about is not there either.
+        let no_charge = json!({ "ask": ["charges", "left"], "field": "H5", "below": 5 });
+        scenario["program"] = json!({
+            "end": { "at": fs(3) },
+            "steps": [
+                { "when": far, "do": { "op": "mark", "name": "far" } },
+                { "when": { "not": near }, "do": { "op": "mark", "name": "not near" } },
+                { "when": no_charge.clone(), "do": { "op": "mark", "name": "charged" } },
+                { "when": { "not": no_charge }, "do": { "op": "mark", "name": "not charged" } },
+                { "when": { "any": [
+                    { "ask": ["bond", "H1", "H2"], "is": true },
+                    { "ask": ["distance", "H1", "H5"], "below": angstrom(50) }
+                ] }, "do": { "op": "mark", "name": "what is known decides" } }
+            ]
+        });
+        let mut session = start(&scenario);
+        run_to_the_end(&mut session);
+
+        assert_eq!(session.state(), &RunState::Ended);
+        let marks: Vec<&String> = session.run().marks().keys().collect();
+        assert_eq!(marks, ["what is known decides"]);
     }
 
     /// Springs whose questions on the side (those asked afresh) fail when `fails` says so,
