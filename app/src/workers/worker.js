@@ -11,10 +11,9 @@
 // scene is its place among the atoms that are in the world now.
 //
 // Messages in:
-//   { type: 'md', cmd: 'init', session, numbers, positions, charge, unpaired, fragments, names,
+//   { type: 'md', cmd: 'init', session, numbers, positions, charge, unpaired,
 //     params, etemp, speed, wall, seed }
-//        starts a world from the page's scene. positions: bohr, flat. fragments: for every
-//        atom the number of the molecule it came with; names: what those are called.
+//        starts a world from the page's scene. positions: bohr, flat.
 //        params: { dt (fs), thermostat (true or false), temperature (K), tau (fs) }.
 //        wall: { center, radius } in bohr, or null. speed: fs of the world per second, 0 for
 //        as fast as it goes.
@@ -35,8 +34,9 @@
 // Frames out. They go to the picture's worker, which adds the orbitals and hands them to
 // the page:
 //   { type: 'md-frame', session, seq, running, time (fs), steps, epot, ekin, etot (hartree),
-//     temperature (K), positions (bohr, flat), rate (steps per second),
+//     temperature (K), positions (bohr, flat), fragmentOf, rate (steps per second),
 //     stopped?, reply?, kept?, charge?, unpaired?, scene?, glide?, restarted?, error?, converged? }
+// fragmentOf: for every atom the number of the fragment the engine reads it in now.
 // restarted: the engine's event `electrons-restarted`, when it happened since the last frame.
 // stopped: why a run that was going came to stand; reply: what the engine's `run` answered
 // for the whole of it. kept: the page's places of the atoms that stayed after a `drop`.
@@ -145,23 +145,8 @@ function thermostatSeed(seed, timesStarted) {
   return ((seed ^ 0x9e3779b9) + timesStarted) >>> 0;
 }
 
-// A name the engine takes for a fragment, from what the page calls the molecule: letters,
-// digits and _, beginning with a letter, and always with a number, as the engine itself
-// names fragments (h2o_1). The number also keeps the name apart from the ids of atoms: a
-// molecule called h2 beside an atom H2 would be refused.
-function fragmentName(pageName, taken) {
-  let base = String(pageName ?? '').trim().toLowerCase();
-  base = base.replaceAll('+', '_plus').replaceAll('-', '_minus').replace(/[^a-z0-9_]/g, '_');
-  if (!/^[a-z]/.test(base)) base = `molecule_${base}`;
-  base = base.replace(/_+$/, '');
-  let number = 1;
-  while (taken.has(`${base}_${number}`)) number++;
-  taken.add(`${base}_${number}`);
-  return `${base}_${number}`;
-}
-
 // The world the page starts a run with: its nuclei at rest, each named by its element and a
-// running number, with the molecules they came from as fragments.
+// running number. The world keeps no record of which molecule an atom came with.
 function scenarioOf(message, noiseSeed) {
   const elements = message.numbers.map((number) => SYMBOLS[number]);
   const countOf = {};
@@ -174,13 +159,6 @@ function scenarioOf(message, noiseSeed) {
   for (let atom = 0; atom < ids.length; atom++) {
     positions.push([message.positions[3 * atom], message.positions[3 * atom + 1], message.positions[3 * atom + 2]]);
   }
-
-  const taken = new Set();
-  const fragments = [];
-  message.names.forEach((pageName, fragmentNumber) => {
-    const atoms = ids.filter((_, atom) => message.fragments[atom] === fragmentNumber);
-    if (atoms.length) fragments.push({ name: fragmentName(pageName, taken), atoms });
-  });
 
   const params = message.params;
   return {
@@ -206,7 +184,6 @@ function scenarioOf(message, noiseSeed) {
       atoms: ids.map((id, atom) => ({ id, element: elements[atom] })),
       positions: bohr(positions),
       velocities: { unit: 'au', amount: ids.map(() => [0, 0, 0]) },
-      fragments,
     },
   };
 }
@@ -229,13 +206,28 @@ function presentAtoms(frame) {
   return { ids, numbers, positions: Float64Array.from(positions) };
 }
 
+// For every atom of the page's scene, the number of the fragment the engine reads it in
+// now. The engine remembers which pairs were bonded a step ago, so a bond that stretches
+// near the limit does not come and go from frame to frame.
+function fragmentOfEach(ids) {
+  const placeOf = new Map();
+  ids.forEach((id, place) => placeOf.set(id, place));
+  const fragmentOf = new Int32Array(ids.length);
+  const fragments = ask({ query: 'fragments' });
+  fragments.forEach((fragment, number) => {
+    for (const id of fragment.atoms) {
+      fragmentOf[placeOf.get(id)] = number;
+    }
+  });
+  return fragmentOf;
+}
+
 // Which atoms there are, for the page to rebuild its picture of the scene from.
 function sceneNow() {
   const world = ask({ query: 'world' });
   return {
     ids: world.atoms.map((atom) => atom.id),
     elements: world.atoms.map((atom) => atom.element),
-    fragments: world.fragments,
     charge: world.charge,
     unpaired: world.unpaired,
   };
@@ -277,6 +269,7 @@ function sendFrame(extra = {}) {
     running: run.running,
     ...measured(frame),
     positions: atoms.positions,
+    fragmentOf: fragmentOfEach(atoms.ids),
     rate: run.rate,
     ...extra,
   };

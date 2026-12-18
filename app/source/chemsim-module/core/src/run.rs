@@ -192,7 +192,7 @@ pub enum EventKind {
     BondBroken {
         atoms: [String; 2],
     },
-    /// The pieces of the world are not what they were.
+    /// The fragments of the world are not what they were.
     Composition {
         from: String,
         to: String,

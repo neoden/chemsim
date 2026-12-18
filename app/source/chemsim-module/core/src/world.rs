@@ -14,8 +14,8 @@
 //! [`crate::integrate::Calculation`].
 //!
 //! The engine names the atoms it adds: the symbol of the element and a number no atom of that
-//! element has had (`H7`). A fragment is a piece of history: the atoms
-//! one `add` brought, under the name it gave them. It stays the same whatever reacts later.
+//! element has had (`H7`). The world keeps no record of which atoms came together: what
+//! molecules it is in is read from its bonds as they are now (see [`crate::bonds`]).
 //!
 //! **An atom never disappears from the world.** One that is removed, or that flew away and
 //! was left out, stays in the list as gone: it keeps its id, its element and the place it was
@@ -40,14 +40,6 @@ pub struct Atom {
     pub element: Element,
     /// The atom has left the world: it was removed, or flew away and was left out.
     pub gone: bool,
-}
-
-/// The atoms one `add` brought, under the name it gave them.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Fragment {
-    pub name: String,
-    /// The ids of its atoms, those that have left the world included.
-    pub atoms: Vec<String>,
 }
 
 /// A boundary between two steps: its number and the time of the world there.
@@ -109,7 +101,6 @@ pub struct World {
     pub(crate) positions: Vec<Vec3>,
     /// Velocities in atomic units, one per atom.
     pub(crate) velocities: Vec<Vec3>,
-    pub(crate) fragments: Vec<Fragment>,
 
     // State the engine keeps: saved with the world.
     /// The bond graph with the hysteresis it remembers. It is judged when the world is made
@@ -138,8 +129,6 @@ pub struct WorldSection {
     pub atoms: Vec<WorldSectionAtom>,
     pub positions: Length<Vec<Vec3>>,
     pub velocities: Velocity<Vec<Vec3>>,
-    #[serde(default)]
-    pub fragments: Vec<WorldSectionFragment>,
     /// State of the engine's own that belongs to the world. A world written by hand has
     /// none, and the engine then reads the world afresh.
     #[serde(default, skip_serializing_if = "KeptState::is_empty")]
@@ -183,13 +172,6 @@ pub struct WorldSectionAtom {
     pub gone: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct WorldSectionFragment {
-    pub name: String,
-    pub atoms: Vec<String>,
-}
-
 impl World {
     pub fn empty(model: Model) -> World {
         World {
@@ -201,7 +183,6 @@ impl World {
             atoms: Vec::new(),
             positions: Vec::new(),
             velocities: Vec::new(),
-            fragments: Vec::new(),
             bonds: BondGraph::judge(&[], &[], None),
             thermostat_stream: None,
         }
@@ -244,22 +225,7 @@ impl World {
             });
         }
 
-        for fragment in &section.fragments {
-            for id in &fragment.atoms {
-                if world.index_of(id).is_none() {
-                    return Err(Error::scenario(format!(
-                        "world: fragment {} names atom {id}, which is not there",
-                        fragment.name
-                    )));
-                }
-            }
-            world.fragments.push(Fragment {
-                name: fragment.name.clone(),
-                atoms: fragment.atoms.clone(),
-            });
-        }
-
-        check_names(&world.atoms, &world.fragments)?;
+        check_names(&world.atoms)?;
         check_spin(
             &world.present_elements(),
             world.charge,
@@ -322,14 +288,6 @@ impl World {
                 gone: atom.gone,
             })
             .collect();
-        let fragments = self
-            .fragments
-            .iter()
-            .map(|fragment| WorldSectionFragment {
-                name: fragment.name.clone(),
-                atoms: fragment.atoms.clone(),
-            })
-            .collect();
         WorldSection {
             time: Duration::femtoseconds(self.time_fs),
             step: self.step,
@@ -338,7 +296,6 @@ impl World {
             atoms,
             positions: Length::bohr(self.positions.clone()),
             velocities: Velocity::atomic(self.velocities.clone()),
-            fragments,
             state: self.kept_state(),
         }
     }
@@ -372,10 +329,6 @@ impl World {
     /// The velocities of the atoms in atomic units.
     pub fn velocities(&self) -> &[Vec3] {
         &self.velocities
-    }
-
-    pub fn fragments(&self) -> &[Fragment] {
-        &self.fragments
     }
 
     /// The ids of the atoms that are in the world, in its order.
@@ -427,15 +380,12 @@ impl World {
         self.atoms.iter().map(|atom| atom.element.mass()).collect()
     }
 
-    /// The atom id or fragment name the world has that is this name, or differs from it only
-    /// by the case of its letters. No two names of a world may be that alike: `H2` an atom
-    /// and `h2` a molecule would be one slip of a finger apart.
+    /// The atom id the world has that is this name, or differs from it only by the case of
+    /// its letters. No two ids of a world may be that alike: they would be one slip of a
+    /// finger apart.
     pub fn name_like(&self, name: &str) -> Option<&str> {
-        let atom_ids = self.atoms.iter().map(|atom| atom.id.as_str());
-        let fragment_names = self.fragments.iter().map(|fragment| fragment.name.as_str());
-        atom_ids
-            .chain(fragment_names)
-            .find(|known| known.eq_ignore_ascii_case(name))
+        let mut atom_ids = self.atoms.iter().map(|atom| atom.id.as_str());
+        atom_ids.find(|known| known.eq_ignore_ascii_case(name))
     }
 
     pub fn index_of(&self, id: &str) -> Option<usize> {
@@ -501,7 +451,7 @@ fn is_zero(value: &u64) -> bool {
     *value == 0
 }
 
-/// Whether a text may name an atom or a fragment: a letter, then letters, digits and `_#+-`.
+/// Whether a text may be the id of an atom: a letter, then letters, digits and `_#+-`.
 pub fn is_valid_name(text: &str) -> bool {
     let mut characters = text.chars();
     let Some(first) = characters.next() else {
@@ -538,36 +488,14 @@ pub fn check_spin(elements: &[Element], charge: i64, unpaired: i64, what: &str) 
     Ok(())
 }
 
-/// Fragment names and atom ids share one space of names, because selectors take either. No
-/// two names in it may be the same, or differ only by the case of their letters.
-pub fn check_names(atoms: &[Atom], fragments: &[Fragment]) -> Result<()> {
+/// No two atom ids may be the same, or differ only by the case of their letters.
+pub fn check_names(atoms: &[Atom]) -> Result<()> {
     let mut seen: BTreeSet<String> = BTreeSet::new();
     for atom in atoms {
         if !seen.insert(atom.id.to_ascii_lowercase()) {
             return Err(Error::scenario(format!(
                 "atom id {} is the same as another, or differs from it only by case",
                 atom.id
-            )));
-        }
-    }
-    for fragment in fragments {
-        let name = fragment.name.as_str();
-        let like_an_atom = atoms.iter().find(|atom| atom.id.eq_ignore_ascii_case(name));
-        if let Some(atom) = like_an_atom {
-            return Err(Error::scenario(format!(
-                "fragment name {name} is the same as the atom id {}, or differs from it only \
-                 by case",
-                atom.id
-            )));
-        }
-        if !seen.insert(name.to_ascii_lowercase()) {
-            return Err(Error::scenario(format!(
-                "two fragments are called {name}, or differ only by case"
-            )));
-        }
-        if !is_valid_name(name) {
-            return Err(Error::scenario(format!(
-                "fragment name {name:?} is not valid"
             )));
         }
     }
@@ -608,7 +536,7 @@ pub(crate) mod tests {
 
     /// Water, roughly at its geometry, at rest. Positions in bohr.
     pub(crate) fn water_section() -> WorldSection {
-        let mut written = section_at_rest(
+        let written = section_at_rest(
             "bohr",
             &[
                 ("O1", "O", [0.0, 0.0, 0.0]),
@@ -616,7 +544,6 @@ pub(crate) mod tests {
                 ("H2", "H", [-1.43, 1.11, 0.0]),
             ],
         );
-        written["fragments"] = json!([{ "name": "h2o", "atoms": ["O1", "H1", "H2"] }]);
         serde_json::from_value(written).unwrap()
     }
 
@@ -722,20 +649,16 @@ pub(crate) mod tests {
     fn an_atom_id_given_twice_is_refused() {
         let mut section = water_section();
         section.atoms[2].id = "H1".into();
-        section.fragments.clear();
         assert!(World::from_section(&section, example_model()).is_err());
     }
 
     #[test]
-    fn a_fragment_cannot_take_the_name_of_an_atom() {
-        let mut section = water_section();
-        section.fragments[0].name = "O1".into();
-        let error = World::from_section(&section, example_model()).unwrap_err();
-        assert!(
-            error.message.contains("is the same as the atom id O1"),
-            "{}",
-            error.message
-        );
+    fn a_world_written_with_named_groups_of_atoms_is_refused() {
+        // The world keeps no groups of atoms: what molecules it is in is read from its bonds.
+        let mut written = serde_json::to_value(water_section()).unwrap();
+        written["fragments"] = json!([{ "name": "h2o", "atoms": ["O1", "H1", "H2"] }]);
+        let error = serde_json::from_value::<WorldSection>(written).unwrap_err();
+        assert!(error.to_string().contains("fragments"), "{error}");
     }
 
     #[test]

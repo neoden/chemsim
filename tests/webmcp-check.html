@@ -46,8 +46,8 @@ try {
     const topic = await call('help', { topic: 'names' });
     note(`a tool called through the browser answers: help → "${topic.title}"`, topic.title === 'How atoms are named');
     const world = await call('query', { ask: { query: 'world' } });
-    note(`a question about the world: ${world.answer?.atoms?.length} atoms, fragments ${world.answer?.fragments?.map((one) => one.name).join(', ')}`,
-      world.answer?.atoms?.length === 8);
+    note(`a question about the world: ${world.answer?.atoms?.length} atoms, no named groups of them`,
+      world.answer?.atoms?.length === 8 && world.answer?.fragments === undefined);
     const ran = await call('run', { for: { unit: 'fs', amount: 2 } });
     note(`time passes through a tool, at the page's pace: ${ran.steps} steps, state ${ran.state}`, ran.steps === 4 && ran.state === 'ready');
     const seen = await call('view', {});

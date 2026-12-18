@@ -22,7 +22,7 @@ The potential is computed from point charges, dipoles and quadrupoles on the nuc
 
 With the wall off, fragments fly away. The view follows the centre of what remains, without zooming, and a fragment 10 Å from everything else is dropped from the run, carrying the charge and unpaired electrons found on it. **Reset** brings everything back.
 
-**Moving molecules.** With two molecules in the scene, or fragments of one, dragging a nucleus moves its molecule and Shift-drag rotates it. A single intact molecule is not pulled apart: dragging it rotates the view. During a run, the clock stops while a molecule is held and resumes with the old velocities when it is released. During a step, only the forces of the calculation, the thermostat and the wall act on the nuclei.
+**Moving molecules.** When the scene is in more than one fragment (two molecules, or the parts of one that fell apart), dragging a nucleus moves the fragment it is in now and Shift-drag rotates it. What the fragments are is read from the bonds as they are, not from which molecule an atom came with. A single intact molecule is not pulled apart: dragging it rotates the view. During a run, the clock stops while a molecule is held and resumes with the old velocities when it is released. During a step, only the forces of the calculation, the thermostat and the wall act on the nuclei.
 
 ## Molecule editor
 

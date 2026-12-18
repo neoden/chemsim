@@ -33,13 +33,14 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 
-use crate::bonds::pieces_of_composition;
+use crate::bonds::fragments_of_composition;
 use crate::calculator::Calculators;
 use crate::error::{Consequence, Error, Result};
 use crate::fields::{field_name, Fields};
 use crate::integrate::Calculation;
 use crate::quantity::{self, Duration};
 use crate::query::{ask, fact_of, Fact, Part, Query, Shape, QUERY};
+use crate::select::NO_GROUP_NAMES;
 use crate::shape::{Definition, Described, Field, Kind};
 use crate::world::{Moment, World};
 
@@ -223,7 +224,7 @@ pub enum Test {
     IsNumber(f64),
     /// This text.
     IsText(String),
-    /// The same composition as this, however either is written: how many pieces of each
+    /// The same composition as this, however either is written: how many fragments of each
     /// formula. `"NH3 + BH3"` is the composition the engine writes `"H3N + BH3"`.
     IsComposition(BTreeMap<String, usize>),
     Below(Limit),
@@ -339,8 +340,8 @@ impl Test {
                 Part::Text if matches!(query, Query::Composition) => {
                     // Formulas are compared by what they say, so one that is no formula is
                     // told at once instead of never matching.
-                    let pieces = expected.as_str().and_then(pieces_of_composition);
-                    pieces.map(Test::IsComposition).ok_or_else(|| {
+                    let fragments = expected.as_str().and_then(fragments_of_composition);
+                    fragments.map(Test::IsComposition).ok_or_else(|| {
                         format!(
                             "{expected} is not a composition: write formulas joined by \" + \", \
                              like \"NH3 + BH3\" or \"2 H2O\""
@@ -405,7 +406,7 @@ impl Test {
             (Test::IsNumber(expected), Fact::Number(number)) => Ok(number == expected),
             (Test::IsText(expected), Fact::Text(text)) => Ok(text == expected),
             (Test::IsComposition(expected), Fact::Text(text)) => {
-                Ok(pieces_of_composition(text).as_ref() == Some(expected))
+                Ok(fragments_of_composition(text).as_ref() == Some(expected))
             }
             (Test::Below(limit), Fact::Quantity { measures, amount })
                 if limit.measures == Some(*measures) =>
@@ -501,8 +502,7 @@ impl NamedEvent {
         })
     }
 
-    /// Checks every atom and fragment the event asks about against the world: each must be
-    /// one the world has. A slip of the pen is refused here, and not found out by an event
+    /// Checks every atom the event names against the world: each must be one the world has. A slip of the pen is refused here, and not found out by an event
     /// that never happens.
     pub fn check_names(&self, world: &World, place: &str) -> Result<()> {
         for name in self.condition.names() {
@@ -514,7 +514,7 @@ impl NamedEvent {
                 None => String::new(),
             };
             return Err(Error::scenario(format!(
-                "{place}.when: \"{name}\" is neither an atom nor a fragment of the world.{advice}"
+                "{place}.when: \"{name}\" is not an atom of the world.{advice} {NO_GROUP_NAMES}"
             )));
         }
         Ok(())
@@ -570,8 +570,7 @@ fn time_field(fields: &Written, key: &str, place: &str) -> Result<f64> {
 }
 
 impl Condition {
-    /// The names of atoms and fragments the condition asks about, the field of an answer
-    /// by atom included.
+    /// The ids of atoms the condition names, the field of an answer by atom included.
     fn names(&self) -> Vec<&str> {
         match self {
             Condition::All(parts) | Condition::Any(parts) => {
@@ -1053,7 +1052,7 @@ mod tests {
             "{wrong_kind}"
         );
         let whole_object = refused_when(json!({
-            "ask": { "query": "collision", "of": "nh3", "with": "bh3" }, "below": { "unit": "A", "amount": 3 }
+            "ask": { "query": "collision", "of": { "fragment_of": "N1" }, "with": { "fragment_of": "B1" } }, "below": { "unit": "A", "amount": 3 }
         }));
         assert!(
             whole_object.contains("is a list or an object: name a field of it with \"field\""),
@@ -1081,7 +1080,7 @@ mod tests {
         let a_list = refused_when(json!({ "ask": { "query": "bonds" }, "is": [] }));
         assert!(a_list.contains("cannot be compared"), "{a_list}");
         let number_for_text = refused_when(json!({
-            "ask": { "query": "interaction", "of": "nh3", "with": "bh3" }, "field": "force_in_words", "is": 1
+            "ask": { "query": "interaction", "of": { "fragment_of": "N1" }, "with": { "fragment_of": "B1" } }, "field": "force_in_words", "is": 1
         }));
         assert!(
             number_for_text.contains("\"is\" takes a text"),
@@ -1120,7 +1119,7 @@ mod tests {
             NamedEvent::from_json(&written, "events[0]", &[]).unwrap()
         };
         let known = event(
-            json!({ "ask": { "query": "distance", "from": "N1", "to": "bh3" }, "below": angstrom(2) }),
+            json!({ "ask": { "query": "distance", "from": "N1", "to": { "fragment_of": "B1" } }, "below": angstrom(2) }),
         );
         assert!(known.check_names(&world, "events[0]").is_ok());
 
@@ -1130,7 +1129,7 @@ mod tests {
         let refusal = slip.check_names(&world, "events[0]").unwrap_err().message;
         assert!(
             refusal.starts_with(
-                "events[0].when: \"bh33\" is neither an atom nor a fragment of the world."
+                "events[0].when: \"bh33\" is not an atom of the world. Atoms are named by"
             ),
             "{refusal}"
         );
@@ -1256,7 +1255,7 @@ mod tests {
             &mut world,
             &mut since
         ));
-        // A composition is the same however its formulas and its pieces are ordered.
+        // A composition is the same however its formulas and its fragments are ordered.
         for written in ["H3N + BH3", "NH3 + BH3", "BH3 + NH3", "H3B+H3N"] {
             assert!(
                 holds(
@@ -1339,7 +1338,7 @@ mod tests {
             "{message}"
         );
         assert!(
-            message.contains("neither an atom nor a fragment"),
+            message.contains("is not an atom of this world"),
             "{message}"
         );
 
@@ -1348,7 +1347,7 @@ mod tests {
             json!({ "not": { "ask": { "query": "bond", "between": ["N1", "Xe9"] }, "is": true } }),
         );
         assert!(
-            negated.contains("neither an atom nor a fragment"),
+            negated.contains("is not an atom of this world"),
             "{negated}"
         );
         let in_a_list = mistake(json!({ "any": [

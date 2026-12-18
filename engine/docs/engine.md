@@ -48,7 +48,7 @@ does nothing to the world after its start: its events only tell, and may pause t
 whoever drives it to look and act.
 
 **Interpretation versus resolution.** Selectors ("the H bonded to N1"), axes ("the lone pair
-of `nh3`") and conditions rely on how the engine reads the world. Every action is first
+of `N1`") and conditions rely on how the engine reads the world. Every action is first
 resolved into a form with explicit atoms and numbers, the world changes only by applying that
 form, and the journal keeps it. A journal therefore replays without interpretation.
 
@@ -99,7 +99,7 @@ journalled as `user`:
 | thermal velocities at the start | the action `thermalize` |
 | thermostat, wall, time step, electronic temperature, spin | the action `set` |
 | a molecule moved or turned by hand | the resolved actions `translate`, `rotate` |
-| a piece that flew 10 Å away from everything else | the query `part` for the charge and the unpaired electrons it takes along, then the action `remove` |
+| a fragment that flew 10 Å away from everything else | the query `part` for the charge and the unpaired electrons it takes along, then the action `remove` |
 | energies and temperature to show | the queries `energy`, `temperature` |
 
 The world's coordinates never move. The page looks at a point of its own — the middle of the

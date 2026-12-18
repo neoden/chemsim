@@ -1,9 +1,9 @@
-// A scene is one or two molecules of the library put side by side: elements, positions
-// (bohr, centred on the centroid) and, for every atom, the fragment it came from; parts: the
-// keys of the molecules, fragment by fragment.
+// A scene is one or two molecules of the library put side by side: elements and positions
+// (bohr, centred on the centroid). It keeps no record of which atom came with which
+// molecule: what fragments it is in is read from where its atoms are (fragments(), below).
 import { NUMBERS, VALENCE, COVALENT } from '../engine/src/units.js';
 
-// bohr between the facing atoms of two fragments when the second is added. Measured for
+// bohr between the facing atoms of two molecules when the second is added. Measured for
 // BH3 + NH3 at 300 K: from 6 bohr they bind on their own within 0.1–3 ps, from 8 bohr they
 // did not in 4 ps (6 runs), so bringing them together is left to the hand.
 const GAP = 8.0;
@@ -29,8 +29,8 @@ const unpairedOf = (m) => m.unpaired ?? electronsOf(m) % 2;
 export function buildScene(first, second) {
   if (!second) {
     return {
-      key: first.key, parts: [first.key], name: first.name, note: first.note, charge: first.charge || 0, elements: first.elements,
-      numbers: first.elements.map((el) => NUMBERS[el]), positions: centred(first.bohr), fragments: new Uint8Array(first.elements.length), nFragments: 1,
+      key: first.key, name: first.name, note: first.note, charge: first.charge || 0, elements: first.elements,
+      numbers: first.elements.map((el) => NUMBERS[el]), positions: centred(first.bohr),
       electrons: electronsOf(first), unpaired: unpairedOf(first),
     };
   }
@@ -45,10 +45,9 @@ export function buildScene(first, second) {
   all.set(a);
   for (let i = 0; i < b.length; i++) all[a.length + i] = b[i] + (i % 3 === 0 ? shift : 0);
   const elements = [...first.elements, ...second.elements];
-  const fragments = new Uint8Array(elements.length).fill(1, first.elements.length);
   return {
-    key: `${first.key}+${second.key}`, parts: [first.key, second.key], name: `${first.name} + ${second.name}`, note: '', charge: (first.charge || 0) + (second.charge || 0),
-    elements, numbers: elements.map((el) => NUMBERS[el]), positions: centred(all), fragments, nFragments: 2,
+    key: `${first.key}+${second.key}`, name: `${first.name} + ${second.name}`, note: '', charge: (first.charge || 0) + (second.charge || 0),
+    elements, numbers: elements.map((el) => NUMBERS[el]), positions: centred(all),
     electrons: electronsOf(first) + electronsOf(second), unpaired: u1 && u2 ? Math.abs(u1 - u2) : u1 + u2,
   };
 }
@@ -58,49 +57,106 @@ export function buildScene(first, second) {
 export function looseScene(elements, positions, charge = 0) {
   const electrons = electronsOf({ elements, charge });
   return {
-    key: 'edit', parts: ['molecule'], name: '', note: '', charge, elements: [...elements], numbers: elements.map((el) => NUMBERS[el]), positions: Float64Array.from(positions),
-    fragments: new Uint8Array(elements.length), nFragments: 1, electrons, unpaired: electrons % 2,
+    key: 'edit', name: '', note: '', charge, elements: [...elements], numbers: elements.map((el) => NUMBERS[el]), positions: Float64Array.from(positions),
+    electrons, unpaired: electrons % 2,
   };
 }
 
-// Which atoms currently hang together. Two atoms count as bonded when they are closer than
-// 1.3 times the sum of their covalent radii (and never less than 1.05 A: a vibrating H2
-// stretches past 0.81 A, which the radii alone would call broken); a piece is everything connected through such
-// bonds. Returns { piece: for every atom the number of its piece, count }.
-// (The fragments above record where an atom came from and never change; pieces follow what
-// has happened since: after a molecule falls apart, each part is its own piece.)
-export function pieces(scene) {
-  const n = scene.elements.length, p = scene.positions, piece = new Int32Array(n).fill(-1);
+const BOHR_IN_ANGSTROM = 0.529177210903;
+
+// Whether two atoms of a scene count as bonded: closer than 1.3 times the sum of their
+// covalent radii, and never less than 1.05 A (a vibrating H2 stretches past 0.81 A, which
+// the radii alone would call broken). This is the engine's rule for a geometry it judges
+// afresh (engine/core/src/bonds.rs).
+function areBonded(scene, first, second) {
+  const p = scene.positions;
+  const dx = p[3 * first] - p[3 * second];
+  const dy = p[3 * first + 1] - p[3 * second + 1];
+  const dz = p[3 * first + 2] - p[3 * second + 2];
+  const separation = Math.hypot(dx, dy, dz) * BOHR_IN_ANGSTROM;
+  const radii = COVALENT[NUMBERS[scene.elements[first]]] + COVALENT[NUMBERS[scene.elements[second]]];
+  return separation < Math.max(1.05, 1.3 * radii);
+}
+
+// The fragments a scene is in: the atoms that bonds join together. A fragment is a molecule,
+// an ion, a radical or an atom on its own. Nothing of it is kept: it is read from where the
+// atoms are, so after a molecule falls apart each part is a fragment, and two that have
+// joined are one.
+// Returns { fragmentOf: for every atom the number of its fragment, count }. Fragments are
+// numbered in the order of their first atoms.
+// A run has the engine's own reading, which remembers the bonds of the step before so that
+// a bond stretching near the limit does not flicker: see fragmentsNow in main.js.
+export function fragments(scene) {
+  const atomCount = scene.elements.length;
+  const fragmentOf = new Int32Array(atomCount).fill(-1);
   let count = 0;
-  for (let start = 0; start < n; start++) {
-    if (piece[start] >= 0) continue;
-    const stack = [start];
-    piece[start] = count;
-    while (stack.length) {
-      const i = stack.pop();
-      for (let j = 0; j < n; j++) {
-        if (piece[j] >= 0) continue;
-        const d = Math.hypot(p[3 * i] - p[3 * j], p[3 * i + 1] - p[3 * j + 1], p[3 * i + 2] - p[3 * j + 2]) * 0.529177210903;
-        if (d < Math.max(1.05, 1.3 * (COVALENT[NUMBERS[scene.elements[i]]] + COVALENT[NUMBERS[scene.elements[j]]]))) { piece[j] = count; stack.push(j); }
+  for (let start = 0; start < atomCount; start++) {
+    if (fragmentOf[start] >= 0) continue;
+    // everything that can be reached from this atom through bonds is its fragment
+    fragmentOf[start] = count;
+    const toVisit = [start];
+    while (toVisit.length) {
+      const atom = toVisit.pop();
+      for (let other = 0; other < atomCount; other++) {
+        if (fragmentOf[other] >= 0) continue;
+        if (!areBonded(scene, atom, other)) continue;
+        fragmentOf[other] = count;
+        toVisit.push(other);
       }
     }
     count++;
   }
-  return { piece, count };
+  return { fragmentOf, count };
 }
 
-// What the scene consists of right now, as formulas of its pieces: 'H2O + NH4'.
-// Carbon first, then hydrogen, then the rest alphabetically; equal pieces are counted.
-export function composition(scene) {
-  const { piece, count } = pieces(scene), names = new Map();
-  for (let p = 0; p < count; p++) {
-    const n = {};
-    scene.elements.forEach((el, k) => { if (piece[k] === p) n[el] = (n[el] || 0) + 1; });
-    const order = Object.keys(n).sort((a, b) => (a === 'C' ? -2 : a === 'H' && n.C ? -1 : 0) - (b === 'C' ? -2 : b === 'H' && n.C ? -1 : 0) || a.localeCompare(b));
-    const f = order.map((el) => el + (n[el] > 1 ? n[el] : '')).join('');
-    names.set(f, (names.get(f) || 0) + 1);
+// A reading of fragments from the number of its fragment for every atom.
+export function readingOf(fragmentOf) {
+  let count = 0;
+  for (const fragment of fragmentOf) count = Math.max(count, fragment + 1);
+  return { fragmentOf, count };
+}
+
+// For the picture of an orbital: for every atom 0 or 1, which of the two fragments of the
+// scene it is in, so that the parts of the orbital on each can be told apart. A scene that
+// is in one fragment, or in more than two, is drawn as one: every atom is 0.
+export function marksOfTwo(reading) {
+  const marks = new Uint8Array(reading.fragmentOf.length);
+  if (reading.count !== 2) return marks;
+  reading.fragmentOf.forEach((fragment, atom) => {
+    marks[atom] = fragment;
+  });
+  return marks;
+}
+
+// The formula of some atoms of a scene, in Hill order: carbon first, then hydrogen, then the
+// rest by the alphabet; without carbon, everything by the alphabet.
+function formulaOf(elements) {
+  const countOf = {};
+  for (const element of elements) countOf[element] = (countOf[element] || 0) + 1;
+  const hasCarbon = countOf.C > 0;
+  const rank = (element) => {
+    if (element === 'C') return 0;
+    if (element === 'H' && hasCarbon) return 1;
+    return 2;
+  };
+  const ordered = Object.keys(countOf).sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
+  return ordered.map((element) => element + (countOf[element] > 1 ? countOf[element] : '')).join('');
+}
+
+// What the scene consists of right now, as the formulas of its fragments, equal ones
+// counted: 'H2O + H4N', '2 H2'. reading: the fragments, if they were read already.
+export function composition(scene, reading = fragments(scene)) {
+  const timesSeen = new Map();
+  for (let fragment = 0; fragment < reading.count; fragment++) {
+    const elements = scene.elements.filter((_, atom) => reading.fragmentOf[atom] === fragment);
+    const formula = formulaOf(elements);
+    timesSeen.set(formula, (timesSeen.get(formula) || 0) + 1);
   }
-  return [...names].map(([f, k]) => (k > 1 ? `${k} ${f}` : f)).join(' + ');
+  const written = [];
+  for (const [formula, times] of timesSeen) {
+    written.push(times > 1 ? `${times} ${formula}` : formula);
+  }
+  return written.join(' + ');
 }
 
 // positions with every atom for which member(k) is true moved by `delta`

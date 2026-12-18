@@ -18,17 +18,15 @@ use crate::quantity::{Angle, Duration, Length, Stiffness, Temperature, Velocity}
 use crate::shape::{Described, Field, Kind};
 use crate::units::Element;
 use crate::vector::{add, rotate_about_axis, subtract, Vec3};
-use crate::world::{check_names, check_spin, is_valid_name, Atom, Fragment, World};
+use crate::world::{check_names, check_spin, is_valid_name, Atom, World};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ResolvedAction {
-    /// New atoms, as one fragment. Written `add_atoms`: `add` is the action that brings a
-    /// molecule, and no action is written in two forms.
+    /// New atoms. Written `add_atoms`: `add` is the action that brings a molecule, and no
+    /// action is written in two forms.
     #[serde(rename = "add_atoms")]
     Add {
-        #[serde(rename = "as")]
-        fragment_name: String,
         atoms: Vec<ResolvedAtom>,
         /// Where the atoms are: one position for each, in the order of `atoms`.
         positions: Length<Vec<Vec3>>,
@@ -89,7 +87,6 @@ pub const RESOLVED_ACTIONS: &[(&str, &[Field])] = &[
     (
         "add_atoms",
         &[
-            Field::required("as", Kind::Text, "the name of the fragment the atoms make"),
             Field::required(
                 "atoms",
                 Kind::List(&Kind::Object(RESOLVED_ATOM)),
@@ -197,14 +194,12 @@ impl ResolvedAction {
 pub fn apply_resolved(world: &mut World, action: &ResolvedAction) -> Result<()> {
     match action {
         ResolvedAction::Add {
-            fragment_name,
             atoms,
             positions,
             world_charge,
             world_unpaired,
         } => apply_add(
             world,
-            fragment_name,
             atoms,
             &positions.in_bohr(),
             *world_charge,
@@ -258,7 +253,6 @@ pub fn apply_resolved(world: &mut World, action: &ResolvedAction) -> Result<()> 
 
 fn apply_add(
     world: &mut World,
-    fragment_name: &str,
     new_atoms: &[ResolvedAtom],
     positions: &[Vec3],
     world_charge: i64,
@@ -310,20 +304,14 @@ fn apply_add(
         "the world after add",
     )?;
 
-    let fragment = Fragment {
-        name: fragment_name.to_string(),
-        atoms: new_atoms.iter().map(|atom| atom.id.clone()).collect(),
-    };
     let mut atoms_after = world.atoms.clone();
     atoms_after.extend(new_atoms.iter().map(|atom| Atom {
         id: atom.id.clone(),
         element: atom.element,
         gone: false,
     }));
-    let mut fragments_after = world.fragments.clone();
-    fragments_after.push(fragment);
-    // A name that is taken is a mistake of whoever chose it for this action.
-    check_names(&atoms_after, &fragments_after).map_err(|error| Error::action(error.message))?;
+    // An id that is taken is a mistake of whoever chose it for this action.
+    check_names(&atoms_after).map_err(|error| Error::action(error.message))?;
 
     for position in positions {
         world.positions.push(*position);
@@ -331,7 +319,6 @@ fn apply_add(
     }
     let first_new = world.atoms.len();
     world.atoms = atoms_after;
-    world.fragments = fragments_after;
     world.charge = world_charge;
     world.unpaired = world_unpaired;
     let newcomers: Vec<usize> = (first_new..world.atoms.len()).collect();
@@ -953,7 +940,7 @@ mod tests {
 
     fn extra_hydrogen() -> Value {
         json!({
-            "action": "add_atoms", "as": "extra", "world_charge": 0, "world_unpaired": 1,
+            "action": "add_atoms", "world_charge": 0, "world_unpaired": 1,
             "atoms": [{ "id": "H3", "element": "H" }],
             "positions": bohr(json!([[0.0, 5.0, 0.0]]))
         })
@@ -966,11 +953,11 @@ mod tests {
     }
 
     #[test]
-    fn atoms_are_added_as_a_fragment() {
+    fn atoms_are_added_where_they_are_said_to_be() {
         let mut world = water();
         apply(&mut world, extra_hydrogen()).unwrap();
         assert_eq!(world.atom_count(), 4);
-        assert_eq!(world.fragments.last().unwrap().name, "extra");
+        assert_eq!(world.ids().last().unwrap(), "H3");
         assert_eq!(world.positions[3], [0.0, 5.0, 0.0]);
 
         let mut too_few = extra_hydrogen();
@@ -992,7 +979,6 @@ mod tests {
         assert!(world.atoms[1].gone);
         assert_eq!(world.index_of("H3"), Some(3), "H3 is still atom number 3");
         assert_eq!(world.positions[1], [1.43, 1.11, 0.0], "it is where it left");
-        assert_eq!(world.fragments.len(), 2, "fragments are history and stay");
     }
 
     #[test]

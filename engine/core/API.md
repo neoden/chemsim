@@ -57,15 +57,21 @@ An atom has an id: the symbol of its element and a number, `N1`, `H3`. An id alw
 the same atom. An atom that was removed stays listed as gone and its id is never given
 again.
 
-A fragment is a name for the atoms that came into the world together: `nh3`. It is their
-history, not what they are now: after a reaction the atoms of a fragment may be in different
-molecules. The molecule an atom is in now is `{ "piece_of": "N1" }`.
+Nothing else in the world has a name: no molecule, no group of atoms. What the atoms are
+gathered into is read from the bonds as they are now. A fragment is the atoms that bonds
+join together: a molecule, an ion, a radical, or an atom on its own. The fragment an atom is
+in now is `{ "fragment_of": "N1" }`, and after a reaction the same words mean what the
+atom is in then. The query `fragments` lists them all, each with its formula and its atoms.
 
-Where atoms are wanted, a selector is written: a name, or an object that picks atoms by what
-they are now, or a list of these. Where a place is wanted, a point; where a direction, an
-axis. `describe` says which a query or an action takes, and how each is written.
+`add` reports the ids it gave the new atoms. Keep one of them: it is how you name what you
+added, as `{ "fragment_of": that atom }`.
 
-The query `world` lists the atoms and the fragments there are.
+Where atoms are wanted, a selector is written: the id of an atom, or an object that picks
+atoms by what they are now, or a list of these. Where a place is wanted, a point; where a
+direction, an axis. `describe` says which a query or an action takes, and how each is
+written.
+
+The query `world` lists the atoms there are.
 
 ### How amounts are written
 
@@ -117,15 +123,12 @@ Answers what there is to work with: the world, the state of the run, the paramet
 | `parameters.range` |  | list of 2: number | [low, high]: a value outside is refused |
 | `parameters.kind` |  | `"seed"` | "seed": a whole number from 0 to 2^32 - 1, the start of a stream of random numbers |
 | `parameters.about` |  | text | what the parameter is |
-| `world` | required | `{ charge, unpaired, atoms, fragments, gone }` | what the world has, as the query `world` answers |
+| `world` | required | `{ charge, unpaired, atoms, gone }` | what the world has, as the query `world` answers |
 | `world.charge` | required | whole number | the charge of the whole world |
 | `world.unpaired` | required | whole number | its unpaired electrons |
 | `world.atoms` | required | list of: `{ id, element }` | the atoms that are in the world |
 | `world.atoms.id` | required | text | the id of the atom |
 | `world.atoms.element` | required | the symbol of an element | its element |
-| `world.fragments` | required | list of: `{ name, atoms }` | the fragments: the atoms that came into the world together |
-| `world.fragments.name` | required | text | the name of the fragment |
-| `world.fragments.atoms` | required | list of: text | the ids of its atoms that are in the world |
 | `world.gone` | required | list of: text | the ids of the atoms that have left |
 | `status` | required | `{ state, on?, failure?, started, happened, waiting_for }` | the state of the run, as the query `status` answers |
 | `status.state` | required | `"ready"` or `"paused"` or `"stalled"` or `"failed"` | ready: nothing stops the run, and `run` lets it go on. paused: events that pause the run happened; `resume`, then `run`. stalled: the calculator failed on a step; `set` a setting of the calculator, `retry`, then `run`. failed: the run cannot go on |
@@ -168,7 +171,7 @@ Does something to the world as it stands, at once. It goes into the journal. Wha
 | `do` | required | [action](#action) | the action, written whole: { "action": name, ...the fields of that action }. `describe` says what an action takes. It is written the same way in the setup of a scenario |
 | `report` |  | `true` or `false` | false: do not work out what the action left behind. Not written, the answer has a report; for an action that moves atoms into place it costs four calculations |
 
-Example: `{ "do": { "action": "push", "what": "nh3", "toward": "bh3", "energy": { "unit": "kcal_mol", "amount": 3 } } }`
+Example: `{ "do": { "action": "push", "what": { "fragment_of": "N1" }, "toward": { "fragment_of": "B1" }, "energy": { "unit": "kcal_mol", "amount": 3 } } }`
 
 Answers what the action came to, what the engine noticed, and what it left behind:
 
@@ -358,7 +361,7 @@ Answers the description and the schemas of what was named:
 | `described.is` | required | text | what it is: a kind of query, an action, or a tool |
 | `described.about` | required | text | what it does |
 | `described.written` | required | as described | the JSON Schema of how it is written: for a kind of query, the `ask` of the tool `query`; for an action, the `do` of the tool `act`; for a tool, its arguments. A `$ref` in it points into `$defs` of this reply; a family is named there and written out when `describe` is asked about it by its name |
-| `described.example` | required | as described | arguments of the right form, written for a world of ammonia (`nh3`, `N1`) and borane (`bh3`, `B1`). The names of your world are in the query `world` |
+| `described.example` | required | as described | arguments of the right form, written for a world of ammonia (`N1` and three hydrogens) and borane (`B1` and three more). The ids of the atoms of your world are in the query `world` |
 | `described.answers` | required | text | what it answers, in a sentence |
 | `described.reply` |  | as described | the JSON Schema of what it answers, when `describe` was asked with `reply` |
 | `names` |  | `{ queries, actions, tools, families }` | when nothing was named: the names there are to ask about |
@@ -408,15 +411,12 @@ Answers what the world has:
 
 | Field | | Takes | Meaning |
 |---|---|---|---|
-| `answer` | required | `{ charge, unpaired, atoms, fragments, gone }` | what the world has |
+| `answer` | required | `{ charge, unpaired, atoms, gone }` | what the world has |
 | `answer.charge` | required | whole number | the charge of the whole world |
 | `answer.unpaired` | required | whole number | its unpaired electrons |
 | `answer.atoms` | required | list of: `{ id, element }` | the atoms that are in the world |
 | `answer.atoms.id` | required | text | the id of the atom |
 | `answer.atoms.element` | required | the symbol of an element | its element |
-| `answer.fragments` | required | list of: `{ name, atoms }` | the fragments: the atoms that came into the world together |
-| `answer.fragments.name` | required | text | the name of the fragment |
-| `answer.fragments.atoms` | required | list of: text | the ids of its atoms that are in the world |
 | `answer.gone` | required | list of: text | the ids of the atoms that have left |
 
 ### `position`
@@ -428,7 +428,7 @@ Where atoms are.
 | `query` | required | `"position"` | which question this is |
 | `of` | required | [selector](#selector) | the atoms |
 
-Example: `query { "ask": {"query":"position","of":"nh3"} }`
+Example: `query { "ask": {"query":"position","of":{"fragment_of":"N1"}} }`
 
 Answers where each atom is, by its id, in A:
 
@@ -500,7 +500,7 @@ The angle between an axis and the direction from where it starts to a point: zer
 | `axis` | required | [axis](#axis) | the axis |
 | `to` | required | [point](#point) | the point |
 
-Example: `query { "ask": {"query":"axis_angle","axis":{"lone_pair_of":"nh3"},"to":"B1"} }`
+Example: `query { "ask": {"query":"axis_angle","axis":{"lone_pair_of":"N1"},"to":"B1"} }`
 
 Answers the angle, in deg:
 
@@ -517,7 +517,7 @@ Where an axis starts and which way it points: the axis itself, as `orient` and `
 | `query` | required | `"axis_direction"` | which question this is |
 | `axis` | required | [axis](#axis) | the axis |
 
-Example: `query { "ask": {"query":"axis_direction","axis":{"lone_pair_of":"nh3"}} }`
+Example: `query { "ask": {"query":"axis_direction","axis":{"lone_pair_of":"N1"}} }`
 
 Answers the point it starts from (in A), its direction and whether its two ends are equal:
 
@@ -564,7 +564,7 @@ Answers the bonded pairs, each as the ids of its two atoms:
 
 ### `composition`
 
-The formulas of the molecules the world is in now.
+The formulas of the fragments the world is in now.
 
 | Field | | Takes | Meaning |
 |---|---|---|---|
@@ -578,22 +578,22 @@ Answers the formulas, like "H3N + BH3":
 |---|---|---|---|
 | `answer` | required | text | the formulas, like "H3N + BH3" |
 
-### `pieces`
+### `fragments`
 
-The molecules the world is in now, each with its atoms.
-
-| Field | | Takes | Meaning |
-|---|---|---|---|
-| `query` | required | `"pieces"` | which question this is |
-
-Example: `query { "ask": {"query":"pieces"} }`
-
-Answers the molecules:
+The fragments the world is in now, each with its formula and its atoms. A fragment is the atoms that bonds join together: a molecule, an ion, a radical, or an atom on its own. It is read from the bonds each time and has no name: name it by one of its atoms, { fragment_of: "N1" }.
 
 | Field | | Takes | Meaning |
 |---|---|---|---|
-| `answer` | required | list of: `{ formula, atoms }` | the molecules |
-| `answer.formula` | required | text | the formula of the molecule |
+| `query` | required | `"fragments"` | which question this is |
+
+Example: `query { "ask": {"query":"fragments"} }`
+
+Answers the fragments:
+
+| Field | | Takes | Meaning |
+|---|---|---|---|
+| `answer` | required | list of: `{ formula, atoms }` | the fragments |
+| `answer.formula` | required | text | the formula of the fragment |
 | `answer.atoms` | required | list of: text | the ids of its atoms |
 
 ### `near`
@@ -626,7 +626,7 @@ The closest pairs of atoms that are not bonded, with how far they overlap: betwe
 | `of` |  | [selector](#selector) | one set of atoms; not written: between the molecules of the world |
 | `with` |  | [selector](#selector) | the other set; not written: every atom that is not in `of` |
 
-Example: `query { "ask": {"query":"contacts","of":"nh3","with":"bh3"} }`
+Example: `query { "ask": {"query":"contacts","of":{"fragment_of":"N1"},"with":{"fragment_of":"B1"}} }`
 
 Answers the pairs, the most overlapping first:
 
@@ -648,7 +648,7 @@ How two sets of atoms interact: the energy of the two together less that of each
 | `of` | required | [selector](#selector) | one set of atoms |
 | `with` |  | [selector](#selector) | the other set; not written: every atom that is not in `of` |
 
-Example: `query { "ask": {"query":"interaction","of":"nh3","with":"bh3"} }`
+Example: `query { "ask": {"query":"interaction","of":{"fragment_of":"N1"},"with":{"fragment_of":"B1"}} }`
 
 Answers how the two interact:
 
@@ -671,7 +671,7 @@ How two sets of atoms move relative to each other.
 | `of` | required | [selector](#selector) | one set of atoms |
 | `with` |  | [selector](#selector) | the other set; not written: every atom that is not in `of` |
 
-Example: `query { "ask": {"query":"collision","of":"nh3","with":"bh3"} }`
+Example: `query { "ask": {"query":"collision","of":{"fragment_of":"N1"},"with":{"fragment_of":"B1"}} }`
 
 Answers how the two move:
 
@@ -694,7 +694,7 @@ The charges of atoms (Mulliken), from a calculation of the whole world.
 | `query` | required | `"charges"` | which question this is |
 | `of` |  | [selector](#selector) | the atoms; not written: all of them |
 
-Example: `query { "ask": {"query":"charges","of":"nh3"} }`
+Example: `query { "ask": {"query":"charges","of":{"fragment_of":"N1"}} }`
 
 Answers the charge of each atom, by its id:
 
@@ -711,7 +711,7 @@ The charge and the unpaired electrons a part of the world would leave with: what
 | `query` | required | `"part"` | which question this is |
 | `of` | required | [selector](#selector) | the atoms of the part |
 
-Example: `query { "ask": {"query":"part","of":"bh3"} }`
+Example: `query { "ask": {"query":"part","of":{"fragment_of":"B1"}} }`
 
 Answers what the part would leave with:
 
@@ -855,7 +855,7 @@ Each is the `do` of the tool `act`, and an item of the setup of a scenario: `act
 
 ### `add`
 
-Brings a molecule into the world as a new fragment. The engine names the new atoms: the symbol of the element and the next number no atom of that element has had (H7, H8).
+Brings a molecule into the world. The engine names the new atoms: the symbol of the element and the next number no atom of that element has had (H7, H8). The report says which ids they got: they are how the new atoms are named afterwards.
 
 | Field | | Takes | Meaning |
 |---|---|---|---|
@@ -868,17 +868,15 @@ Brings a molecule into the world as a new fragment. The engine names the new ato
 | `molecule.source` |  | text | where the geometry came from: a note |
 | `molecule.about` |  | text | a note |
 | `center` | required | a length with `[x, y, z]` (`A`, `bohr`) | where the centroid of the molecule goes |
-| `as` |  | text | the name of the new fragment; not written: the name of the molecule with a number, like nh3_1 |
 | `may_bond` |  | `true` or `false` | true: the atoms may end so close to others that they bond to them. Not written, an action that would bond a moved atom to one it was not bonded to is refused, with the pairs and their distances |
 
-Example: `act { "do": {"action":"add","molecule":{"charge":0,"elements":["H","H"],"positions":{"unit":"A","amount":[[0,0,0],[0.74,0,0]]}},"center":{"unit":"A","amount":[0,6,0]},"as":"hydrogen"} }`
+Example: `act { "do": {"action":"add","molecule":{"charge":0,"elements":["H","H"],"positions":{"unit":"A","amount":[[0,0,0],[0.74,0,0]]}},"center":{"unit":"A","amount":[0,6,0]}} }`
 
-Reports the new fragment and atoms, and what placing them left behind:
+Reports the new atoms, and what placing them left behind:
 
 | Field | | Takes | Meaning |
 |---|---|---|---|
-| `report` | required | `{ fragment, atoms, world_charge, world_unpaired, bonds_changed?, contacts?, interaction? }`, or `null` | the new fragment and atoms, and what placing them left behind |
-| `report.fragment` | required | text | the name of the new fragment |
+| `report` | required | `{ atoms, world_charge, world_unpaired, bonds_changed?, contacts?, interaction? }`, or `null` | the new atoms, and what placing them left behind |
 | `report.atoms` | required | list of: text | the ids the engine gave the new atoms |
 | `report.world_charge` | required | whole number | the charge the whole world has now |
 | `report.world_unpaired` | required | whole number | the unpaired electrons the whole world has now |
@@ -909,7 +907,7 @@ Takes atoms out of the world. They stay listed, as gone, and their ids are never
 | `charge` | required | whole number | the charge the atoms take with them: the charge of the world falls by this much. The engine cannot know it; the query `part` gives an estimate |
 | `unpaired` |  | whole number | the unpaired electrons the atoms take with them; not written: the fewest their electron count allows (none, or one if it is odd). Write it where more leave: an oxygen molecule takes two. The query `part` gives an estimate |
 
-Example: `act { "do": {"action":"remove","what":"bh3","charge":0} }`
+Example: `act { "do": {"action":"remove","what":{"fragment_of":"B1"},"charge":0} }`
 
 Reports the atoms that left, and the charge and spin of the world now:
 
@@ -935,7 +933,7 @@ Moves atoms, without turning them, so that a point of theirs lands at a target.
 | `anchor` |  | [point](#point) | the point of the moved atoms that lands at the target; not written: their centroid |
 | `may_bond` |  | `true` or `false` | true: the atoms may end so close to others that they bond to them. Not written, an action that would bond a moved atom to one it was not bonded to is refused, with the pairs and their distances |
 
-Example: `act { "do": {"action":"place","what":"bh3","at":{"from":"N1","distance":{"unit":"A","amount":4},"along":{"lone_pair_of":"nh3"}}} }`
+Example: `act { "do": {"action":"place","what":{"fragment_of":"B1"},"at":{"from":"N1","distance":{"unit":"A","amount":4},"along":{"lone_pair_of":"N1"}}} }`
 
 Reports what placing the atoms left behind:
 
@@ -960,7 +958,7 @@ Reports what placing the atoms left behind:
 
 ### `orient`
 
-Turns atoms about the point an axis starts from, so that the axis points at a target. That point stays where it is, and every other atom that is turned moves: a lone pair starts at its atom, the normal of a fragment at the middle of the fragment, { from, to } at `from`. So what was aimed earlier at one of the atoms turned now may be a little off afterwards. Aim at what the turn leaves in place (for a normal, the fragment as a whole and not one of its atoms), or do that aiming last.
+Turns atoms about the point an axis starts from, so that the axis points at a target. That point stays where it is, and every other atom that is turned moves: a lone pair starts at its atom, the normal of planar atoms at their centroid, { from, to } at `from`. So what was aimed earlier at one of the atoms turned now may be a little off afterwards. Aim at what the turn leaves in place (for a normal, the planar atoms as a whole and not one of them), or do that aiming last.
 
 | Field | | Takes | Meaning |
 |---|---|---|---|
@@ -973,7 +971,7 @@ Turns atoms about the point an axis starts from, so that the axis points at a ta
 | `roll.toward` | required | [point](#point) | the point that atom is to face |
 | `may_bond` |  | `true` or `false` | true: the atoms may end so close to others that they bond to them. Not written, an action that would bond a moved atom to one it was not bonded to is refused, with the pairs and their distances |
 
-Example: `act { "do": {"action":"orient","what":"bh3","axis":{"normal_of":"bh3"},"toward":"N1"} }`
+Example: `act { "do": {"action":"orient","what":{"fragment_of":"B1"},"axis":{"normal_of":{"fragment_of":"B1"}},"toward":"N1"} }`
 
 Reports how far the atoms were turned, and what that left behind:
 
@@ -1012,7 +1010,7 @@ Sends atoms at a target with a collision energy. Only the pushed atoms change: t
 | `impact` |  | a length (`A`, `bohr`) | how far from the centre of the target the motion aims; not written: head on |
 | `side` |  | [point](#point) | which way the aim is off centre: towards this point. It needs `impact` |
 
-Example: `act { "do": {"action":"push","what":"nh3","toward":"bh3","energy":{"unit":"kcal_mol","amount":3}} }`
+Example: `act { "do": {"action":"push","what":{"fragment_of":"N1"},"toward":{"fragment_of":"B1"},"energy":{"unit":"kcal_mol","amount":3}} }`
 
 Reports how the two move now:
 
@@ -1062,15 +1060,16 @@ Shakes molecules, each on its own, at a temperature for a while, and lays each b
 | `charges` |  | list of: whole number | the charge of each molecule on its own, in the order of `molecules`; not written: the charge each has in the world, which costs one calculation |
 | `unpaired` |  | list of: whole number | the unpaired electrons of each molecule on its own; not written: the fewest its electrons allow |
 
-Example: `act { "do": {"action":"shake","molecules":["nh3","bh3"],"temperature":{"unit":"K","amount":300},"duration":{"unit":"fs","amount":20},"seed":1} }`
+Example: `act { "do": {"action":"shake","molecules":[{"fragment_of":"N1"},{"fragment_of":"B1"}],"temperature":{"unit":"K","amount":300},"duration":{"unit":"fs","amount":20},"seed":1} }`
 
 Reports what was shaken and what was not:
 
 | Field | | Takes | Meaning |
 |---|---|---|---|
 | `report` | required | `{ shaken, notes? }`, or `null` | what was shaken and what was not |
-| `report.shaken` | required | list of: `{ molecule, charge, unpaired }` | the molecules that were shaken |
-| `report.shaken.molecule` | required | text | the molecule, as it was named |
+| `report.shaken` | required | list of: `{ formula, atoms, charge, unpaired }` | the molecules that were shaken |
+| `report.shaken.formula` | required | text | the formula of the molecule |
+| `report.shaken.atoms` | required | list of: text | the ids of its atoms |
 | `report.shaken.charge` | required | whole number | the charge it was taken to have on its own |
 | `report.shaken.unpaired` | required | whole number | the unpaired electrons it was taken to have |
 | `report.notes` |  | list of: text | what was not shaken, and why |
@@ -1117,15 +1116,14 @@ Reports nothing:
 
 ### selector
 
-Atoms. A text is a name: the id of an atom ("N1") or the name of a fragment ("nh3": the atoms it brought). An object picks atoms by what they are now. A list is the atoms of all its items together.
+Atoms. A text is the id of an atom ("N1"). An object picks atoms by what they are now. A list is the atoms of all its items together. Groups of atoms have no names: a whole molecule is { fragment_of: one of its atoms }.
 
 | Written | |
 |---|---|
 | text | |
-| `{ fragment, element? }` | `fragment`: the name of a fragment: the atoms it brought into the world, whatever has become of them; `element`: only the atoms of this element; not written: of any element |
 | `{ bonded_to, element? }` | `bonded_to`: the atoms bonded now to these, and not among them; `element`: only the atoms of this element; not written: of any element |
 | `{ nearest_to, element? }` | `nearest_to`: the one atom nearest to the centroid of these, and not among them; `element`: only the atoms of this element; not written: of any element |
-| `{ piece_of }` | `piece_of`: the whole molecules these atoms are in now, by the bonds as they are |
+| `{ fragment_of, element? }` | `fragment_of`: the whole fragments these atoms are in now: every atom joined to one of them by bonds as they are, these atoms included. A fragment is a molecule, an ion, a radical or a lone atom; `element`: only the atoms of this element; not written: of any element |
 | `{ all }` | `all`: every atom in the world |
 | list of: [selector](#selector) | |
 
@@ -1141,12 +1139,12 @@ A place. A selector is the centroid of its atoms; { middle_of: [a, b] } is halfw
 
 ### axis
 
-A direction with the point it starts from: the lone pair of a fragment, the normal of a planar fragment, or from one point to another.
+A direction with the point it starts from: the lone pair of an atom, the normal of planar atoms, or from one point to another.
 
 | Written | |
 |---|---|
-| `{ lone_pair_of }` | `lone_pair_of`: the name of a fragment: the axis from its most bonded atom, away from that atom's bonds |
-| `{ normal_of }` | `normal_of`: the name of a planar fragment: the axis through its centre, at right angles to its plane; it has no preferred end |
+| `{ lone_pair_of }` | `lone_pair_of`: one atom: the axis from it, away from the bonds it has now |
+| `{ normal_of }` | `normal_of`: atoms that lie in a plane, three or more: the axis through their centroid, at right angles to the plane; it has no preferred end |
 | `{ from, to }` | `from`: where the axis starts; `to`: the point it goes towards |
 
 ### condition

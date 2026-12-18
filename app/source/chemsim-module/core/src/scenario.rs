@@ -454,9 +454,9 @@ pub(crate) mod tests {
             },
             "molecules": { "h2": h2 },
             "setup": [
-                { "action": "add", "molecule": "h2", "as": "left", "center": angstrom([0, 0, 0]) },
+                { "action": "add", "molecule": "h2", "center": angstrom([0, 0, 0]) },
                 {
-                    "action": "add", "molecule": "h2", "as": "right",
+                    "action": "add", "molecule": "h2",
                     "center": { "unit": "A", "amount": [0, { "$param": "gap" }, 0] }
                 },
                 { "action": "thermalize", "temperature": kelvin(300), "seed": 7 }
@@ -532,13 +532,13 @@ pub(crate) mod tests {
             scenario
         };
         let wrong_selector = with_event(json!({
-            "ask": { "query": "distance", "from": "left", "to": "nearest H right" }, "below": angstrom(1)
+            "ask": { "query": "distance", "from": { "fragment_of": "H1" }, "to": "nearest H right" }, "below": angstrom(1)
         }));
         assert!(refusal(&wrong_selector).contains("events[0].when"));
 
         // A limit may be a parameter of the scenario.
         let by_parameter = with_event(json!({
-            "ask": { "query": "distance", "from": "left", "to": "right" },
+            "ask": { "query": "distance", "from": { "fragment_of": "H1" }, "to": { "fragment_of": "H3" } },
             "below": { "unit": "A", "amount": { "$param": "gap" } }
         }));
         let given: ParameterValues = [("gap".to_string(), 2.5)].into();
@@ -573,7 +573,7 @@ pub(crate) mod tests {
         // What would be read against the world again is not for a journal.
         let interpreted = refusal(&with_replay(json!([{
             "at": fs(1), "by": "ai",
-            "do": { "action": "remove", "what": "left", "charge": 0 }
+            "do": { "action": "remove", "what": { "fragment_of": "H1" }, "charge": 0 }
         }])));
         assert!(
             interpreted.starts_with("replay[0].do: a journal has resolved actions"),

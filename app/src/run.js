@@ -1,9 +1,9 @@
 // The run: the page's session of the dynamics in its worker (workers/client.js). Starting it
 // from the scene, run, pause and step, the soft wall, the frames as they come and what they
-// change in the scene: a piece that flew away taken out, the atoms an agent added or removed;
+// change in the scene: a fragment that flew away taken out, the atoms an agent added or removed;
 // a molecule put somewhere else by hand; what the controls of the dynamics mean for the run.
 // The run itself is state.md, part of the world as the page has it (null while nothing runs).
-import { pieces, composition } from './scene.js';
+import { composition } from './scene.js';
 import { firstShown } from './orbitals.js';
 import { BOHR_ANGSTROM, NUMBERS, VALENCE } from '../engine/src/units.js';
 
@@ -12,8 +12,9 @@ import { BOHR_ANGSTROM, NUMBERS, VALENCE } from '../engine/src/units.js';
 // planeRadius() (the radius of the drawn region of the scene at rest), holding() (a molecule is
 // being moved by hand: the view keeps still); what the run tells the page: redraw(),
 // runChanged() (the run or its settings changed: their panel), chart(history) (the energies),
-// showFrame(positions, result), select(orbital), info() (the summary), atomsChanged(twoFragments)
-// (the atoms of the scene were left out or added and are numbered anew), runStopped();
+// showFrame(positions, result), select(orbital), info() (the summary), atomsChanged() (the
+// atoms of the scene were left out or added and are numbered anew), runStopped();
+// fragments() (the fragments the scene is in now: { fragmentOf, count });
 // recompute() (the scene from the start), recomputeAt(positions) (the scene, nuclei moved).
 export function createRun(page) {
   const { state, view, engine, setStatus, sceneNote, pretty } = page;
@@ -48,28 +49,28 @@ export function createRun(page) {
     page.runChanged();
     page.redraw();
   }
-  // Without the wall a piece that comes off flies away for good. The view glides after what is
-  // left (see viewOf), the camera is not touched, and a piece that is DROP bohr from everything
-  // else is taken out of the run.
+  // Without the wall a fragment that comes off flies away for good. The view glides after what
+  // is left (see viewOf), the camera is not touched, and a fragment that is DROP bohr from
+  // everything else is taken out of the run.
   const DROP = 10 / BOHR_ANGSTROM;
-  function followPieces(f) {
+  function followFragments(f) {
     const md = state.md;
     md.extent = Math.max(md.extent, 1.3 * (farthest(f.positions) + 1)); // only the region that is drawn; the zoom stays
     if (md.dropping || md.keepAll || !f.result?.coeff) return;
-    const m = state.molecule, n = m.numbers.length, p = f.positions, parts = pieces({ ...m, positions: p });
+    const m = state.molecule, n = m.numbers.length, p = f.positions, parts = page.fragments();
     if (parts.count < 2) return;
-    // pieces closer than DROP to one another stay together; the largest such group is what is kept
+    // fragments closer than DROP to one another stay together; the largest such group is what is kept
     const group = Array.from({ length: parts.count }, (_, k) => k);
     const find = (k) => (group[k] === k ? k : (group[k] = find(group[k])));
     for (let i = 0; i < n; i++) for (let j = 0; j < i; j++) {
-      if (parts.piece[i] !== parts.piece[j] && Math.hypot(p[3 * i] - p[3 * j], p[3 * i + 1] - p[3 * j + 1], p[3 * i + 2] - p[3 * j + 2]) < DROP) group[find(parts.piece[i])] = find(parts.piece[j]);
+      if (parts.fragmentOf[i] !== parts.fragmentOf[j] && Math.hypot(p[3 * i] - p[3 * j], p[3 * i + 1] - p[3 * j + 1], p[3 * i + 2] - p[3 * j + 2]) < DROP) group[find(parts.fragmentOf[i])] = find(parts.fragmentOf[j]);
     }
     const size = new Map();
-    for (let i = 0; i < n; i++) size.set(find(parts.piece[i]), (size.get(find(parts.piece[i])) ?? 0) + 1);
+    for (let i = 0; i < n; i++) size.set(find(parts.fragmentOf[i]), (size.get(find(parts.fragmentOf[i])) ?? 0) + 1);
     if (size.size < 2) return;
     const best = [...size].reduce((a, b) => (b[1] > a[1] ? b : a))[0]; // of equal ones, the one with the first atom
     const keep = [], gone = [];
-    for (let i = 0; i < n; i++) (find(parts.piece[i]) === best ? keep : gone).push(i);
+    for (let i = 0; i < n; i++) (find(parts.fragmentOf[i]) === best ? keep : gone).push(i);
     md.dropping = pretty(composition({ elements: gone.map((i) => m.elements[i]), positions: Float64Array.from(gone.flatMap((i) => [p[3 * i], p[3 * i + 1], p[3 * i + 2]])) }));
     // The engine works out the charge that leaves and the spin of what stays; the frame that
     // answers says what they are.
@@ -78,39 +79,33 @@ export function createRun(page) {
 
   // the worker has left out what flew away: the scene is now the atoms f.kept
   function applyDrop(f) {
-    const m = state.molecule, md = state.md, keep = f.kept, fragments = Uint8Array.from(keep, (i) => m.fragments[i]);
-    const two = fragments.includes(0) && fragments.includes(1), numbers = keep.map((i) => m.numbers[i]);
+    const m = state.molecule, md = state.md, keep = f.kept;
+    const numbers = keep.map((i) => m.numbers[i]);
     state.molecule = {
       ...m, elements: keep.map((i) => m.elements[i]), numbers, positions: f.positions, charge: f.charge,
-      fragments: two ? fragments : new Uint8Array(keep.length), nFragments: two ? 2 : 1, parts: two ? m.parts : [m.parts?.[fragments[0]] ?? 'molecule'],
       electrons: numbers.reduce((e, z) => e + VALENCE[z], 0) - f.charge,
     };
     state.unpaired = f.unpaired;
     state.result = null; // the orbitals of the smaller scene are new ones
     for (const k of ['t', 'etot', 'epot']) md.history[k] = []; // its energy is another energy
-    page.atomsChanged(two);
+    page.atomsChanged();
     setStatus(`${md.dropping} has flown 10 Å away from the rest and is taken out of the scene. “Reset” brings everything back.`);
     md.dropping = null;
   }
 
   // An agent has added or removed atoms: the scene is now what the world has, in its order, so
-  // that the indices the page uses (a molecule moved by hand, a piece left out) are the world's.
-  // Two fragments are drawn in two colours where they overlap; one, or more than two, in one.
+  // that the indices the page uses (a molecule moved by hand, a fragment left out) are the world's.
   function applyScene(f) {
-    const sc = f.scene, m = state.molecule, md = state.md, n = sc.ids.length;
-    const index = new Map(sc.ids.map((id, i) => [id, i])), frag = new Int32Array(n).fill(-1);
-    const live = sc.fragments.filter((fr) => fr.atoms.some((id) => index.has(id)));
-    live.forEach((fr, k) => { for (const id of fr.atoms) if (index.has(id) && frag[index.get(id)] < 0) frag[index.get(id)] = k; });
-    const two = live.length === 2, numbers = sc.elements.map((el) => NUMBERS[el]);
+    const sc = f.scene, m = state.molecule, md = state.md;
+    const numbers = sc.elements.map((el) => NUMBERS[el]);
     state.molecule = {
       ...m, elements: [...sc.elements], numbers, positions: f.positions, charge: sc.charge,
-      fragments: two ? Uint8Array.from(frag, (k) => (k === 1 ? 1 : 0)) : new Uint8Array(n), nFragments: two ? 2 : 1, parts: live.map((fr) => fr.name),
       electrons: numbers.reduce((e, z) => e + VALENCE[z], 0) - sc.charge,
     };
     state.unpaired = sc.unpaired;
     state.result = null; // the orbitals of another set of atoms are new ones
     for (const k of ['t', 'etot', 'epot']) md.history[k] = []; // its energy is another energy
-    page.atomsChanged(two);
+    page.atomsChanged();
     md.extent = Math.max(md.extent, 1.3 * (farthest(f.positions) + 1));
   }
 
@@ -125,14 +120,13 @@ export function createRun(page) {
     };
     engine.md('init', {
       session: state.md.session, numbers: m.numbers, positions: p, charge: m.charge, unpaired: state.unpaired,
-      fragments: Array.from(m.fragments), names: m.parts ?? ['molecule'],
       etemp: state.settings.etemp, params: mdParams(), speed: state.settings.speed, wall: wallSent(),
       seed: page.seed ?? (Math.random() * 2 ** 31) | 0,
     });
   }
 
   // The positions of a frame as the view has them: less the point it looks at, the middle of the
-  // nuclei, approached gradually so that a jump (a piece left out, a molecule moved by hand)
+  // nuclei, approached gradually so that a jump (a fragment left out, a molecule moved by hand)
   // becomes a glide. While a molecule is being dragged the point stays, so that the picture
   // does not slide away under the cursor. The wall stays where it is in the world and is drawn
   // where it is.
@@ -182,6 +176,10 @@ export function createRun(page) {
       setStatus(`At ${when} fs the calculation of the electrons had gone over to another solution: the energy was ${off} kcal/mol from what the forces say. It was started again from scratch and the run goes on, but what ran just before this may be wrong.`, true);
     }
     if (f.positions) f.positions = viewOf(f.positions);
+    // What fragments the atoms of this frame are in, as the engine reads them. It is taken
+    // before the atoms of the scene change, so that the two never disagree on how many
+    // atoms there are.
+    if (f.fragmentOf) md.fragmentOf = f.fragmentOf;
     if (f.kept) applyDrop(f);
     if (f.scene) applyScene(f);
     Object.assign(md, { time: f.time, steps: f.steps, epot: f.epot, ekin: f.ekin, etot: f.etot, temperature: f.temperature, rate: f.rate });
@@ -191,7 +189,7 @@ export function createRun(page) {
       if (hist.t.length > 1500) for (const k of ['t', 'etot', 'epot']) hist[k] = hist[k].filter((_, i) => i % 2 === 0); // keep it light
     }
     page.chart(hist);
-    if (!state.settings.wall) followPieces(f);
+    if (!state.settings.wall) followFragments(f);
     if (f.result?.coeff) { f.result.ms = 0; page.showFrame(f.positions, f.result); }
     if (f.kept || f.scene) { page.select(firstShown(state.result)); page.runChanged(); }
     page.info();
@@ -216,7 +214,7 @@ export function createRun(page) {
     },
     wall(on) {
       state.settings.wall = on;
-      // put back about where the view looks, around pieces that have gone far: the wall must not
+      // put back about where the view looks, around fragments that have gone far: the wall must not
       // slam them inwards
       if (state.md && on) {
         state.md.wallCenter = [...state.md.origin];

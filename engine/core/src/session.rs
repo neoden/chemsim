@@ -385,9 +385,9 @@ fn listed(introduction: &str, names: &[String]) -> String {
     }
 }
 
-/// The formulas of the pieces the world is in, by the bonds given.
+/// The formulas of the fragments the world is in, by the bonds given.
 fn composition_of(world: &World, bonds: &BondGraph) -> String {
-    composition(&world.atoms, &bonds.pieces(&world.atoms))
+    composition(&world.atoms, &bonds.fragments(&world.atoms))
 }
 
 /// The events that tell how the bonds and the composition of the world have changed since
@@ -545,7 +545,7 @@ impl Session {
     /// taken, and happens there if its condition holds already.
     ///
     /// Refused: a name an event of this run has (waiting or happened), an `after` that
-    /// names no event of this run, an atom or a fragment the world does not have.
+    /// names no event of this run, an atom the world does not have.
     pub fn watch(&mut self, event: NamedEvent) -> Result<()> {
         let known = self.event_names();
         let is_known = |name: &str| known.iter().any(|known| known == name);
@@ -1211,7 +1211,7 @@ pub(crate) mod tests {
     fn gap(session: &mut Session) -> f64 {
         let answer = session
             .observe(&query(
-                json!({ "query": "distance", "from": "left", "to": "right" }),
+                json!({ "query": "distance", "from": ["H1", "H2"], "to": ["H3", "H4"] }),
             ))
             .unwrap();
         answer.written()["amount"].as_f64().unwrap()
@@ -1219,7 +1219,7 @@ pub(crate) mod tests {
 
     fn push_left_at_right() -> Action {
         action(
-            json!({ "action": "push", "what": "left", "toward": "right", "energy": kcal_mol(3) }),
+            json!({ "action": "push", "what": ["H1", "H2"], "toward": ["H3", "H4"], "energy": kcal_mol(3) }),
         )
     }
 
@@ -1477,11 +1477,12 @@ pub(crate) mod tests {
     #[test]
     fn a_setup_that_cannot_be_carried_out_is_refused_with_the_place() {
         let mut scenario = two_hydrogens();
-        scenario["setup"][1]["as"] = json!("left");
+        scenario["setup"][1]["center"] = scenario["setup"][0]["center"].clone();
         let error = start_with(&scenario, &[]).err().unwrap();
-        assert_eq!(
-            error.message,
-            "setup[1]: add: two fragments are called left, or differ only by case"
+        assert!(
+            error.message.starts_with("setup[1]: add: "),
+            "{}",
+            error.message
         );
     }
 
@@ -1543,7 +1544,7 @@ pub(crate) mod tests {
         scenario["events"] = json!([
             {
                 "name": "impossible", "pause": true,
-                "when": { "ask": { "query": "distance", "from": "left", "to": "right" }, "below": angstrom(0.01) }
+                "when": { "ask": { "query": "distance", "from": ["H1", "H2"], "to": ["H3", "H4"] }, "below": angstrom(0.01) }
             },
             {
                 // The two atoms are bonded from the start: it has held for 3 fs at 3 fs.
@@ -1683,12 +1684,12 @@ pub(crate) mod tests {
         // The atoms and fragments it asks about are those of the world as it is.
         let close = json!({
             "name": "close", "pause": true,
-            "when": { "ask": { "query": "distance", "from": "lefft", "to": "right" }, "below": angstrom(1) }
+            "when": { "ask": { "query": "distance", "from": "lefft", "to": ["H3", "H4"] }, "below": angstrom(1) }
         });
         let slip = watch(&mut session, close).unwrap_err();
         assert!(
             slip.message.starts_with(
-                "event \"close\".when: \"lefft\" is neither an atom nor a fragment of the world."
+                "event \"close\".when: \"lefft\" is not an atom of the world. Atoms are named by"
             ),
             "{}",
             slip.message
@@ -1743,19 +1744,22 @@ pub(crate) mod tests {
     #[test]
     fn an_event_about_what_the_world_does_not_have_does_not_start() {
         let mut scenario = two_hydrogens();
-        // "lefft" is a slip of the pen: the world has "left".
+        // "lefft" is a slip of the pen: the world has ["H1", "H2"].
         scenario["events"] = json!([
             time_is_up(20),
             {
                 "name": "close", "pause": true,
-                "when": { "ask": { "query": "distance", "from": "lefft", "to": "right" }, "below": angstrom(1) }
+                "when": { "ask": { "query": "distance", "from": "lefft", "to": ["H3", "H4"] }, "below": angstrom(1) }
             }
         ]);
         // Whoever starts it is told: there is no run that waits for what never comes.
         let refused = start_with(&scenario, &[]).err().unwrap();
-        assert_eq!(
-            refused.message,
-            "events[1].when: \"lefft\" is neither an atom nor a fragment of the world."
+        assert!(
+            refused
+                .message
+                .starts_with("events[1].when: \"lefft\" is not an atom of the world."),
+            "{}",
+            refused.message
         );
     }
 
@@ -1766,7 +1770,7 @@ pub(crate) mod tests {
         scenario["model"]["dynamics"]["thermostat"] = json!(null);
         scenario["setup"].as_array_mut().unwrap().pop();
         let thermal = json!({
-            "ask": { "query": "collision", "of": "left", "with": "right" }, "field": "thermal", "above": kcal_mol(0)
+            "ask": { "query": "collision", "of": ["H1", "H2"], "with": ["H3", "H4"] }, "field": "thermal", "above": kcal_mol(0)
         });
         scenario["events"] = json!([
             { "name": "warm", "pause": false, "when": thermal },
@@ -1775,7 +1779,7 @@ pub(crate) mod tests {
                 // At rest the two aim nowhere: there is no impact parameter either.
                 "name": "aimed", "pause": false,
                 "when": {
-                    "ask": { "query": "collision", "of": "left", "with": "right" }, "field": "impact",
+                    "ask": { "query": "collision", "of": ["H1", "H2"], "with": ["H3", "H4"] }, "field": "impact",
                     "below": angstrom(1)
                 }
             },
@@ -1841,7 +1845,7 @@ pub(crate) mod tests {
         // The same from an agent is refused, says it is no mistake, and the run goes on.
         let mut session = start(&two_hydrogens());
         let nothing_there =
-            json!({ "action": "remove", "what": { "bonded_to": "left" }, "charge": 0 });
+            json!({ "action": "remove", "what": { "bonded_to": ["H1", "H2"] }, "charge": 0 });
         let refused = session
             .intervene(&action(nothing_there), "ai", false)
             .unwrap_err();
@@ -1858,11 +1862,11 @@ pub(crate) mod tests {
         let near = json!({ "ask": { "query": "distance", "from": "H1", "to": "H5" }, "below": angstrom(1) });
         // A charge by an atom that is not among those asked about is not there either.
         let no_charge =
-            json!({ "ask": { "query": "charges", "of": "left" }, "field": "H3", "below": 5 });
+            json!({ "ask": { "query": "charges", "of": ["H1", "H2"] }, "field": "H3", "below": 5 });
         scenario["events"] = json!([]);
         let mut session = start(&scenario);
         let third = action(json!({
-            "action": "add", "as": "third", "center": angstrom([0, 8, 0]),
+            "action": "add", "center": angstrom([0, 8, 0]),
             "molecule": { "charge": 0, "elements": ["H", "H"],
             "positions": angstrom([[0.0, 0.0, 0.0], [0.74, 0.0, 0.0]]) }
         }));
@@ -1883,7 +1887,7 @@ pub(crate) mod tests {
             session.watch(event).unwrap();
         }
         // The molecule the events ask about leaves before they are first looked at.
-        let leave = action(json!({ "action": "remove", "what": "third", "charge": 0 }));
+        let leave = action(json!({ "action": "remove", "what": ["H5", "H6"], "charge": 0 }));
         session.intervene(&leave, "ai", false).unwrap();
         run_until_it_stops(&mut session);
 
@@ -1971,7 +1975,7 @@ pub(crate) mod tests {
         assert_eq!(session.run().journal().last().unwrap().by, "ai");
 
         let at_nobody = action(
-            json!({ "action": "push", "what": "left", "toward": "nobody", "energy": kcal_mol(3) }),
+            json!({ "action": "push", "what": ["H1", "H2"], "toward": "nobody", "energy": kcal_mol(3) }),
         );
         assert!(session.intervene(&at_nobody, "ai", true).is_err());
         assert_eq!(
@@ -2018,7 +2022,7 @@ pub(crate) mod tests {
             .observe(&query(json!({ "query": "world" })))
             .unwrap()
             .written();
-        assert_eq!(world["fragments"][0]["name"], json!("left"));
+        assert_eq!(world["atoms"][0]["id"], json!("H1"));
     }
 
     #[test]
@@ -2035,7 +2039,7 @@ pub(crate) mod tests {
         assert!(matches!(read, Action::Add(_)), "{read:?}");
 
         // A molecule comes with its bonds: they did not form here, and are not events. That
-        // there is one piece more is.
+        // there is one fragment more is.
         let added = loaded.intervene(&read, "ai", false).unwrap();
         let kinds: Vec<Value> = added
             .events
@@ -2146,21 +2150,21 @@ pub(crate) mod tests {
         // A run with every kind of resolved action in its journal.
         let mut session = start(&two_hydrogens());
         let actions = [
-            json!({ "action": "push", "what": "left", "toward": "right", "energy": kcal_mol(3) }),
+            json!({ "action": "push", "what": ["H1", "H2"], "toward": ["H3", "H4"], "energy": kcal_mol(3) }),
             json!({
-                "action": "place", "what": "right",
-                "at": { "from": "left", "distance": angstrom(4) }
+                "action": "place", "what": ["H3", "H4"],
+                "at": { "from": ["H1", "H2"], "distance": angstrom(4) }
             }),
             json!({
-                "action": "orient", "what": "right",
-                "axis": { "from": "H3", "to": "H4" }, "toward": "left"
+                "action": "orient", "what": ["H3", "H4"],
+                "axis": { "from": "H3", "to": "H4" }, "toward": ["H1", "H2"]
             }),
             json!({
-                "action": "add", "as": "third", "center": angstrom([0, 9, 0]),
+                "action": "add", "center": angstrom([0, 9, 0]),
                 "molecule": { "charge": 0, "elements": ["H", "H"],
                 "positions": angstrom([[0.0, 0.0, 0.0], [0.74, 0.0, 0.0]]) }
             }),
-            json!({ "action": "remove", "what": "third", "charge": 0 }),
+            json!({ "action": "remove", "what": ["H5", "H6"], "charge": 0 }),
             json!({ "action": "set", "thermostat": { "temperature": kelvin(350) } }),
         ];
         for written in actions {
@@ -2482,11 +2486,11 @@ pub(crate) mod tests {
         let setup = scenario["setup"].as_array_mut().unwrap();
         let thermalize = setup.pop().unwrap();
         setup.push(json!({
-            "action": "add", "molecule": "h2", "as": "third",
+            "action": "add", "molecule": "h2",
             "center": angstrom([0, 8, 0])
         }));
         setup.push(json!({
-            "action": "remove", "what": "third", "charge": 0
+            "action": "remove", "what": ["H5", "H6"], "charge": 0
         }));
         setup.push(thermalize);
         scenario
@@ -2560,7 +2564,6 @@ pub(crate) mod tests {
             json!(["H7", "H8"]),
             "H5 and H6 are not given again"
         );
-        assert_eq!(report["fragment"], json!("h2_1"), "named by its formula");
         let asked = loaded
             .observe(&query(
                 json!({ "query": "distance", "from": "H1", "to": "H6" }),
@@ -2588,7 +2591,7 @@ pub(crate) mod tests {
         assert!(session.potential_energy().is_some());
 
         let moved = action(json!({
-            "action": "place", "what": "right", "at": { "from": "left", "distance": angstrom(4) }
+            "action": "place", "what": ["H3", "H4"], "at": { "from": ["H1", "H2"], "distance": angstrom(4) }
         }));
         session.intervene(&moved, "ai", false).unwrap();
         assert!(

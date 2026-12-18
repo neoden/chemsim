@@ -7,9 +7,7 @@
 use serde::Serialize;
 
 use super::resolved::{apply_resolved, ResolvedAction, ResolvedAtom};
-use super::{
-    Action, Add, Direction, Molecule, Orient, Place, PlaceTarget, Push, Remove, Shake, Thermalize,
-};
+use super::{Action, Add, Direction, Orient, Place, PlaceTarget, Push, Remove, Shake, Thermalize};
 use crate::bonds::{bond_changes, bonding_distance_angstrom, formula, BondGraph};
 use crate::calculator::Calculators;
 use crate::error::{require, require_of_the_world, Error, Result};
@@ -28,7 +26,7 @@ use crate::vector::{
     add, angle_between, apply_matrix, best_rotation, centroid, cross, distance, dot, length,
     rotation_between, scale, subtract, unit, Vec3, ZERO,
 };
-use crate::world::{check_spin, is_valid_name, Atom, World};
+use crate::world::{check_spin, World};
 
 /// What an action came to.
 #[derive(Clone, Debug, PartialEq)]
@@ -93,7 +91,6 @@ const WORLD_UNPAIRED_NOW: Field = Field::required(
 
 /// How the report of `add` is written.
 pub const ADDED: &[Field] = &[
-    Field::required("fragment", Kind::Text, "the name of the new fragment"),
     Field::required(
         "atoms",
         Kind::List(&Kind::Text),
@@ -153,7 +150,8 @@ pub const THERMALIZED: &[Field] = &[Field::required(
 )];
 
 const SHAKEN_MOLECULE: &[Field] = &[
-    Field::required("molecule", Kind::Text, "the molecule, as it was named"),
+    Field::required("formula", Kind::Text, "the formula of the molecule"),
+    Field::required("atoms", Kind::List(&Kind::Text), "the ids of its atoms"),
     Field::required(
         "charge",
         Kind::Integer,
@@ -185,7 +183,6 @@ pub const SHAKEN: &[Field] = &[
 #[serde(untagged)]
 pub enum Report {
     Added {
-        fragment: String,
         atoms: Vec<String>,
         /// The charge and the unpaired electrons the world has now.
         world_charge: i64,
@@ -226,7 +223,8 @@ pub enum Report {
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ShakenMolecule {
-    pub molecule: String,
+    pub formula: String,
+    pub atoms: Vec<String>,
     pub charge: i64,
     pub unpaired: i64,
 }
@@ -375,10 +373,6 @@ impl Performing<'_> {
         })?;
 
         let ids = new_atom_ids(self.world, elements);
-        let fragment_name = match &action.fragment_name {
-            Some(name) => name.clone(),
-            None => free_fragment_name(self.world, molecule, &ids),
-        };
         let world_charge = self.world.charge + molecule.charge;
         let world_unpaired = self.world.unpaired + fewest_unpaired(elements, molecule.charge);
 
@@ -404,7 +398,6 @@ impl Performing<'_> {
             })
             .collect();
         self.emit(ResolvedAction::Add {
-            fragment_name: fragment_name.clone(),
             atoms,
             positions: Length::bohr(positions),
             world_charge,
@@ -421,7 +414,6 @@ impl Performing<'_> {
         };
         // The report always says what the atoms were called: the caller did not choose.
         Ok(Some(Report::Added {
-            fragment: fragment_name,
             atoms: ids,
             world_charge,
             world_unpaired,
@@ -772,7 +764,8 @@ impl Performing<'_> {
             new_positions.extend(laid_back.positions);
             new_velocities.extend(laid_back.velocities);
             shaken.push(ShakenMolecule {
-                molecule: name.clone(),
+                formula: formula(&self.world.atoms, atoms),
+                atoms: self.world.ids_of(atoms),
                 charge: state.0,
                 unpaired: state.1,
             });
@@ -968,8 +961,8 @@ fn number_in_id(id: &str, symbol: &str) -> Option<u64> {
     id.strip_prefix(symbol)?.parse().ok()
 }
 
-/// Whether a name is taken in the world, by an atom (one that left included) or a fragment.
-/// A name that differs from one of theirs only by case is taken too.
+/// Whether an id is taken in the world, by an atom (one that left included). An id that
+/// differs from one of theirs only by case is taken too.
 fn name_is_taken(world: &World, name: &str) -> bool {
     world.name_like(name).is_some()
 }
@@ -995,45 +988,6 @@ fn new_atom_ids(world: &World, elements: &[Element]) -> Vec<String> {
         ids.push(format!("{symbol}{number}"));
     }
     ids
-}
-
-/// A name for a new fragment that nothing in the world has: the name of the molecule, or its
-/// formula in small letters, with a number: `nh3_1`, then `nh3_2`.
-///
-/// The number is always there. A formula alone would be an atom's name but for its case
-/// (`h2` beside the atom `H2`), and a name that is sometimes numbered is harder to foresee
-/// than one that always is.
-fn free_fragment_name(world: &World, molecule: &Molecule, new_ids: &[String]) -> String {
-    let given = molecule.name.as_deref().filter(|name| is_valid_name(name));
-    let base = match given {
-        Some(name) => name.to_string(),
-        None => {
-            let atoms: Vec<Atom> = molecule
-                .elements
-                .iter()
-                .map(|element| Atom {
-                    id: String::new(),
-                    element: *element,
-                    gone: false,
-                })
-                .collect();
-            let everyone: Vec<usize> = (0..atoms.len()).collect();
-            formula(&atoms, &everyone).to_lowercase()
-        }
-    };
-    let is_free = |name: &str| {
-        let is_a_new_atom = new_ids.iter().any(|id| id.eq_ignore_ascii_case(name));
-        !name_is_taken(world, name) && !is_a_new_atom
-    };
-
-    let mut number = 1;
-    loop {
-        let name = format!("{base}_{number}");
-        if is_free(&name) {
-            return name;
-        }
-        number += 1;
-    }
 }
 
 /// The direction to push in so as to pass `impact` from the other's centre. Lengths are in
@@ -1158,8 +1112,8 @@ mod tests {
         let outcome = act(
             &mut world,
             json!({
-                "action": "place", "what": "bh3", "anchor": "B1",
-                "at": { "from": "N1", "along": { "lone_pair_of": "nh3" }, "distance": angstrom(2.5) }
+                "action": "place", "what": { "fragment_of": "B1" }, "anchor": "B1",
+                "at": { "from": "N1", "along": { "lone_pair_of": "N1" }, "distance": angstrom(2.5) }
             }),
         )
         .unwrap();
@@ -1186,7 +1140,7 @@ mod tests {
         act(
             &mut world,
             json!({
-                "action": "place", "what": "bh3", "anchor": "B1",
+                "action": "place", "what": { "fragment_of": "B1" }, "anchor": "B1",
                 "at": {
                     "from": "N1", "along": { "from": "B1", "to": "N1" }, "distance": angstrom(4)
                 }
@@ -1210,8 +1164,8 @@ mod tests {
     /// Borane put 1.66 Å from the nitrogen, where the two bond.
     fn place_borane_at_bonding_distance(may_bond: bool) -> Value {
         json!({
-            "action": "place", "what": "bh3", "anchor": "B1", "may_bond": may_bond,
-            "at": { "from": "N1", "along": { "lone_pair_of": "nh3" }, "distance": angstrom(1.66) }
+            "action": "place", "what": { "fragment_of": "B1" }, "anchor": "B1", "may_bond": may_bond,
+            "at": { "from": "N1", "along": { "lone_pair_of": "N1" }, "distance": angstrom(1.66) }
         })
     }
 
@@ -1264,7 +1218,7 @@ mod tests {
         // Moving the borane away does not make the engine forget that bond.
         act(
             &mut world,
-            json!({ "action": "place", "what": "bh3", "at": angstrom([8, 0, 0]) }),
+            json!({ "action": "place", "what": { "fragment_of": "B1" }, "at": angstrom([8, 0, 0]) }),
         )
         .unwrap();
         assert!(world.bonds().has(0, 1));
@@ -1275,18 +1229,18 @@ mod tests {
         // Two turns to aim two molecules at each other: the lone pair of ammonia at borane,
         // then the normal of borane at the nitrogen. The second turns borane about its
         // middle, which in a borane that is not quite symmetric is not the boron.
-        let lone_pair = json!({ "lone_pair_of": "nh3" });
-        let angle_to = |world: &mut World, target: &str| {
+        let lone_pair = json!({ "lone_pair_of": "N1" });
+        let angle_to = |world: &mut World, target: Value| {
             let query = json!({ "query": "axis_angle", "axis": lone_pair, "to": target });
             measure(world, query)
         };
         let aim_borane = json!({
-            "action": "orient", "what": "bh3", "axis": { "normal_of": "bh3" }, "toward": "N1",
+            "action": "orient", "what": { "fragment_of": "B1" }, "axis": { "normal_of": { "fragment_of": "B1" } }, "toward": "N1",
             "may_bond": true
         });
-        let aim_ammonia_at = |target: &str| {
+        let aim_ammonia_at = |target: Value| {
             json!({
-                "action": "orient", "what": "nh3", "axis": lone_pair, "toward": target,
+                "action": "orient", "what": { "fragment_of": "N1" }, "axis": lone_pair, "toward": target,
                 "may_bond": true
             })
         };
@@ -1307,16 +1261,16 @@ mod tests {
         act(&mut at_the_atom, stretch.clone()).unwrap();
         act(&mut at_the_atom, tilt.clone()).unwrap();
         let nitrogen_before = at_the_atom.positions[0];
-        act(&mut at_the_atom, aim_ammonia_at("B1")).unwrap();
+        act(&mut at_the_atom, aim_ammonia_at(json!("B1"))).unwrap();
         assert_eq!(
             at_the_atom.positions[0], nitrogen_before,
             "the lone pair starts at the nitrogen, which stays"
         );
-        assert!(angle_to(&mut at_the_atom, "B1") < 1e-4);
+        assert!(angle_to(&mut at_the_atom, json!("B1")) < 1e-4);
         let boron_before = at_the_atom.positions[4];
         act(&mut at_the_atom, aim_borane.clone()).unwrap();
         assert_ne!(at_the_atom.positions[4], boron_before, "the boron moved");
-        let off = angle_to(&mut at_the_atom, "B1");
+        let off = angle_to(&mut at_the_atom, json!("B1"));
         assert!(off > 0.05 && off < 5.0, "{off} deg off the boron");
 
         // Aimed at borane as a whole: its middle stays through the second turn, and so does
@@ -1324,9 +1278,13 @@ mod tests {
         let mut at_the_whole = ammonia_and_borane();
         act(&mut at_the_whole, stretch).unwrap();
         act(&mut at_the_whole, tilt).unwrap();
-        act(&mut at_the_whole, aim_ammonia_at("bh3")).unwrap();
+        act(
+            &mut at_the_whole,
+            aim_ammonia_at(json!({ "fragment_of": "B1" })),
+        )
+        .unwrap();
         act(&mut at_the_whole, aim_borane).unwrap();
-        let off = angle_to(&mut at_the_whole, "bh3");
+        let off = angle_to(&mut at_the_whole, json!({ "fragment_of": "B1" }));
         assert!(off < 1e-4, "{off} deg off the middle of borane");
     }
 
@@ -1336,7 +1294,7 @@ mod tests {
         let outcome = act(
             &mut world,
             json!({
-                "action": "orient", "what": "nh3", "axis": { "from": "N1", "to": "H1" }, "toward": "B1"
+                "action": "orient", "what": { "fragment_of": "N1" }, "axis": { "from": "N1", "to": "H1" }, "toward": "B1"
             }),
         )
         .unwrap();
@@ -1363,7 +1321,7 @@ mod tests {
         let error = act(
             &mut world,
             json!({
-                "action": "orient", "what": "nh3", "axis": { "from": "N1", "to": "H1" }, "toward": "B1",
+                "action": "orient", "what": { "fragment_of": "N1" }, "axis": { "from": "N1", "to": "H1" }, "toward": "B1",
                 "roll": { "atom": { "bonded_to": "N1", "element": "H" }, "toward": "B1" }
             }),
         )
@@ -1386,7 +1344,7 @@ mod tests {
         let outcome = act(
             &mut world,
             json!({
-                "action": "push", "what": "nh3", "toward": "bh3",
+                "action": "push", "what": { "fragment_of": "N1" }, "toward": { "fragment_of": "B1" },
                 "energy": kcal_mol(5), "impact": angstrom(0.5), "side": "H4"
             }),
         )
@@ -1430,7 +1388,7 @@ mod tests {
         let outcome = act(
             &mut world,
             json!({
-                "action": "push", "what": "nh3", "toward": "bh3", "energy": kcal_mol(0)
+                "action": "push", "what": { "fragment_of": "N1" }, "toward": { "fragment_of": "B1" }, "energy": kcal_mol(0)
             }),
         )
         .unwrap();
@@ -1476,17 +1434,20 @@ mod tests {
         let outcome = act(
             &mut world,
             json!({
-                "action": "add", "molecule": water, "as": "h2o", "center": angstrom([0, 6, 0])
+                "action": "add", "molecule": water, "center": angstrom([0, 6, 0])
             }),
         )
         .unwrap();
         assert_eq!(world.atom_count(), 11);
         let report = report_of(&outcome);
-        assert_eq!(report["fragment"], json!("h2o"));
         assert_eq!(report["atoms"], json!(["O1", "H7", "H8"]));
+        assert!(
+            report.get("fragment").is_none(),
+            "what was added has no name"
+        );
         let centre = measure(
             &mut world,
-            json!({ "query": "distance", "from": "h2o", "to": angstrom([0, 6, 0]) }),
+            json!({ "query": "distance", "from": { "fragment_of": "O1" }, "to": angstrom([0, 6, 0]) }),
         );
         assert!(
             centre < 1e-9,
@@ -1495,20 +1456,14 @@ mod tests {
 
         let removed = act(
             &mut world,
-            json!({ "action": "remove", "what": "h2o", "charge": 0 }),
+            json!({ "action": "remove", "what": { "fragment_of": "O1" }, "charge": 0 }),
         )
         .unwrap();
         assert_eq!(report_of(&removed)["removed"], json!(["O1", "H7", "H8"]));
         assert_eq!(world.present_count(), 8);
         assert_eq!(world.atom_count(), 11, "the water is still listed, as gone");
 
-        // What is gone is not found by what it was, and is named as gone by its id.
-        let nothing = act(
-            &mut world,
-            json!({ "action": "thermalize", "what": "h2o", "temperature": kelvin(300), "seed": 1 }),
-        )
-        .unwrap_err();
-        assert_eq!(nothing.message, "thermalize: \"h2o\" matches no atom");
+        // What is gone is named as gone by its id.
         let gone = act(
             &mut world,
             json!({ "action": "thermalize", "what": "O1", "temperature": kelvin(300), "seed": 1 }),
@@ -1539,19 +1494,13 @@ mod tests {
     }
 
     #[test]
-    fn the_engine_names_new_atoms_and_fragments() {
+    fn the_engine_names_new_atoms() {
         let mut world = ammonia_and_borane();
         let first = report_of(&act(&mut world, hydrogen_atom_at(9.0)).unwrap());
         assert_eq!(first["atoms"], json!(["H7"]), "the world has H1 to H6");
-        assert_eq!(
-            first["fragment"],
-            json!("h_1"),
-            "the formula in small letters, with a number"
-        );
 
         let second = report_of(&act(&mut world, hydrogen_atom_at(12.0)).unwrap());
         assert_eq!(second["atoms"], json!(["H8"]));
-        assert_eq!(second["fragment"], json!("h_2"));
 
         // A name is given once: an atom that left keeps its own.
         act(
@@ -1562,13 +1511,14 @@ mod tests {
         let third = report_of(&act(&mut world, hydrogen_atom_at(12.0)).unwrap());
         assert_eq!(third["atoms"], json!(["H9"]));
 
+        // What is added cannot be given a name: the atoms the report lists are its name.
         let mut named = hydrogen_atom_at(15.0);
-        named["molecule"]["name"] = json!("radical");
-        let fourth = report_of(&act(&mut world, named).unwrap());
-        assert_eq!(
-            fourth["fragment"],
-            json!("radical_1"),
-            "the molecule's own name"
+        named["as"] = json!("radical");
+        let error = act(&mut world, named).unwrap_err();
+        assert!(
+            error.message.contains("unknown field `as`"),
+            "{}",
+            error.message
         );
 
         let mut ids_given = hydrogen_atom_at(18.0);
@@ -1628,7 +1578,7 @@ mod tests {
         // have two unpaired electrons.
         let mut world = ammonia_and_borane();
         act(&mut world, json!({ "action": "set", "world_unpaired": 2 })).unwrap();
-        let first_molecule = json!("bh3");
+        let first_molecule = json!({ "fragment_of": "B1" });
 
         // Not said, a molecule with an even number of electrons takes none along.
         let mut not_said = world.clone();
@@ -1732,14 +1682,14 @@ mod tests {
         let reading = Reading::of(&mut world);
         assert!(reading.bonds.has(0, 1) && reading.bonds.has(0, 2));
         assert!(!reading.bonds.has(0, 3), "the atom that left has no bonds");
-        assert_eq!(reading.pieces.list.len(), 2);
+        assert_eq!(reading.fragments.list.len(), 2);
     }
 
     #[test]
     fn shake_is_told_the_charges_of_its_molecules() {
         let shake = |extra: Value| {
             let mut action = json!({
-                "action": "shake", "molecules": ["nh3", "bh3"],
+                "action": "shake", "molecules": [{ "fragment_of": "N1" }, { "fragment_of": "B1" }],
                 "temperature": kelvin(300), "duration": fs(5), "seed": 1
             });
             for (key, value) in extra.as_object().unwrap() {
@@ -1774,12 +1724,12 @@ mod tests {
         );
         let centre_before = measure(
             &mut world,
-            json!({ "query": "distance", "from": "nh3", "to": "bh3" }),
+            json!({ "query": "distance", "from": { "fragment_of": "N1" }, "to": { "fragment_of": "B1" } }),
         );
         let outcome = act(
             &mut world,
             json!({
-                "action": "shake", "molecules": ["nh3", "bh3"],
+                "action": "shake", "molecules": [{ "fragment_of": "N1" }, { "fragment_of": "B1" }],
             "temperature": kelvin(300), "duration": fs(50), "seed": 1
             }),
         )
@@ -1787,8 +1737,8 @@ mod tests {
         assert_eq!(
             report_of(&outcome)["shaken"],
             json!([
-                { "molecule": "nh3", "charge": 0, "unpaired": 0 },
-                { "molecule": "bh3", "charge": 0, "unpaired": 0 }
+                { "formula": "H3N", "atoms": ["N1", "H1", "H2", "H3"], "charge": 0, "unpaired": 0 },
+                { "formula": "BH3", "atoms": ["B1", "H4", "H5", "H6"], "charge": 0, "unpaired": 0 }
             ])
         );
         assert_eq!(outcome.resolved[0].name(), "set_state");
@@ -1801,13 +1751,13 @@ mod tests {
         // The centroids move only as far as the inner geometry changed.
         let centre_after = measure(
             &mut world,
-            json!({ "query": "distance", "from": "nh3", "to": "bh3" }),
+            json!({ "query": "distance", "from": { "fragment_of": "N1" }, "to": { "fragment_of": "B1" } }),
         );
         assert!((centre_after - centre_before).abs() < 0.2);
 
         let mut again = ammonia_and_borane();
         let the_same_shake = json!({
-            "action": "shake", "molecules": ["nh3", "bh3"],
+            "action": "shake", "molecules": [{ "fragment_of": "N1" }, { "fragment_of": "B1" }],
             "temperature": kelvin(300), "duration": fs(50), "seed": 1
         });
         act(&mut again, the_same_shake).unwrap();
@@ -1822,7 +1772,7 @@ mod tests {
         let mut world = ammonia_and_borane();
         let before = world.positions.clone();
         let anchored_elsewhere = json!({
-            "action": "place", "what": "bh3", "anchor": "N1",
+            "action": "place", "what": { "fragment_of": "B1" }, "anchor": "N1",
             "at": { "from": "H1", "distance": angstrom(4) }
         });
         let error = act(&mut world, anchored_elsewhere).unwrap_err();
@@ -1860,13 +1810,15 @@ mod tests {
         let outcome = act(&mut world, shake(json!([["N1", "H1", "H2", "H3"]]))).unwrap();
         assert_eq!(report_of(&outcome)["shaken"].as_array().unwrap().len(), 1);
 
-        let not_a_list = act(&mut world, shake(json!("nh3"))).unwrap_err().message;
+        let not_a_list = act(&mut world, shake(json!({ "fragment_of": "N1" })))
+            .unwrap_err()
+            .message;
         assert!(
             not_a_list.starts_with("shake: molecules is a list with one item for each molecule"),
             "{not_a_list}"
         );
-        let mut old_field = shake(json!(["nh3"]));
-        old_field["what"] = json!("nh3");
+        let mut old_field = shake(json!([{ "fragment_of": "N1" }]));
+        old_field["what"] = json!({ "fragment_of": "N1" });
         let message = act(&mut world, old_field).unwrap_err().message;
         assert!(
             message.starts_with("shake: unknown field `what`"),
@@ -1901,7 +1853,7 @@ mod tests {
         });
         let shake = |charges: Option<Value>| {
             let mut shake = json!({
-                "action": "shake", "molecules": ["nh3", "bh3"],
+                "action": "shake", "molecules": [{ "fragment_of": "N1" }, { "fragment_of": "B1" }],
                 "temperature": kelvin(300), "duration": fs(5), "seed": 1
             });
             if let Some(charges) = charges {
@@ -1922,8 +1874,8 @@ mod tests {
         assert_eq!(
             report_of(&outcome)["shaken"],
             json!([
-                { "molecule": "nh3", "charge": 0, "unpaired": 0 },
-                { "molecule": "bh3", "charge": 1, "unpaired": 1 }
+                { "formula": "H3N", "atoms": ["N1", "H1", "H2", "H3"], "charge": 0, "unpaired": 0 },
+                { "formula": "BH3", "atoms": ["B1", "H4", "H5", "H6"], "charge": 1, "unpaired": 1 }
             ])
         );
 

@@ -30,7 +30,7 @@
 //! - [`select`]: how atoms, points and axes are named without knowing atom numbers.
 //! - [`shape`], [`fields`]: the tables that say what can be written to the engine, by which
 //!   it is read, described to an agent as a schema, and documented.
-//! - [`bonds`]: which atoms are bonded now, the pieces they form, and how that changes.
+//! - [`bonds`]: which atoms are bonded now, the fragments they form, and how that changes.
 //! - [`integrate`]: one time step of the nuclei, the thermostat, the wall, temperature.
 //! - [`calculator`]: what gives energies and forces. A scenario names a kind of calculator
 //!   and gives it its settings; the kinds are registered with the engine. `axtb_calculator`

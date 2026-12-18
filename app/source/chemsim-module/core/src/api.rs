@@ -5,7 +5,7 @@
 //! let mut host = Host::new(Engine::new());
 //! host.call("ai", "start", &json!({ "path": "scenario.json" }));
 //! host.call("ai", "query", &json!({ "ask": { "query": "distance", "from": "N1", "to": "B1" } }));
-//! host.call("ai", "act", &json!({ "do": { "action": "push", "what": "nh3", ... } }));
+//! host.call("ai", "act", &json!({ "do": { "action": "push", "what": { "fragment_of": "N1" }, ... } }));
 //! host.call("ai", "run", &json!({ "for": { "unit": "fs", "amount": 100 } }));
 //! ```
 //!
@@ -439,8 +439,9 @@ const DESCRIBED_ONE: &[Field] = &[
     Field::required(
         "example",
         Kind::Anything,
-        "arguments of the right form, written for a world of ammonia (`nh3`, `N1`) and \
-         borane (`bh3`, `B1`). The names of your world are in the query `world`",
+        "arguments of the right form, written for a world of ammonia (`N1` and three \
+         hydrogens) and borane (`B1` and three more). The ids of the atoms of your world are \
+         in the query `world`",
     ),
     Field::required("answers", Kind::Text, "what it answers, in a sentence"),
     Field::optional(
@@ -596,7 +597,7 @@ pub fn methods() -> Vec<Method> {
                 REPORT,
             ],
             reply: ACTED.to_vec(),
-            example: r#"{ "do": { "action": "push", "what": "nh3", "toward": "bh3", "energy": { "unit": "kcal_mol", "amount": 3 } } }"#,
+            example: r#"{ "do": { "action": "push", "what": { "fragment_of": "N1" }, "toward": { "fragment_of": "B1" }, "energy": { "unit": "kcal_mol", "amount": 3 } } }"#,
         },
         Method {
             name: "run",
@@ -1335,8 +1336,8 @@ it does not run by itself.
 `describe` is the reference. With nothing named it lists every name there is: the kinds of \
 query, the actions, the tools. For a name it says exactly how that is written, with an \
 example, and what it answers. Describe a kind of query or an action before you use it for \
-the first time. The examples are written for a world of ammonia and borane (`nh3`, `bh3`, \
-`N1`, `B1`): they show the form, and the names of your world are in the query `world`.
+the first time. The examples are written for a world of ammonia and borane (`N1`, \
+`B1`): they show the form, and the ids of your atoms are in the query `world`.
 
 Every amount is written with its unit: { \"unit\": \"A\", \"amount\": 3.2 }. Whatever is \
 refused says what is wrong and has `consequence`: `mistake` (change the request), `not_now` \
@@ -1390,15 +1391,21 @@ An atom has an id: the symbol of its element and a number, `N1`, `H3`. An id alw
 the same atom. An atom that was removed stays listed as gone and its id is never given
 again.
 
-A fragment is a name for the atoms that came into the world together: `nh3`. It is their
-history, not what they are now: after a reaction the atoms of a fragment may be in different
-molecules. The molecule an atom is in now is `{ \"piece_of\": \"N1\" }`.
+Nothing else in the world has a name: no molecule, no group of atoms. What the atoms are
+gathered into is read from the bonds as they are now. A fragment is the atoms that bonds
+join together: a molecule, an ion, a radical, or an atom on its own. The fragment an atom is
+in now is `{ \"fragment_of\": \"N1\" }`, and after a reaction the same words mean what the
+atom is in then. The query `fragments` lists them all, each with its formula and its atoms.
 
-Where atoms are wanted, a selector is written: a name, or an object that picks atoms by what
-they are now, or a list of these. Where a place is wanted, a point; where a direction, an
-axis. `describe` says which a query or an action takes, and how each is written.
+`add` reports the ids it gave the new atoms. Keep one of them: it is how you name what you
+added, as `{ \"fragment_of\": that atom }`.
 
-The query `world` lists the atoms and the fragments there are.",
+Where atoms are wanted, a selector is written: the id of an atom, or an object that picks
+atoms by what they are now, or a list of these. Where a place is wanted, a point; where a
+direction, an axis. `describe` says which a query or an action takes, and how each is
+written.
+
+The query `world` lists the atoms there are.",
     },
     HelpTopic {
         name: "quantities",
@@ -1456,9 +1463,9 @@ mod tests {
             "model": example_model_json(),
             "molecules": { "nh3": ammonia, "bh3": borane },
             "setup": [
-                { "action": "add", "molecule": "nh3", "as": "nh3", "center": angstrom([0, 0, 0]) },
+                { "action": "add", "molecule": "nh3", "center": angstrom([0, 0, 0]) },
                 {
-                    "action": "add", "molecule": "bh3", "as": "bh3",
+                    "action": "add", "molecule": "bh3",
                     "center": angstrom([3.2, 0.0, 0.0])
                 },
                 { "action": "thermalize", "temperature": kelvin(300), "seed": 7 }
@@ -1616,14 +1623,14 @@ mod tests {
         let mut session = session();
         let distance = query(
             &mut session,
-            json!({ "query": "distance", "from": "nh3", "to": "bh3" }),
+            json!({ "query": "distance", "from": { "fragment_of": "N1" }, "to": { "fragment_of": "B1" } }),
         );
         assert_eq!(distance["at"], json!({ "step": 0, "time": fs(0.0) }));
         assert_eq!(distance["answer"]["unit"], json!("A"));
         assert!((distance["answer"]["amount"].as_f64().unwrap() - 3.2).abs() < 1e-9);
 
         let push = json!({
-            "action": "push", "what": "nh3", "toward": "bh3", "energy": kcal_mol(3)
+            "action": "push", "what": { "fragment_of": "N1" }, "toward": { "fragment_of": "B1" }, "energy": kcal_mol(3)
         });
         let done = act(&mut session, push);
         assert_eq!(done["resolved"][0]["action"], json!("set_state"));
@@ -1632,7 +1639,7 @@ mod tests {
 
         // Without a report, when it is not wanted.
         let turn = json!({
-            "action": "orient", "what": "bh3", "axis": { "normal_of": "bh3" }, "toward": "N1"
+            "action": "orient", "what": { "fragment_of": "B1" }, "axis": { "normal_of": { "fragment_of": "B1" } }, "toward": "N1"
         });
         let without_report = json!({ "do": turn, "report": false });
         let turned = call(&mut session, "user", "act", &without_report);
@@ -1641,7 +1648,7 @@ mod tests {
 
         // An `add` may name a molecule of the scenario.
         let add = json!({
-            "action": "add", "molecule": "nh3", "as": "second", "center": angstrom([0, 9, 0])
+            "action": "add", "molecule": "nh3", "center": angstrom([0, 9, 0])
         });
         let added = act(&mut session, add);
         assert_eq!(added["report"]["atoms"], json!(["N2", "H7", "H8", "H9"]));
@@ -1650,7 +1657,7 @@ mod tests {
         let close = json!({
             "name": "close", "pause": true,
             "when": {
-                "ask": { "query": "distance", "from": "nh3", "to": "bh3" },
+                "ask": { "query": "distance", "from": { "fragment_of": "N1" }, "to": { "fragment_of": "B1" } },
                 "below": angstrom(1)
             }
         });
@@ -1669,7 +1676,10 @@ mod tests {
         assert_eq!(no_tool["consequence"], json!("mistake"));
         assert_eq!(no_tool["at"], json!({ "step": 0, "time": fs(0.0) }));
 
-        let no_kind = query(&mut session, json!({ "query": "weight", "of": "nh3" }));
+        let no_kind = query(
+            &mut session,
+            json!({ "query": "weight", "of": { "fragment_of": "N1" } }),
+        );
         assert!(message(&no_kind).starts_with("unknown query \"weight\"; known: world, "));
         let unnamed = query(&mut session, json!({ "from": "N1", "to": "B1" }));
         assert!(message(&unnamed).starts_with("a query is an object, { \"query\": kind"));
@@ -1704,7 +1714,7 @@ mod tests {
         assert!(message(&no_action).starts_with("unknown action \"fly\"; known: add, "));
         let wrong_unit = act(
             &mut session,
-            json!({ "action": "push", "what": "nh3", "toward": "bh3", "energy": angstrom(3) }),
+            json!({ "action": "push", "what": { "fragment_of": "N1" }, "toward": { "fragment_of": "B1" }, "energy": angstrom(3) }),
         );
         assert!(
             message(&wrong_unit).starts_with("push: energy: \"A\" is not a unit of energy"),
@@ -1714,7 +1724,7 @@ mod tests {
 
         let nobody = act(
             &mut session,
-            json!({ "action": "remove", "what": { "bonded_to": "nh3" }, "charge": 0 }),
+            json!({ "action": "remove", "what": { "bonded_to": { "fragment_of": "N1" } }, "charge": 0 }),
         );
         assert_eq!(nobody["consequence"], json!("not_now"), "{nobody}");
     }
@@ -1744,7 +1754,8 @@ mod tests {
         );
         assert_eq!(started["started"], json!(true), "{started}");
         assert_eq!(started["at"]["step"], json!(0));
-        assert_eq!(started["world"]["fragments"][0]["name"], json!("left"));
+        assert_eq!(started["world"]["atoms"][0]["id"], json!("H1"));
+        assert!(started["world"].get("fragments").is_none(), "{started}");
         assert_eq!(started["status"]["waiting_for"], json!(["time is up"]));
         // The parameters there are, as declared, with the values this run has.
         assert_eq!(
@@ -1753,7 +1764,7 @@ mod tests {
         );
         assert_eq!(started["parameters"]["seed_noise"]["value"], json!(1));
 
-        let between = json!({ "ask": { "query": "distance", "from": "left", "to": "right" } });
+        let between = json!({ "ask": { "query": "distance", "from": { "fragment_of": "H1" }, "to": { "fragment_of": "H3" } } });
         let distance = host.call("ai", "query", &between);
         assert!((distance["answer"]["amount"].as_f64().unwrap() - 4.0).abs() < 1e-9);
         host.call("ai", "run", &json!({ "for": fs(3) }));
@@ -1857,7 +1868,7 @@ mod tests {
         let close = json!({
             "name": "close", "pause": true,
             "when": {
-                "ask": { "query": "distance", "from": "nh3", "to": "bh3" },
+                "ask": { "query": "distance", "from": { "fragment_of": "N1" }, "to": { "fragment_of": "B1" } },
                 "below": angstrom(1)
             }
         });
@@ -2150,7 +2161,7 @@ mod tests {
         // It does not promise that an example can be sent unchanged: the names in one are
         // those of the world the examples are written for.
         assert!(!INTRODUCTION.contains("as it is"));
-        assert!(INTRODUCTION.contains("the names of your world are in the query `world`"));
+        assert!(INTRODUCTION.contains("the ids of your atoms are in the query `world`"));
 
         // Every topic it lists can be read, by the name it was listed under.
         for listed in first["topics"].as_array().unwrap() {

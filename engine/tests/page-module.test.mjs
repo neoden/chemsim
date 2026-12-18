@@ -53,7 +53,7 @@ check(typeof refused.error === 'string' && refused.consequence === 'mistake',
 const unicode = module.call('user', 'query', { ask: { query: 'distance', from: 'N1', to: 'Ångström' } });
 check(unicode.error?.includes('Ångström'), 'text that is not ASCII gets in and out whole', JSON.stringify(unicode));
 
-const axis = module.call('ai', 'query', { ask: { query: 'axis_direction', axis: { lone_pair_of: 'nh3' } } }).answer;
+const axis = module.call('ai', 'query', { ask: { query: 'axis_direction', axis: { lone_pair_of: 'N1' } } }).answer;
 check(axis?.direction?.length === 3 && axis.two_sided === false, 'the query `axis_direction` answers an axis', JSON.stringify(axis));
 
 // Two instances of one compiled module are two worlds, and run the same to the bit.

@@ -45,10 +45,6 @@ pub fn put_in_named_molecules(written: &Value, molecules: &NamedMolecules) -> Re
                          also be given outright, with its elements and positions"
                     ))
                 })?;
-                // The molecule keeps the name it was asked for by, unless it has one of its own:
-                // the fragment it is added as is called that by default.
-                let mut molecule = molecule.clone();
-                molecule.name.get_or_insert_with(|| name.to_string());
                 let molecule = serde_json::to_value(molecule).expect("a molecule is plain data");
                 replaced.insert("molecule".into(), molecule);
             }
@@ -81,23 +77,15 @@ mod tests {
         })
     }
 
-    /// The molecule as it is put in: with the name it was asked for by.
-    fn named_hydrogen() -> Value {
-        let mut molecule = hydrogen();
-        molecule["name"] = json!("h2");
-        molecule
-    }
-
     fn molecules() -> NamedMolecules {
         serde_json::from_value(json!({ "h2": hydrogen() })).unwrap()
     }
 
     #[test]
     fn a_name_is_replaced_by_the_molecule() {
-        let written = json!({ "action": "add", "molecule": "h2", "as": "left" });
+        let written = json!({ "action": "add", "molecule": "h2" });
         let replaced = put_in_named_molecules(&written, &molecules()).unwrap();
-        assert_eq!(replaced["molecule"], named_hydrogen());
-        assert_eq!(replaced["as"], json!("left"));
+        assert_eq!(replaced["molecule"], hydrogen());
     }
 
     #[test]
@@ -112,7 +100,7 @@ mod tests {
             json!({ "action": "remove", "what": "h2", "charge": 0 }),
             "only add is touched"
         );
-        assert_eq!(replaced[1]["molecule"], named_hydrogen());
+        assert_eq!(replaced[1]["molecule"], hydrogen());
     }
 
     #[test]

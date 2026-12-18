@@ -71,7 +71,7 @@ try {
   const help = json(await chemsim.help());
   const topics = help.topics?.map((one) => one.topic);
   note(`help() says what this is (${help.text?.length} characters) and lists the topics: ${topics?.join(', ')}`,
-    help.text.length < LIMIT && /`describe` is the reference/.test(help.text) && !/as it is/.test(help.text) && /names of your world/.test(help.text) && /help\(\{ topic: 'page' \}\)/.test(help.text)
+    help.text.length < LIMIT && /`describe` is the reference/.test(help.text) && !/as it is/.test(help.text) && /ids of your atoms/.test(help.text) && /help\(\{ topic: 'page' \}\)/.test(help.text)
       && topics.join(',') === 'run,names,quantities,page,camera,molecules' && help.topics.every((one) => one.title));
   const everyTopic = [];
   for (const topic of topics) everyTopic.push(json(await chemsim.help({ topic })));
@@ -112,9 +112,10 @@ try {
 
   const world = (await ask({ query: 'world' })).answer;
   const ids = world.atoms.map((atom) => atom.id);
-  const fragmentNames = world.fragments.map((fragment) => fragment.name);
-  note(`world: atoms ${ids.join(' ')}, fragments ${fragmentNames.join(', ')}`,
-    ids.includes('B1') && ids.includes('N1') && fragmentNames.join(',') === 'bh3_1,nh3_1' && world.charge === 0);
+  const fragmentsAtStart = (await ask({ query: 'fragments' })).answer;
+  const formulasAtStart = fragmentsAtStart.map((fragment) => fragment.formula);
+  note(`world: atoms ${ids.join(' ')}; it keeps no groups of atoms; the fragments now are ${formulasAtStart.join(', ')}`,
+    ids.includes('B1') && ids.includes('N1') && world.fragments === undefined && formulasAtStart.join(',') === 'BH3,H3N' && world.charge === 0);
   note('asking starts a paused run in the page', !!state.md && !state.md.running);
   const pageAtStart = json(await chemsim.page());
   note(`page(): ${short(pageAtStart)}`, pageAtStart.running === false && pageAtStart.pace === 'normal' && pageAtStart.ask_first === false);
@@ -130,10 +131,15 @@ try {
   const before = Array.from(state.molecule.positions);
   const framesBefore = state.frames;
   const startedAt = performance.now();
-  const lonePair = { lone_pair_of: 'nh3_1' };
-  const orient = { action: 'orient', what: 'nh3_1', axis: lonePair, toward: 'B1' };
+  const ammonia = { fragment_of: 'N1' };
+  const borane = { fragment_of: 'B1' };
+  const lonePair = { lone_pair_of: 'N1' };
+  // The same direction while N1 has no fourth bond, and still there when it has one.
+  const awayFromHydrogens = { from: { bonded_to: 'N1', element: 'H' }, to: 'N1' };
+  const orient = { action: 'orient', what: ammonia, axis: lonePair, toward: 'B1' };
+  const orientAgain = { action: 'orient', what: ammonia, axis: awayFromHydrogens, toward: 'B1' };
   const place = (distanceA) => ({
-    action: 'place', what: 'bh3_1', anchor: 'B1', at: { from: 'N1', along: lonePair, distance: angstrom(distanceA) },
+    action: 'place', what: borane, anchor: 'B1', at: { from: 'N1', along: lonePair, distance: angstrom(distanceA) },
   });
   const turned = await act(orient);
   const moved = await act(place(2.4));
@@ -148,11 +154,11 @@ try {
   await until(pageMoved, 5000);
   note('the page draws the moved molecules', pageMoved());
   note(`the feed says what the agent did: ${feedText().join(' | ')}`,
-    feedText().some((text) => /^turn nh3_1 so that the lone pair of nh3_1 points at B1/.test(text))
-      && feedText().some((text) => /^move bh3_1: B1 2\.40 Å from N1/.test(text))
+    feedText().some((text) => /^turn the fragment of N1 so that the lone pair of N1 points at B1/.test(text))
+      && feedText().some((text) => /^move the fragment of B1: B1 2\.40 Å from N1/.test(text))
       && feedText().some((text) => /^distance N1 B1 → /.test(text)));
   const captionElement = page.getElementById('agent-caption');
-  note(`the caption over the scene too: "${captionElement.textContent}"`, /^Agent: move bh3_1/.test(captionElement.textContent) && !captionElement.hidden);
+  note(`the caption over the scene too: "${captionElement.textContent}"`, /^Agent: move the fragment of B1/.test(captionElement.textContent) && !captionElement.hidden);
   note('the controls unfolded when the agent acted, "Normal" pressed',
     page.getElementById('agent-controls').open === true && page.querySelector('#agent-pace [data-v="normal"]').getAttribute('aria-pressed') === 'true');
 
@@ -203,13 +209,17 @@ try {
   const engineFrame = json(await chemsim.frame());
   note(`frame: the engine's, complete (${engineFrame.ids?.length} atoms, charge ${engineFrame.charge}, calculator ${engineFrame.calculator?.name})`,
     engineFrame.ids?.length === 8 && engineFrame.charge === 0 && engineFrame.calculator?.name === 'GFN2-xTB' && engineFrame.orbitals === undefined);
-  const axis = (await ask({ query: 'axis_direction', axis: lonePair })).answer;
-  note(`the query axis_direction: from ${short(axis?.from)}, two_sided ${axis?.two_sided}`, axis?.direction?.length === 3 && axis.two_sided === false);
+  // N1 is bonded to B1 now: it has no lone pair any more, and the engine says so.
+  const noLonePair = await ask({ query: 'axis_direction', axis: lonePair });
+  note(`once N1 is bonded to B1 its lone pair is refused: "${noLonePair.error}" (${noLonePair.consequence})`,
+    /no lone pair direction/.test(noLonePair.error ?? '') && noLonePair.consequence === 'not_now');
+  const axis = (await ask({ query: 'axis_direction', axis: awayFromHydrogens })).answer;
+  note(`the query axis_direction: two_sided ${axis?.two_sided}`, axis?.direction?.length === 3 && axis.two_sided === false);
 
   // ---- fast: the actions are not shown as movements
   const fastFramesBefore = state.frames;
   const fastStartedAt = performance.now();
-  await act(orient);
+  await act(orientAgain);
   const fastTook = performance.now() - fastStartedAt;
   note(`fast: an action takes ${fastTook.toFixed(0)} ms, ${state.frames - fastFramesBefore} frames`, fastTook < 1000 && state.frames - fastFramesBefore <= 3);
   note('page() tells the agent the pace', json(await chemsim.page()).pace === 'fast');
@@ -235,18 +245,18 @@ try {
   page.getElementById('agent-ask-first').click();
   note('page() tells the agent it has to ask', json(await chemsim.page()).ask_first === true);
   let entriesBefore = (await journalEntries()).length;
-  let pending = chemsim.act({ do: orient });
+  let pending = chemsim.act({ do: orientAgain });
   await until(() => !card.hidden);
   note(`the card says what the agent wants: "${card.querySelector('.title').textContent}: ${card.querySelector('li')?.textContent}"`,
-    /turn nh3_1 so that the lone pair of nh3_1 points at B1/.test(card.textContent) && button('all')?.textContent === 'Allow' && !!button('refuse') && !button('step'));
+    /turn the fragment of N1 so that H bonded to N1→N1 points at B1/.test(card.textContent) && button('all')?.textContent === 'Allow' && !!button('refuse') && !button('step'));
   await press('refuse');
   const no = json(await pending);
   note(`refused: "${no.error}", nothing journalled, the card gone`, no.refused === true && (await journalEntries()).length === entriesBefore && card.hidden);
-  pending = chemsim.act({ do: orient });
+  pending = chemsim.act({ do: orientAgain });
   await press('all');
   const yes = json(await pending);
   note(`allowed: done and journalled: ${short(yes)}`, Array.isArray(yes.resolved) && (await journalEntries()).length === entriesBefore + 1);
-  const later = json(await chemsim.act({ do: orient }, { wait_s: 0.5 }));
+  const later = json(await chemsim.act({ do: orientAgain }, { wait_s: 0.5 }));
   note('not decided within wait_s: awaiting_approval', later.awaiting_approval === true && !card.hidden);
   const busy = json(await chemsim.run({ for: femtoseconds(10) }));
   note(`another request meanwhile is told to wait: "${busy.error}"`, /wait\(\)/.test(busy.error ?? '') && busy.consequence === 'not_now');
@@ -260,7 +270,7 @@ try {
     { method: 'query', arguments: { ask: { query: 'distance', from: 'N1', to: 'B1' } } },
     { method: 'act', arguments: { do: { action: 'thermalize', temperature: kelvin(200), seed: 5 } } },
     { method: 'run', arguments: { for: femtoseconds(1) } },
-    { method: 'act', arguments: { do: orient } },
+    { method: 'act', arguments: { do: orientAgain } },
   ], { name: 'Warmer, then a look' });
   await until(() => !card.hidden);
   note(`a named batch: "${card.querySelector('.title').textContent}", ${card.querySelectorAll('li').length} steps, the question marked`,
@@ -275,12 +285,12 @@ try {
   note(`step by step: ${stepwise.answers.map((answer) => (answer.skipped ? 'skipped' : answer.error ? 'refused' : 'done')).join(', ')}; "${stepwise.error}"`,
     stepwise.refused && !stepwise.answers[0].error && Array.isArray(stepwise.answers[1].resolved) && stepwise.answers[2].steps === 2
       && stepwise.answers[3].skipped && stepAfter === stepBefore + 2 && (await journalEntries()).length === entriesBefore + 1);
-  pending = chemsim.batch([{ method: 'act', arguments: { do: orient } }, { method: 'run', arguments: { for: femtoseconds(5) } }], { name: 'Whole' });
+  pending = chemsim.batch([{ method: 'act', arguments: { do: orientAgain } }, { method: 'run', arguments: { for: femtoseconds(5) } }], { name: 'Whole' });
   await press('all');
   const whole = json(await pending);
   note(`a batch allowed whole runs through: ${short(whole)}`, !whole.error && whole.answers[1].steps === 10 && whole.answers[1].method === 'run');
   page.getElementById('agent-ask-first').click();
-  const free = await act(orient);
+  const free = await act(orientAgain);
   note('without ask first nothing waits', Array.isArray(free.resolved) && card.hidden);
 
   // ---- molecules: built and relaxed by the page, added by the engine
@@ -292,24 +302,24 @@ try {
   const added = await act({ action: 'add', molecule: water.molecule, center: angstrom([0, 6, 0]) });
   await until(() => state.molecule.elements.length === 11);
   const worldWithWater = (await ask({ query: 'world' })).answer;
-  note(`add: the engine names the fragment ${added.report?.fragment} and the atoms ${added.report?.atoms?.join(' ')}`,
-    added.report?.fragment === 'h2o_1' && added.report.atoms.includes('O1') && added.report.atoms.includes('H7') && worldWithWater.atoms.length === 11);
-  note(`the page took the new scene: ${state.molecule.elements.length} atoms, ${state.molecule.parts.join(', ')}, ${page.querySelectorAll('#labels span').length} labels, one colour for three fragments`,
-    state.molecule.elements.length === 11 && state.molecule.parts.includes('h2o_1') && state.molecule.nFragments === 1 && state.md.extent > 0);
+  note(`add: the engine names the atoms ${added.report?.atoms?.join(' ')}, and what was added has no name of its own`,
+    added.report?.fragment === undefined && added.report.atoms.includes('O1') && added.report.atoms.includes('H7') && worldWithWater.atoms.length === 11);
+  note(`the page took the new scene: ${state.molecule.elements.length} atoms, ${chemsim.composition()}, ${page.querySelectorAll('#labels span').length} labels, two colours: ammonia and borane have joined, so there are two fragments`,
+    state.molecule.elements.length === 11 && chemsim.fragments().count === 2 && chemsim.composition() === 'BH₃NH₃ + H₂O' && !page.querySelector('.two-only').hidden && state.md.extent > 0);
   await until(() => state.result?.nao > 0 && state.molecule.positions.length === 33);
   const withWater = json(await chemsim.run({ for: femtoseconds(5) }));
   note(`a run goes on with the water: ${withWater.steps} steps, ${state.molecule.positions.length / 3} atoms drawn`, withWater.steps === 10 && state.molecule.positions.length === 33);
 
   const hydrogen = json(await chemsim.build('h2'));
-  const far = await act({ action: 'add', molecule: hydrogen.molecule, as: 'far', center: angstrom([25, 0, 0]) });
+  const far = await act({ action: 'add', molecule: hydrogen.molecule, center: angstrom([25, 0, 0]) });
   const grownTo = far.page?.wall_grown_to;
   note(`added beyond the wall: the wall grows to ${grownTo?.amount?.toFixed(1)} ${grownTo?.unit}, the page too (${state.md.wallRadius.toFixed(1)} bohr)`,
     !far.error && grownTo?.unit === 'bohr' && grownTo.amount * BOHR_ANGSTROM > 25 && Math.abs(state.md.wallRadius - grownTo.amount) < 1e-9);
-  await act({ action: 'remove', what: 'far', charge: 0 });
-  const waterGone = await act({ action: 'remove', what: 'h2o_1', charge: 0 });
+  await act({ action: 'remove', what: far.report.atoms, charge: 0 });
+  const waterGone = await act({ action: 'remove', what: { fragment_of: 'O1' }, charge: 0 });
   await until(() => state.molecule.elements.length === 8);
-  note(`remove them again: the page has ${state.molecule.elements.length} atoms, two colours again`,
-    !waterGone.error && state.molecule.elements.length === 8 && state.molecule.nFragments === 2 && !page.querySelector('.two-only').hidden);
+  note(`remove them again: the page has ${state.molecule.elements.length} atoms in one fragment, one colour`,
+    !waterGone.error && state.molecule.elements.length === 8 && chemsim.fragments().count === 1 && page.querySelector('.two-only').hidden);
   const radical = await act({ action: 'remove', what: 'H1', charge: 0 });
   await until(() => state.molecule.elements.length === 7);
   note(`remove one H: the world has ${radical.report?.world_unpaired} unpaired electron (the page: ${state.unpaired})`,
@@ -346,10 +356,10 @@ try {
   const askedBefore = pubchemAsked.length;
   const ethanolAgain = json(await chemsim.build({ pubchem: 'Ethanol' }));
   note('asked again, PubChem is not asked again', pubchemAsked.length === askedBefore && ethanolAgain.molecule?.name === 'Ethanol');
-  const ethanolAdded = await act({ action: 'add', molecule: ethanol.molecule, as: 'etoh', center: angstrom([0, 0, -7]) });
+  const ethanolAdded = await act({ action: 'add', molecule: ethanol.molecule, center: angstrom([0, 0, -7]) });
   await until(() => state.molecule.elements.length === 16);
-  note(`the built molecule goes into an add as it is: fragment ${ethanolAdded.report?.fragment}, the page has ${state.molecule.elements.length} atoms`,
-    ethanolAdded.report?.fragment === 'etoh' && state.molecule.elements.length === 16);
+  note(`the built molecule goes into an add as it is: ${ethanolAdded.report?.atoms?.length} new atoms, the page has ${state.molecule.elements.length} atoms`,
+    ethanolAdded.report?.atoms?.length === 9 && state.molecule.elements.length === 16);
   const unknownCompound = json(await chemsim.build({ pubchem: 'qwertyzzz' }));
   note(`a compound PubChem does not know: "${unknownCompound.error}"`, /knows no compound/.test(unknownCompound.error ?? ''));
   const badSmiles = json(await chemsim.build({ smiles: 'C1CC(' }));
@@ -358,7 +368,7 @@ try {
   note(`neither a key nor a form: "${noSuchKey.error}"`, /smiles/.test(noSuchKey.error ?? ''));
   note('nothing was saved under "My molecules"', page.getElementById('mol').options.length === optionsBefore && appWindow.localStorage.length === storedBefore);
   appWindow.fetch = realFetch;
-  await act({ action: 'remove', what: 'etoh', charge: 0 });
+  await act({ action: 'remove', what: ethanolAdded.report.atoms, charge: 0 });
 
   // relax: a molecule off its minimum comes back at it, and the world is not touched
   const stretched = structuredClone(water.molecule);
@@ -420,7 +430,7 @@ try {
 
     const lookStartedAt = performance.now();
     const bond = { from: 'N1', to: 'B1' };
-    const fromTheSide = json(await chemsim.look({ at: { middle_of: ['N1', 'B1'] }, side: bond, fit: ['nh3_1', 'bh3_1'] }));
+    const fromTheSide = json(await chemsim.look({ at: { middle_of: ['N1', 'B1'] }, side: bond, fit: [ammonia, borane] }));
     const lookTook = performance.now() - lookStartedAt;
     const alongBond = atomAt(boron).map((part, axis) => part - atomAt(nitrogen)[axis]);
     const bondLength = Math.hypot(...alongBond);
@@ -432,12 +442,12 @@ try {
     const height = canvas.clientHeight;
     const projected = Array.from({ length: positions().length / 3 }, (_, place) => project(atomAt(place), chemsim.pageView.camera, width, height));
     const allInside = projected.every(([x, y]) => x > 0 && x < width && y > 0 && y < height);
-    note(`fit: every nucleus of nh3_1 and bh3_1 in the picture (${fromTheSide.visible_height.amount.toFixed(1)} Å high)`, allInside);
+    note(`fit: every nucleus of the two fragments in the picture (${fromTheSide.visible_height.amount.toFixed(1)} Å high)`, allInside);
     note('the panel says what the camera follows',
       !page.getElementById('agent-focus').hidden && page.getElementById('agent-focus-what').textContent === 'the middle of N1 and B1');
 
     page.querySelector('#agent-pace [data-v="fast"]').click();
-    await act({ action: 'push', what: 'nh3_1', toward: 'bh3_1', energy: { unit: 'kcal_mol', amount: 3 } });
+    await act({ action: 'push', what: ammonia, toward: borane, energy: { unit: 'kcal_mol', amount: 3 } });
     json(await chemsim.run({ for: femtoseconds(40) }, { speed: { unit: 'fs_per_s', amount: 0 } }));
     await sleep(800);
     note(`while the run goes the view follows the middle of N1–B1: ${off(middle()).toExponential(1)} bohr off after it`, off(middle()) < 0.05);
@@ -445,10 +455,10 @@ try {
     const set = json(await chemsim.look({ yaw: { unit: 'deg', amount: 30 }, pitch: { unit: 'deg', amount: 10 }, distance: angstrom(12) }));
     note(`yaw, pitch, distance: ${set.yaw?.amount?.toFixed(3)}°, ${set.pitch?.amount?.toFixed(3)}°, ${set.distance?.amount?.toFixed(3)} Å`,
       Math.abs(set.yaw.amount - 30) < 1e-6 && Math.abs(set.pitch.amount - 10) < 1e-6 && Math.abs(set.distance.amount - 12) < 1e-6);
-    const alongLonePair = json(await chemsim.look({ at: 'N1', along: lonePair }));
-    const lonePairNow = (await ask({ query: 'axis_direction', axis: lonePair })).answer.direction;
+    const alongLonePair = json(await chemsim.look({ at: 'N1', along: awayFromHydrogens }));
+    const lonePairNow = (await ask({ query: 'axis_direction', axis: awayFromHydrogens })).answer.direction;
     const alongIt = alongLonePair.direction?.reduce((sum, part, axis) => sum + part * lonePairNow[axis], 0);
-    note(`along the lone pair of nh3_1 at N1: following ${alongLonePair.looking_at?.following}, direction·axis ${alongIt?.toFixed(6)}`,
+    note(`along the axis from the hydrogens of N1 to N1: following ${alongLonePair.looking_at?.following}, direction·axis ${alongIt?.toFixed(6)}`,
       !alongLonePair.error && alongLonePair.looking_at?.following === 'N1' && Math.abs(alongIt - 1) < 1e-6);
     const unknown = json(await chemsim.look({ at: 'X9' }));
     note(`an unknown atom is refused by the engine: "${unknown.error}"`, !!unknown.error && unknown.consequence === 'mistake');
@@ -503,9 +513,9 @@ try {
   page.querySelector('#agent-pace [data-v="fast"]').click();
   const example = await (await fetch('/engine/core/examples/bh3-nh3.json')).json();
   const loaded = json(await chemsim.start({ scenario: example }));
-  await until(() => state.molecule.elements.length === 8 && state.molecule.parts.includes('nh3'));
-  note(`start: the engine's example scenario is loaded (${loaded.world?.fragments?.map((fragment) => fragment.name).join(', ')}), and the page shows its ${state.molecule.elements.length} atoms`,
-    loaded.started === true && state.molecule.elements.length === 8 && state.molecule.parts.join(',') === 'nh3,bh3' && state.molecule.nFragments === 2);
+  await until(() => state.molecule.elements.length === 8 && state.molecule.elements[0] === 'N' && chemsim.fragments().count === 2);
+  note(`start: the engine's example scenario is loaded (${loaded.world?.atoms?.length} atoms), and the page shows its ${state.molecule.elements.length} atoms`,
+    loaded.started === true && state.molecule.elements.length === 8 && chemsim.fragments().count === 2 && !page.querySelector('.two-only').hidden);
   const exampleRun = json(await chemsim.run({ for: femtoseconds(2) }, { speed: { unit: 'fs_per_s', amount: 0 } }));
   note(`the loaded world runs in the page: ${exampleRun.steps} steps`, exampleRun.steps === 4 && Math.abs(state.md.time - 2) < 1e-9);
   const refusedScenario = json(await chemsim.start({ scenario: { format: 'chemsim-scenario/1' } }));

@@ -96,8 +96,8 @@ exact and quick. `tests/borane_and_ammonia.rs` runs the example scenario on GFN2
 **What is written is read once, into types.** A scenario, an action, a query, a selector such
 as `{ "bonded_to": "N1", "element": "H" }`: each is read into a type when it arrives, and
 refused there if it is not one of the forms. Nothing downstream looks at what was written
-again. What can only be told against a world (whether `water` names a fragment of it) is
-told when it is used.
+again. What can only be told against a world (whether `N7` is an atom of it) is told when
+it is used.
 
 **A host comes in through one door.**
 
@@ -114,7 +114,7 @@ Nothing that is measured is a bare number, in what the engine reads and in what 
 alike: scenarios, actions, queries, answers, reports, frames, saved worlds, journals.
 
 ```json
-{ "action": "push", "what": "nh3", "toward": "bh3",
+{ "action": "push", "what": { "fragment_of": "N1" }, "toward": { "fragment_of": "B1" },
   "energy": { "unit": "kcal_mol", "amount": 5 },
   "impact": { "unit": "A", "amount": 0.5 } }
 ```
@@ -179,8 +179,8 @@ temperature, say).
 - **Unknown fields are refused.** A misspelled field of the model, of an action or of an
   event is an error, not something silently ignored.
 - **Selectors, points and axes are objects, not texts.** `"H bonded to N1"` is
-  `{ "bonded_to": "N1", "element": "H" }`, `"nh3.lp"` is `{ "lone_pair_of": "nh3" }`,
-  `"mid N1 B1"` is `{ "middle_of": ["N1", "B1"] }`. A name (`"N1"`, `"nh3"`) stays a text.
+  `{ "bonded_to": "N1", "element": "H" }`, `"nh3.lp"` is `{ "lone_pair_of": "N1" }`,
+  `"mid N1 B1"` is `{ "middle_of": ["N1", "B1"] }`. The id of an atom (`"N1"`) stays a text.
   So a schema says how each is written, a misspelled one is refused as any unknown field,
   and nesting is what is written rather than what a text is taken to mean.
 - **A query is an object with named arguments,** `{ "query": "distance", "from": "N1", "to":
@@ -232,16 +232,23 @@ temperature, say).
   electron count allows. `interaction` and `shake` take their parts the same way. Where the
   world has no unpaired electrons this is none or one by the parity, as before, and costs
   nothing more.
-- **The engine names atoms and fragments.** `add` has no `ids`: a new atom is called by the
-  symbol of its element and the next number no atom of that element has had (`H7`). `as` may
-  be left out: the fragment is then called as the molecule is, or by its formula in small
-  letters, always with a number: `nh3_1`, then `nh3_2`. The report of `add` says both.
-- **No two names differ only by case.** `h2` a molecule beside `H2` an atom is refused. A
-  name that is right but for its case is refused with the right one: `"NH3" is neither an
-  atom nor a fragment of this world; it has nh3`.
+- **The engine names atoms, and nothing else has a name.** `add` has no `ids`: a new atom is
+  called by the symbol of its element and the next number no atom of that element has had
+  (`H7`). The report of `add` lists the ids it gave. `add` has no `as`: what it brings gets
+  no name of its own.
+- **The world keeps no groups of atoms.** What molecules it is in is read from its bonds
+  each time. A fragment is the atoms that bonds join now: a molecule, an ion, a radical or
+  a lone atom. `{ "fragment_of": "N1" }` is the fragment `N1` is in, with `"element": "H"`
+  its hydrogens, and the query `fragments` lists them all with their formulas. After a
+  reaction the same words mean what is there then. Atoms that must stay the same atoms
+  whatever happens are written as a list of ids, `["N1", "H1", "H2", "H3"]`.
+- **A lone pair belongs to an atom.** `{ "lone_pair_of": "N1" }` goes from that atom away
+  from the bonds it has now. `{ "normal_of": atoms }` takes any atoms that lie in a plane.
+- **No two ids differ only by case.** An id that is right but for its case is refused with
+  the right one: `"n1" is not an atom of this world; it has N1`.
 - **A composition is compared by what it says.** In a condition, `"is": "NH3 + BH3"` holds
   for the composition the engine writes `H3N + BH3`: the order of the elements and of the
-  pieces does not matter. What is not a composition is refused when the event is read.
+  fragments does not matter. What is not a composition is refused when the event is read.
 - **A condition is checked against what its query answers when the event is read.** A
   `field` the answer does not have and a limit of another kind are refused at the start:
   `the answer to "energy" has no field "kinetik"; it has: potential, kinetic, total`.
@@ -267,8 +274,8 @@ temperature, say).
 - **A journal is exact.** A resolved action that does not fit the world means the world is
   not the one it was resolved for, and the run stops: a replay that went on without an
   action would be another run.
-- **The names in an event are checked against the world.** Every atom and fragment its
-  condition asks about must be in the world when the run starts (or, for an event given
+- **The names in an event are checked against the world.** Every atom its condition names
+  must be in the world when the run starts (or, for an event given
   later, when it is given). A slip of the pen is refused there, and not found out by an
   event that never happens.
 - **`is` is read against what it compares,** as `below` and `above` are: `true` or `false`
@@ -288,8 +295,8 @@ temperature, say).
   stalled or failed, after writing what it was asked to write.
 - **A world always knows its bonds.** They are judged when the world is made and whenever
   its atoms move, and a saved world always has `state.bonds`. Asking never changes a world.
-- **What there is can be asked for.** `world` answers the charge, the unpaired electrons,
-  the atoms and the fragments; `model` the model as it stands; `calculator` the calculator,
+- **What there is can be asked for.** `world` answers the charge, the unpaired electrons
+  and the atoms; `fragments` what the bonds join them into now; `model` the model as it stands; `calculator` the calculator,
   its settings and what each means; `status` the state of the run, when it started, the
   events that happened and those waited for.
 - **Time passes by `run`, for a time that is always said** (`Session::run_for`). A run that
@@ -357,7 +364,7 @@ temperature, say).
   needs its charge and spin. Not told, it takes the charge each has in the world, read from
   the charges of its atoms, and the fewest unpaired electrons that allows; the report says
   what it took. `"charges": [1, -1]` and `"unpaired": [0, 0]` say otherwise, one number for
-  each molecule. A fragment no longer remembers the charge of the molecule it came as.
+  each molecule. Nothing remembers the charge of the molecule an atom came with.
 - **A frame is complete, and has no orbitals.** It says the charge of the world, its
   unpaired electrons and the calculator with its settings, beside the atoms. Orbitals are
   for pictures: a viewer computes them from the frame itself, and the engine does not.
@@ -375,7 +382,7 @@ temperature, say).
 
 ## What a scenario cannot be checked for at the start
 
-An event is checked when the run starts: its shape, and that the atoms and fragments it
-asks about are in the world. What cannot be known then is whether they will still be there
+An event is checked when the run starts: its shape, and that the atoms it names are in
+the world. What cannot be known then is whether they will still be there
 later. If an atom an event asks about leaves the world, the event cannot be told any more:
 it does not happen, and the boundary where that begins says so in its `errors`.

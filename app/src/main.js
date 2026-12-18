@@ -2,7 +2,7 @@ import { registerTools } from './agent-webmcp.js';
 import { createEngineClient } from './workers/client.js';
 import { FogRenderer, project, cameraBasis, turnCamera } from './render/fog.js';
 import * as P from './plane.js';
-import { buildScene, translated, rotated, pieces, composition } from './scene.js';
+import { buildScene, translated, rotated, fragments, readingOf, marksOfTwo, composition } from './scene.js';
 import { createEditMode, savedMolecules } from './editmode.js';
 import { createView, viewFromUrl, espFull } from './view.js';
 import { EXPERIMENTS } from './experiments.js';
@@ -46,7 +46,8 @@ const state = {
   // wallRadius: of the wall, bohr, also while it is switched off; wallCenter: its centre in the
   // world; extent: the radius the nuclei are drawn within; origin: the point of the world the
   // view is centred on (the world's coordinates never move: the view follows what is in it)
-  md: null, // { session, running, wallRadius, wallCenter, origin, extent, planeRadius, time, steps, epot, ekin, etot, temperature, rate }
+  // fragmentOf: for every atom the number of the fragment the engine reads it in, as of the last frame
+  md: null, // { session, running, wallRadius, wallCenter, origin, extent, planeRadius, time, steps, epot, ekin, etot, temperature, rate, fragmentOf }
   frames: 0, // dynamics frames shown so far
 };
 // how the page looks at the world (view.js): what is drawn, the orbital, the cut, the camera
@@ -136,12 +137,32 @@ const pretty = (text) => text.split(' + ').map((part) => {
   return (count ? count.trim() + ' ' : '') + (FORMULAS[f] ?? f.replace(/\d/g, (d) => SUB[d]));
 }).join(' + ');
 
-const TWO_HINT = 'Two molecules: drag any nucleus to move its molecule (with Shift, to rotate it). While the dynamics runs, it stops until you let go. After a breakup each fragment moves separately.';
+// The fragments the scene is in now: { fragmentOf: for every atom the number of its fragment,
+// count }. In a run the engine says, with the frame that is on the screen. With no run the
+// page reads them from where the atoms are (fragments in scene.js), by the rule the engine
+// has for a geometry it judges afresh.
+function fragmentsNow() {
+  const scene = state.molecule;
+  const fromTheEngine = state.md?.fragmentOf;
+  if (fromTheEngine && fromTheEngine.length === scene.elements.length) return readingOf(fromTheEngine);
+  return fragments(scene);
+}
+
+// The legend of the colours an orbital has where its parts on two fragments overlap: shown
+// while the scene is in two fragments.
+function showLegendOfTwo(reading) {
+  const hidden = reading.count !== 2;
+  for (const element of document.querySelectorAll('.two-only')) {
+    if (element.hidden !== hidden) element.hidden = hidden;
+  }
+}
+
+const SEVERAL_HINT = 'More than one molecule: drag any nucleus to move the molecule it is in now (with Shift, to rotate it). While the dynamics runs, it stops until you let go.';
 const sceneNote = () => {
   const e = state.experiment;
   if (e) return `${e.pull ?? e.todo} What should happen: ${e.expect}`;
-  if (state.molecule.nFragments < 2) return state.molecule.note || '';
-  return TWO_HINT;
+  if (fragmentsNow().count < 2) return state.molecule.note || '';
+  return SEVERAL_HINT;
 };
 const failure = (res) => (res.converged === false ? `The electronic problem did not converge: ${res.error}` : `Calculation error: ${res.error}`);
 
@@ -158,8 +179,9 @@ async function recompute() {
   fixSigns(res);
   state.result = res;
   state.molecule = scene;
+  const reading = fragmentsNow();
   try {
-    renderer.setScene(Float32Array.from(scene.positions), res, { fragments: scene.fragments });
+    renderer.setScene(Float32Array.from(scene.positions), res, { fragments: marksOfTwo(reading) });
     refreshPotential(true);
     view.camera.distance = framing();
   } catch (e) {
@@ -172,7 +194,7 @@ async function recompute() {
   renderer.select(orbital); // the renderer has a new scene: it is told the orbital even if its number stays
   setView({ orbital });
   if (scene.key !== lastMolKey) { lastMolKey = scene.key; state.settings.wallRadius = null; } // a wall set by hand was for the other scene
-  for (const el of document.querySelectorAll('.two-only')) el.hidden = scene.nFragments < 2;
+  showLegendOfTwo(reading);
   buildLabels();
   levels.build(state.result);
   buildInfo();
@@ -191,8 +213,10 @@ function showMoved(positions, res) {
   state.result = res;
   state.molecule = { ...state.molecule, positions };
   const md = state.md;
+  const reading = fragmentsNow();
+  showLegendOfTwo(reading);
   renderer.setScene(Float32Array.from(positions), res, {
-    fragments: state.molecule.fragments, planeRadius: md ? md.planeRadius : renderer.scene.planeRadius, extent: md?.extent,
+    fragments: marksOfTwo(reading), planeRadius: md ? md.planeRadius : renderer.scene.planeRadius, extent: md?.extent,
   });
   renderer.select(orbital);
   setView({ orbital });
@@ -216,7 +240,8 @@ async function recomputeMoved(positions) {
 }
 
 // the summary over the panels (ui/info.js), for the world as it is now
-const buildInfo = () => info.show({ result: state.result, md: state.md, formula: pretty(composition(state.molecule)), unpaired: state.unpaired });
+const compositionNow = () => pretty(composition(state.molecule, fragmentsNow()));
+const buildInfo = () => info.show({ result: state.result, md: state.md, formula: compositionNow(), unpaired: state.unpaired });
 const selectOrbital = (m) => setView({ orbital: m });
 
 // the camera distance that frames what is drawn
@@ -370,11 +395,12 @@ const run = createRun({
   showFrame: (positions, result) => showMoved(positions, result),
   select: (m) => selectOrbital(m),
   info: () => buildInfo(),
-  atomsChanged(two) {
+  fragments: () => fragmentsNow(),
+  atomsChanged() {
     agent.atomsRenumbered();
     hands.drop();
     buildLabels();
-    for (const el of document.querySelectorAll('.two-only')) el.hidden = !two;
+    showLegendOfTwo(fragmentsNow());
   },
   runStopped() {
     agent.wake(null);
@@ -504,21 +530,21 @@ function turnView(dx, dy) {
 const membersOf = (member) => state.molecule.elements.map((_, k) => k).filter(member);
 const nucleusAt = (x, y) => (state.result ? atomAt(canvas, shownCamera, state.molecule.positions, x, y, 18) : -1);
 
-// The page's hands: dragging empty space turns the view; dragging a nucleus moves the piece it
-// is bonded into, and with Shift turns it about its centre. drag: what they hold while the
+// The page's hands: dragging empty space turns the view; dragging a nucleus moves the fragment
+// it is in, and with Shift turns it about its centre. drag: what they hold while the
 // button is down, null otherwise.
 const hands = {
   drag: null,
   down(e) {
     const [x, y] = local(canvas, e), k = nucleusAt(x, y), drag = hands.drag = { x: e.clientX, y: e.clientY, moved: 0, mode: 'view' };
-    // what is moved by hand is the piece the nucleus is bonded into right now, not the
-    // molecule it once belonged to; with a single piece there is nothing to rearrange
-    const parts = k >= 0 ? pieces(state.molecule) : null;
+    // what is moved by hand is the fragment the nucleus is in right now; with a single
+    // fragment there is nothing to rearrange
+    const parts = k >= 0 ? fragmentsNow() : null;
     if (k >= 0 && parts.count > 1) {
       drag.atom = k;
       drag.depth = project(atomPosition(k), shownCamera, canvas.clientWidth, canvas.clientHeight)[2];
       drag.mode = e.shiftKey ? 'turn' : 'move';
-      drag.member = (a) => parts.piece[a] === parts.piece[k];
+      drag.member = (a) => parts.fragmentOf[a] === parts.fragmentOf[k];
       // A molecule is put somewhere else with the clock stopped, and the run goes on when it is
       // let go: moved while time runs, it would be thrown into the others at every movement of
       // the mouse.
@@ -531,7 +557,7 @@ const hands = {
     if (!drag) {
       // show that a nucleus can be taken hold of
       const [x, y] = local(canvas, e);
-      canvas.style.cursor = nucleusAt(x, y) >= 0 && pieces(state.molecule).count > 1 ? 'pointer' : '';
+      canvas.style.cursor = nucleusAt(x, y) >= 0 && fragmentsNow().count > 1 ? 'pointer' : '';
       return;
     }
     const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
@@ -551,7 +577,7 @@ const hands = {
     canvas.style.cursor = '';
     dirty = true;
   },
-  // the atoms were numbered anew (a piece left the scene, an agent changed it): let go, and
+  // the atoms were numbered anew (a fragment left the scene, an agent changed it): let go, and
   // the run is not started again
   drop() { hands.drag = null; },
 };
@@ -570,7 +596,7 @@ function wheel(e) {
     return;
   }
   const base = renderer.scene ? framing() : 10;
-  // as far out as it takes to see the whole region of a run: the wall, or the pieces flying apart without it
+  // as far out as it takes to see the whole region of a run: the wall, or the fragments flying apart without it
   const out = Math.max(2.5 * base, 2.6 * (state.md?.extent ?? 0));
   view.camera.distance = Math.max(0.5 * base, Math.min(out, view.camera.distance * Math.exp(e.deltaY * 0.001)));
   agent.personTook();
@@ -603,7 +629,9 @@ window.chemsim = {
   feedFrame: (frame) => engine.onFrame(frame),
   startExperiment,
   edit,
-  composition: () => pretty(composition(state.molecule)),
+  composition: () => compositionNow(),
+  // the fragments the scene is in now: { fragmentOf, count }
+  fragments: () => fragmentsNow(),
   md: { run: () => run.command('run'), pause: () => run.command('pause'), step: () => run.command('step'), reset: () => { run.stop(); return recompute(); } },
   // Field values on a flat cut (size x size, bottom row first) with the geometry needed to
   // recompute them elsewhere; null if the browser cannot read float pixels. field: 'psi',

@@ -164,7 +164,7 @@ export function createEditMode(app) {
     if (edit.active) return;
     const scene = state.molecule;
     if (!fresh && scene.elements.length > E.MAX_ATOMS) { app.setStatus(`The editor takes molecules of up to ${E.MAX_ATOMS} atoms.`, true); return; }
-    const own = !fresh && scene.nFragments === 1 ? app.library().find((m) => m.key === scene.key && m.custom) : null;
+    const own = !fresh ? app.library().find((m) => m.key === scene.key && m.custom) : null;
     origin = own?.key ?? null;
     mol = given ? E.centred(given.molecule) : fresh ? E.placeAtom(E.emptyMolecule(), 'C', [0, 0, 0]) : E.withBonds(scene.elements, scene.positions, scene.charge);
     arrived = !!given;

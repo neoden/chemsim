@@ -17,7 +17,7 @@ try {
   while (!w.chemsim) await sleep(20);
   await w.chemsim.ready;
   const s = w.chemsim.state;
-  note(`the site in the subfolder /dist/ starts and computes (${s.molecule.elements.length} atoms, ${s.result.nmo} orbitals, GFN2-xTB)`, s.result.nmo === 14 && s.molecule.nFragments === 2);
+  note(`the site in the subfolder /dist/ starts and computes (${s.molecule.elements.length} atoms, ${s.result.nmo} orbitals, GFN2-xTB)`, s.result.nmo === 14 && w.chemsim.fragments().count === 2);
   w.chemsim.md.run();
   await sleep(1500);
   note(`the dynamics runs there (${s.md.steps} steps in 1.5 s)`, s.md.steps > 200);

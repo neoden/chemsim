@@ -102,20 +102,20 @@ fn the_example_builds_the_world_it_describes() {
     assert!(
         number(
             &mut session,
-            json!({ "query": "axis_angle", "axis": { "lone_pair_of": "nh3" }, "to": "B1" })
+            json!({ "query": "axis_angle", "axis": { "lone_pair_of": "N1" }, "to": "B1" })
         ) < 1e-6
     );
     assert!(
         number(
             &mut session,
-            json!({ "query": "axis_angle", "axis": { "normal_of": "bh3" }, "to": "N1" })
+            json!({ "query": "axis_angle", "axis": { "normal_of": { "fragment_of": "B1" } }, "to": "N1" })
         ) < 1e-6
     );
 
     // push with energy 0 sets the relative motion of the centres to zero.
     let collision = observe(
         &mut session,
-        &json!({ "query": "collision", "of": "nh3", "with": "bh3" }),
+        &json!({ "query": "collision", "of": { "fragment_of": "N1" }, "with": { "fragment_of": "B1" } }),
     );
     assert!(collision["answer"]["kinetic"]["amount"].as_f64().unwrap() < 1e-12);
 
@@ -132,7 +132,10 @@ fn the_example_builds_the_world_it_describes() {
 #[test]
 fn questions_about_electrons_are_answered_by_the_calculator() {
     let mut session = start(&example(), &[]);
-    let charges = observe(&mut session, &json!({ "query": "charges", "of": "nh3" }));
+    let charges = observe(
+        &mut session,
+        &json!({ "query": "charges", "of": { "fragment_of": "N1" } }),
+    );
     assert!(
         charges["answer"]["N1"].as_f64().unwrap() < 0.0,
         "nitrogen is negative"
@@ -142,13 +145,16 @@ fn questions_about_electrons_are_answered_by_the_calculator() {
         "its hydrogens are positive"
     );
 
-    let part = observe(&mut session, &json!({ "query": "part", "of": "bh3" }));
+    let part = observe(
+        &mut session,
+        &json!({ "query": "part", "of": { "fragment_of": "B1" } }),
+    );
     assert_eq!(part["answer"], json!({ "charge": 0, "unpaired": 0 }));
 
     // 3.2 Å apart along the lone pair the two already attract.
     let interaction = observe(
         &mut session,
-        &json!({ "query": "interaction", "of": "nh3", "with": "bh3" }),
+        &json!({ "query": "interaction", "of": { "fragment_of": "N1" }, "with": { "fragment_of": "B1" } }),
     );
     assert!(
         interaction["answer"]["energy"]["amount"].as_f64().unwrap() < 0.0,
@@ -168,7 +174,7 @@ fn a_query_that_needs_one_atom_lists_the_candidates() {
 
     let planar = observe(
         &mut session,
-        &json!({ "query": "axis_angle", "axis": { "lone_pair_of": "bh3" }, "to": "N1" }),
+        &json!({ "query": "axis_angle", "axis": { "lone_pair_of": "B1" }, "to": "N1" }),
     );
     assert!(
         planar["error"].as_str().unwrap().contains("planar"),
@@ -197,7 +203,7 @@ fn parameters_are_checked_and_used() {
     );
     let observation = observe(
         &mut session,
-        &json!({ "query": "collision", "of": "nh3", "with": "bh3" }),
+        &json!({ "query": "collision", "of": { "fragment_of": "N1" }, "with": { "fragment_of": "B1" } }),
     );
     let collision = &observation["answer"];
     assert!((collision["kinetic"]["amount"].as_f64().unwrap() - 5.0).abs() < 1e-9);
@@ -276,7 +282,7 @@ fn the_same_scenario_runs_the_same_twice_and_its_journal_replays_it() {
         session.resume();
         while let Some(boundary) = session.next_boundary() {
             if boundary.at.time_fs == 60.0 {
-                let push = json!({ "action": "push", "what": "nh3", "toward": "bh3", "energy": kcal_mol(3) });
+                let push = json!({ "action": "push", "what": { "fragment_of": "N1" }, "toward": { "fragment_of": "B1" }, "energy": kcal_mol(3) });
                 let done = intervene(&mut session, &push, "ai", false);
                 assert!(done.get("error").is_none(), "{done}");
             }
@@ -368,7 +374,7 @@ fn shaking_gives_thermal_molecules_in_the_same_arrangement() {
     assert!(
         number(
             &mut shaken,
-            json!({ "query": "axis_angle", "axis": { "lone_pair_of": "nh3" }, "to": "B1" })
+            json!({ "query": "axis_angle", "axis": { "lone_pair_of": "N1" }, "to": "B1" })
         ) < 1e-6
     );
     let bond_rigid = number(
@@ -396,7 +402,7 @@ fn shaking_gives_thermal_molecules_in_the_same_arrangement() {
 fn a_live_action_reports_what_it_left_behind() {
     let mut session = start(&example(), &[]);
     let turn = json!({
-        "action": "orient", "what": "nh3",
+        "action": "orient", "what": { "fragment_of": "N1" },
         "axis": { "from": "N1", "to": "H1" }, "toward": "B1"
     });
     let turned = intervene(&mut session, &turn, "ai", true);
@@ -419,14 +425,14 @@ fn a_live_action_reports_what_it_left_behind() {
     // What cannot be read is refused, and the world stays as it was.
     let before = session.world().positions().to_vec();
     let a_list_as_a_direction = json!({
-        "action": "place", "what": "bh3",
+        "action": "place", "what": { "fragment_of": "B1" },
         "at": { "from": "N1", "along": ["H1", "N1"], "distance": angstrom(3) }
     });
     let refused = intervene(&mut session, &a_list_as_a_direction, "ai", true);
     assert!(refused["error"].as_str().unwrap().contains("not a list"));
 
     let a_misspelled_selector = json!({
-        "action": "push", "what": "nh3", "toward": { "bonded_too": "N1" }, "energy": kcal_mol(3)
+        "action": "push", "what": { "fragment_of": "N1" }, "toward": { "bonded_too": "N1" }, "energy": kcal_mol(3)
     });
     let refused = intervene(&mut session, &a_misspelled_selector, "ai", true);
     assert!(refused["error"]

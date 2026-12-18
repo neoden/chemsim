@@ -543,9 +543,9 @@ mod tests {
         let started = call(&mut server, "start", json!({ "scenario": two_hydrogens() }));
         assert_eq!(started["isError"], json!(false), "{started}");
         let world = &started["structuredContent"]["world"];
-        assert_eq!(world["fragments"][0]["name"], json!("left"));
+        assert_eq!(world["atoms"][0]["id"], json!("H1"));
 
-        let between = json!({ "ask": { "query": "distance", "from": "left", "to": "right" } });
+        let between = json!({ "ask": { "query": "distance", "from": { "fragment_of": "H1" }, "to": { "fragment_of": "H3" } } });
         let asked = call(&mut server, "query", between);
         let answer = &asked["structuredContent"]["answer"];
         assert!(
@@ -565,7 +565,7 @@ mod tests {
 
         // 3. Act, and let time pass.
         let push = json!({ "do": {
-            "action": "push", "what": "left", "toward": "right",
+            "action": "push", "what": { "fragment_of": "H1" }, "toward": { "fragment_of": "H3" },
             "energy": { "unit": "kcal_mol", "amount": 3 }
         } });
         let done = call(&mut server, "act", push);
@@ -587,13 +587,13 @@ mod tests {
         assert!(refusal["error"].as_str().unwrap().contains("`start`"));
 
         call(&mut server, "start", json!({ "scenario": two_hydrogens() }));
-        let half = json!({ "ask": { "query": "distance", "from": "left" } });
+        let half = json!({ "ask": { "query": "distance", "from": { "fragment_of": "H1" } } });
         let refused = call(&mut server, "query", half);
         let refusal = refusal_in(&refused);
         assert_eq!(refusal["error"], json!("distance: missing field `to`"));
 
         // A query that is not handed over as `ask` is told how it is.
-        let bare = json!({ "query": "distance", "from": "left", "to": "right" });
+        let bare = json!({ "query": "distance", "from": { "fragment_of": "H1" }, "to": { "fragment_of": "H3" } });
         let refused = call(&mut server, "query", bare);
         let refusal = refusal_in(&refused);
         assert_eq!(

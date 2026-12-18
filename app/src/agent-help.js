@@ -55,7 +55,7 @@ A geometry from SMILES or PubChem is rough, so build relaxes it first; for a lar
 Then add it:
   const built = await chemsim.build('h2o')
   await chemsim.act({ do: { action: 'add', molecule: built.molecule, center: { unit: 'A', amount: [0, 6, 0] } } })
-\`add\` refuses a place where the new atoms would bond to others; its report names the new atoms and the fragment. If built.unpaired is there (oxygen: 2), \`add\` brought fewer: raise world_unpaired with \`set\`. A molecule added beyond the wall makes the wall grow.`,
+\`add\` refuses a place where the new atoms would bond to others; its report lists the ids of the new atoms. What you added has no other name: it is { fragment_of: one of those ids }. If built.unpaired is there (oxygen: 2), \`add\` brought fewer: raise world_unpaired with \`set\`. A molecule added beyond the wall makes the wall grow.`,
   },
 ];
 

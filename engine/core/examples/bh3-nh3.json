@@ -95,41 +95,39 @@
   {
    "action": "add",
    "molecule": "nh3",
-   "as": "nh3",
    "center": { "unit": "A", "amount": [0, 0, 0] }
   },
   {
    "action": "add",
    "molecule": "bh3",
-   "as": "bh3",
    "center": { "unit": "A", "amount": [5, 0, 0] }
   },
   {
    "action": "shake",
-   "molecules": ["nh3", "bh3"],
+   "molecules": [{ "fragment_of": "N1" }, { "fragment_of": "B1" }],
    "temperature": { "$param": "T" },
    "duration": { "$param": "shake" },
    "seed": { "$param": "seed_shake" }
   },
   {
    "action": "orient",
-   "what": "nh3",
-   "axis": { "lone_pair_of": "nh3" },
+   "what": { "fragment_of": "N1" },
+   "axis": { "lone_pair_of": "N1" },
    "toward": "B1"
   },
   {
    "action": "orient",
-   "what": "bh3",
-   "axis": { "normal_of": "bh3" },
+   "what": { "fragment_of": "B1" },
+   "axis": { "normal_of": { "fragment_of": "B1" } },
    "toward": "N1"
   },
   {
    "action": "place",
-   "what": "bh3",
+   "what": { "fragment_of": "B1" },
    "anchor": "B1",
    "at": {
     "from": "N1",
-    "along": { "lone_pair_of": "nh3" },
+    "along": { "lone_pair_of": "N1" },
     "distance": { "$param": "distance" }
    }
   },
@@ -140,8 +138,8 @@
   },
   {
    "action": "push",
-   "what": "nh3",
-   "toward": "bh3",
+   "what": { "fragment_of": "N1" },
+   "toward": { "fragment_of": "B1" },
    "energy": { "$param": "energy" },
    "impact": { "$param": "impact" },
    "side": "H4"

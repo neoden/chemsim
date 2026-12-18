@@ -57,13 +57,14 @@ pub struct ActionKind {
 pub const ACTIONS: &[ActionKind] = &[
     ActionKind {
         name: "add",
-        about: "Brings a molecule into the world as a new fragment. The engine names the new \
-                atoms: the symbol of the element and the next number no atom of that element \
-                has had (H7, H8).",
-        report: "the new fragment and atoms, and what placing them left behind",
+        about: "Brings a molecule into the world. The engine names the new atoms: the symbol \
+                of the element and the next number no atom of that element has had (H7, H8). \
+                The report says which ids they got: they are how the new atoms are named \
+                afterwards.",
+        report: "the new atoms, and what placing them left behind",
         report_kind: Kind::Object(perform::ADDED),
         fields: Add::FIELDS,
-        example: r#"{ "molecule": { "charge": 0, "elements": ["H", "H"], "positions": { "unit": "A", "amount": [[0, 0, 0], [0.74, 0, 0]] } }, "center": { "unit": "A", "amount": [0, 6, 0] }, "as": "hydrogen" }"#,
+        example: r#"{ "molecule": { "charge": 0, "elements": ["H", "H"], "positions": { "unit": "A", "amount": [[0, 0, 0], [0.74, 0, 0]] } }, "center": { "unit": "A", "amount": [0, 6, 0] } }"#,
     },
     ActionKind {
         name: "remove",
@@ -72,7 +73,7 @@ pub const ACTIONS: &[ActionKind] = &[
         report: "the atoms that left, and the charge and spin of the world now",
         report_kind: Kind::Object(perform::REMOVED),
         fields: Remove::FIELDS,
-        example: r#"{ "what": "bh3", "charge": 0 }"#,
+        example: r#"{ "what": { "fragment_of": "B1" }, "charge": 0 }"#,
     },
     ActionKind {
         name: "place",
@@ -80,21 +81,21 @@ pub const ACTIONS: &[ActionKind] = &[
         report: "what placing the atoms left behind",
         report_kind: Kind::Object(perform::PLACED),
         fields: Place::FIELDS,
-        example: r#"{ "what": "bh3", "at": { "from": "N1", "distance": { "unit": "A", "amount": 4 }, "along": { "lone_pair_of": "nh3" } } }"#,
+        example: r#"{ "what": { "fragment_of": "B1" }, "at": { "from": "N1", "distance": { "unit": "A", "amount": 4 }, "along": { "lone_pair_of": "N1" } } }"#,
     },
     ActionKind {
         name: "orient",
         about: "Turns atoms about the point an axis starts from, so that the axis points at a \
                 target. That point stays where it is, and every other atom that is turned \
-                moves: a lone pair starts at its atom, the normal of a fragment at the middle \
-                of the fragment, { from, to } at `from`. So what was aimed earlier at one of \
+                moves: a lone pair starts at its atom, the normal of planar atoms at their \
+                centroid, { from, to } at `from`. So what was aimed earlier at one of \
                 the atoms turned now may be a little off afterwards. Aim at what the turn \
-                leaves in place (for a normal, the fragment as a whole and not one of its \
-                atoms), or do that aiming last.",
+                leaves in place (for a normal, the planar atoms as a whole and not one of \
+                them), or do that aiming last.",
         report: "how far the atoms were turned, and what that left behind",
         report_kind: Kind::Object(perform::ORIENTED),
         fields: Orient::FIELDS,
-        example: r#"{ "what": "bh3", "axis": { "normal_of": "bh3" }, "toward": "N1" }"#,
+        example: r#"{ "what": { "fragment_of": "B1" }, "axis": { "normal_of": { "fragment_of": "B1" } }, "toward": "N1" }"#,
     },
     ActionKind {
         name: "push",
@@ -103,7 +104,7 @@ pub const ACTIONS: &[ActionKind] = &[
         report: "how the two move now",
         report_kind: Kind::Object(perform::PUSHED),
         fields: Push::FIELDS,
-        example: r#"{ "what": "nh3", "toward": "bh3", "energy": { "unit": "kcal_mol", "amount": 3 } }"#,
+        example: r#"{ "what": { "fragment_of": "N1" }, "toward": { "fragment_of": "B1" }, "energy": { "unit": "kcal_mol", "amount": 3 } }"#,
     },
     ActionKind {
         name: "thermalize",
@@ -121,7 +122,7 @@ pub const ACTIONS: &[ActionKind] = &[
         report: "what was shaken and what was not",
         report_kind: Kind::Object(perform::SHAKEN),
         fields: Shake::FIELDS,
-        example: r#"{ "molecules": ["nh3", "bh3"], "temperature": { "unit": "K", "amount": 300 }, "duration": { "unit": "fs", "amount": 20 }, "seed": 1 }"#,
+        example: r#"{ "molecules": [{ "fragment_of": "N1" }, { "fragment_of": "B1" }], "temperature": { "unit": "K", "amount": 300 }, "duration": { "unit": "fs", "amount": 20 }, "seed": 1 }"#,
     },
     ActionKind {
         name: "set",
@@ -225,7 +226,7 @@ pub enum Action {
     Resolved(ResolvedAction),
 }
 
-/// Adds a molecule as a new fragment.
+/// Adds a molecule.
 ///
 /// The engine names the new atoms: the symbol of the element and the next number no atom of
 /// that element has had in this world (`H7`, `H8`). The names are in what the action resolves
@@ -240,9 +241,6 @@ pub struct Add {
     /// The molecule itself. A scenario may name one of its `molecules` instead; the name is
     /// replaced by the molecule before the action is read (see [`crate::molecules`]).
     pub molecule: Molecule,
-    /// The name of the fragment: the atoms this action brings (`as`). Default: the name of
-    /// the molecule, or its formula in small letters, with a number: `nh3_1`, then `nh3_2`.
-    pub fragment_name: Option<String>,
     /// Where the centroid of the molecule goes.
     pub center: Length<Vec3>,
     /// The molecule may land so close to others that it bonds to them. See [`Place::may_bond`].
@@ -260,8 +258,7 @@ pub struct Molecule {
     pub elements: Vec<Element>,
     /// Where its atoms are: one position for each, in the order of `elements`.
     pub positions: Length<Vec<Vec3>>,
-    /// What the molecule is called. The fragment it is added as takes this name if the action
-    /// gives none.
+    /// What the molecule is called: a note. The world does not keep it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// Where the geometry came from: a note, never a link the engine follows.
@@ -373,7 +370,7 @@ pub struct Thermalize {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Shake {
     /// The molecules to shake: a list, and each item of it is one molecule, shaken on its
-    /// own. An item is a selector like any other, usually a fragment name; it may itself be
+    /// own. An item is a selector like any other, usually { fragment_of: an atom }; it may itself be
     /// a list of atoms that make one molecule.
     ///
     /// The field is not called `what`, because a list means something else here: everywhere
@@ -514,19 +511,12 @@ impl Add {
             <Length<Vec3>>::KIND,
             "where the centroid of the molecule goes",
         ),
-        Field::optional(
-            "as",
-            Kind::Text,
-            "the name of the new fragment; not written: the name of the molecule with a number, \
-             like nh3_1",
-        ),
         Field::optional("may_bond", Kind::YesNo, MAY_BOND_ABOUT),
     ];
 
     fn from_fields(fields: &Fields) -> Result<Add> {
         Ok(Add {
             molecule: fields.required_with("molecule", Molecule::from_json)?,
-            fragment_name: fields.optional("as")?,
             center: fields.required("center")?,
             may_bond: fields.or_default("may_bond")?,
         })
@@ -842,8 +832,8 @@ impl Shake {
 fn molecules_to_shake(value: &Value, path: &str) -> Result<Vec<Selector>> {
     let not_a_list = || {
         Error::action(format!(
-            "{path} is a list with one item for each molecule, like [\"nh3\", \"bh3\"], not \
-             {value}"
+            "{path} is a list with one item for each molecule, like [{{ \"fragment_of\": \"N1\" }}, {{ \"fragment_of\": \"B1\" }}], \
+             not {value}"
         ))
     };
     let items = value.as_array().ok_or_else(not_a_list)?;
@@ -885,8 +875,8 @@ pub(crate) mod tests {
     #[test]
     fn actions_are_read_by_their_op() {
         let place = Action::from_json(&json!({
-            "action": "place", "what": "bh3", "anchor": "B1",
-            "at": { "from": "N1", "along": { "lone_pair_of": "nh3" }, "distance": angstrom(3) }
+            "action": "place", "what": { "fragment_of": "B1" }, "anchor": "B1",
+            "at": { "from": "N1", "along": { "lone_pair_of": "N1" }, "distance": angstrom(3) }
         }))
         .unwrap();
         let Action::Place(place) = place else {
@@ -902,13 +892,13 @@ pub(crate) mod tests {
                 from: PointSpec::Centroid(Selector::Named("N1".into())),
                 distance: Length::angstrom(3.0),
                 along: Some(Direction::Axis(AxisSpec::LonePair {
-                    fragment: "nh3".into()
+                    atom: Selector::Named("N1".into())
                 })),
             }
         );
 
         let to_a_position = Action::from_json(&json!({
-            "action": "place", "what": "bh3", "at": { "unit": "bohr", "amount": [1, 2, 3] }
+            "action": "place", "what": { "fragment_of": "B1" }, "at": { "unit": "bohr", "amount": [1, 2, 3] }
         }));
         assert!(matches!(
             to_a_position,
@@ -922,7 +912,7 @@ pub(crate) mod tests {
     #[test]
     fn every_amount_comes_with_its_unit_and_a_wrong_one_is_named() {
         let push = |energy: Value| {
-            let mut push = json!({ "action": "push", "what": "nh3", "toward": "bh3" });
+            let mut push = json!({ "action": "push", "what": { "fragment_of": "N1" }, "toward": { "fragment_of": "B1" } });
             push["energy"] = energy;
             push
         };
@@ -939,7 +929,7 @@ pub(crate) mod tests {
             "push: energy: \"kcal\" is not a unit of energy; use one of: kcal_mol, kJ_mol, eV, Eh"
         );
         let wrong_kind = refusal(json!({
-            "action": "place", "what": "bh3",
+            "action": "place", "what": { "fragment_of": "B1" },
             "at": { "from": "N1", "distance": { "unit": "K", "amount": 3 } }
         }));
         assert!(wrong_kind.starts_with("place: at.distance: \"K\" is not a unit of length"));
@@ -948,7 +938,7 @@ pub(crate) mod tests {
     #[test]
     fn a_wrong_or_missing_field_is_refused_by_name() {
         let old_name = refusal(json!({
-            "action": "push", "what": "nh3", "toward": "bh3", "energy_kcal_mol": 5
+            "action": "push", "what": { "fragment_of": "N1" }, "toward": { "fragment_of": "B1" }, "energy_kcal_mol": 5
         }));
         assert!(
             old_name.starts_with("push: unknown field `energy_kcal_mol`"),
@@ -964,7 +954,7 @@ pub(crate) mod tests {
             "remove: unknown field `atoms`; it may have: what, charge, unpaired"
         );
         let side_alone = refusal(json!({
-            "action": "push", "what": "nh3", "toward": "bh3",
+            "action": "push", "what": { "fragment_of": "N1" }, "toward": { "fragment_of": "B1" },
             "energy": { "unit": "kcal_mol", "amount": 5 }, "side": "H4"
         }));
         assert!(
@@ -972,7 +962,9 @@ pub(crate) mod tests {
             "{side_alone}"
         );
 
-        let missing = refusal(json!({ "action": "push", "what": "nh3", "toward": "bh3" }));
+        let missing = refusal(
+            json!({ "action": "push", "what": { "fragment_of": "N1" }, "toward": { "fragment_of": "B1" } }),
+        );
         assert_eq!(missing, "push: missing field `energy`");
 
         let wrong_type = refusal(json!({
@@ -992,7 +984,7 @@ pub(crate) mod tests {
         );
 
         let nested = refusal(json!({
-            "action": "orient", "what": "nh3", "axis": { "lone_pair_of": "nh3" }, "toward": "B1",
+            "action": "orient", "what": { "fragment_of": "N1" }, "axis": { "lone_pair_of": "N1" }, "toward": "B1",
             "roll": { "atom": "H1", "towards": "B1" }
         }));
         assert!(
@@ -1005,7 +997,7 @@ pub(crate) mod tests {
     fn a_direction_is_an_axis_or_a_point_to_head_for() {
         let read = |along: Value| Direction::from_json(&along, "at.along");
         assert!(matches!(
-            read(json!({ "normal_of": "bh3" })),
+            read(json!({ "normal_of": { "fragment_of": "B1" } })),
             Ok(Direction::Axis(_))
         ));
         assert!(matches!(
@@ -1048,8 +1040,10 @@ pub(crate) mod tests {
             Action::Resolved(ResolvedAction::Remove { .. })
         ));
 
-        let interpreted =
-            Action::from_json(&json!({ "action": "remove", "what": "nh3", "charge": 0 })).unwrap();
+        let interpreted = Action::from_json(
+            &json!({ "action": "remove", "what": { "fragment_of": "N1" }, "charge": 0 }),
+        )
+        .unwrap();
         assert!(matches!(interpreted, Action::Remove(_)));
     }
 
@@ -1057,7 +1051,7 @@ pub(crate) mod tests {
     fn add_takes_the_molecule_itself() {
         let add = |molecule: Value| {
             Action::from_json(&json!({
-                "action": "add", "molecule": molecule, "as": "w", "center": angstrom([0, 0, 0])
+                "action": "add", "molecule": molecule, "center": angstrom([0, 0, 0])
             }))
         };
         assert!(matches!(add(one_atom("O", 0)), Ok(Action::Add(_))));

@@ -42,11 +42,7 @@ fn oxygen_and_water(unpaired: i64) -> Value {
                 [0.0, 0.0, 0.0], [1.21, 0.0, 0.0],
                 [8.0, 0.0, 0.0], [8.59, 0.76, 0.0], [8.59, -0.76, 0.0]
             ] },
-            "velocities": { "unit": "au", "amount": [[0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0]] },
-            "fragments": [
-                { "name": "oxygen", "atoms": ["O1", "O2"] },
-                { "name": "water", "atoms": ["O3", "H1", "H2"] }
-            ]
+            "velocities": { "unit": "au", "amount": [[0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0]] }
         }
     })
 }
@@ -72,19 +68,28 @@ fn act(session: &mut Session, action: Value) -> Value {
 fn a_part_is_told_the_unpaired_electrons_that_sit_on_it() {
     let mut session = start(&oxygen_and_water(2));
     // Both parts have an even number of electrons: by the parity alone each would have none.
-    let oxygen = ask(&mut session, json!({ "query": "part", "of": "oxygen" }));
+    let oxygen = ask(
+        &mut session,
+        json!({ "query": "part", "of": { "fragment_of": "O1" } }),
+    );
     assert_eq!(oxygen, json!({ "charge": 0, "unpaired": 2 }));
-    let water = ask(&mut session, json!({ "query": "part", "of": "water" }));
+    let water = ask(
+        &mut session,
+        json!({ "query": "part", "of": { "fragment_of": "O3" } }),
+    );
     assert_eq!(water, json!({ "charge": 0, "unpaired": 0 }));
 }
 
 #[test]
 fn the_oxygen_leaves_with_its_two_and_the_water_stays_with_none() {
     let mut session = start(&oxygen_and_water(2));
-    let part = ask(&mut session, json!({ "query": "part", "of": "oxygen" }));
+    let part = ask(
+        &mut session,
+        json!({ "query": "part", "of": { "fragment_of": "O1" } }),
+    );
     let removed = act(
         &mut session,
-        json!({ "action": "remove", "what": "oxygen", "charge": part["charge"], "unpaired": part["unpaired"] }),
+        json!({ "action": "remove", "what": { "fragment_of": "O1" }, "charge": part["charge"], "unpaired": part["unpaired"] }),
     );
     assert_eq!(removed["report"]["world_unpaired"], json!(0));
     // What is left can be computed as it is: the run goes on.
@@ -100,10 +105,13 @@ fn the_oxygen_leaves_with_its_two_and_the_water_stays_with_none() {
 #[test]
 fn the_water_leaves_with_none_and_the_oxygen_keeps_its_two() {
     let mut session = start(&oxygen_and_water(2));
-    let part = ask(&mut session, json!({ "query": "part", "of": "water" }));
+    let part = ask(
+        &mut session,
+        json!({ "query": "part", "of": { "fragment_of": "O3" } }),
+    );
     let removed = act(
         &mut session,
-        json!({ "action": "remove", "what": "water", "charge": part["charge"], "unpaired": part["unpaired"] }),
+        json!({ "action": "remove", "what": { "fragment_of": "O3" }, "charge": part["charge"], "unpaired": part["unpaired"] }),
     );
     assert_eq!(removed["report"]["world_unpaired"], json!(2));
     let ran = api::call(
@@ -120,7 +128,10 @@ fn a_world_without_unpaired_electrons_is_not_asked_for_its_spins() {
     // Water and a second water in place of the oxygen would do; the same atoms with all
     // electrons paired show the same thing: no part has any.
     let mut session = start(&oxygen_and_water(0));
-    let oxygen = ask(&mut session, json!({ "query": "part", "of": "oxygen" }));
+    let oxygen = ask(
+        &mut session,
+        json!({ "query": "part", "of": { "fragment_of": "O1" } }),
+    );
     assert_eq!(oxygen["unpaired"], json!(0));
 }
 
@@ -130,7 +141,10 @@ fn asking_about_the_parts_does_not_change_the_run() {
     let mut left_alone = start(&oxygen_and_water(2));
     let one_step = json!({ "for": { "unit": "fs", "amount": 0.5 } });
     for _ in 0..5 {
-        ask(&mut asked, json!({ "query": "part", "of": "oxygen" }));
+        ask(
+            &mut asked,
+            json!({ "query": "part", "of": { "fragment_of": "O1" } }),
+        );
         api::call(&mut asked, "test", "run", &one_step);
         api::call(&mut left_alone, "test", "run", &one_step);
     }

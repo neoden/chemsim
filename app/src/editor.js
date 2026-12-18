@@ -395,7 +395,7 @@ export function fromGraph(graph) {
 }
 
 // Bonds of a geometry that came without them: two atoms closer than 1.3 times the sum of
-// their covalent radii are bonded (the criterion of pieces() in scene.js). Between C, N, O,
+// their covalent radii are bonded (the criterion of fragments() in scene.js). Between C, N, O,
 // P and S a markedly short bond is taken for a double or a triple one.
 export function withBonds(elements, positions, charge = 0) {
   const m = { elements: [...elements], positions: Array.from(positions), bonds: [], charge };

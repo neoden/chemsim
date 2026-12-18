@@ -1,4 +1,4 @@
-//! Which atoms are bonded now, and what follows from it: the pieces (the molecules as they
+//! Which atoms are bonded now, and what follows from it: the fragments (the molecules as they
 //! are at this moment) and the events of a step (a bond formed or broken).
 //!
 //! A bond is judged by the distance between two atoms against the sum of their covalent radii.
@@ -121,10 +121,10 @@ impl BondGraph {
         BondGraph { pairs }
     }
 
-    /// The pieces the bonds hold together. Atoms that have left the world are in no piece.
-    pub fn pieces(&self, atoms: &[Atom]) -> Pieces {
+    /// The fragments the bonds hold together. Atoms that have left the world are in no fragment.
+    pub fn fragments(&self, atoms: &[Atom]) -> Fragments {
         let atom_count = atoms.len();
-        // Union–find: every atom starts as its own piece, and each bond joins two pieces.
+        // Union–find: every atom starts as its own fragment, and each bond joins two fragments.
         let mut parent: Vec<usize> = (0..atom_count).collect();
         for (first, second) in self.pairs() {
             let root_of_first = find_root(&mut parent, first);
@@ -132,23 +132,23 @@ impl BondGraph {
             parent[root_of_first] = root_of_second;
         }
 
-        // The pieces are numbered in the order of their first atoms.
-        let mut piece_of_root: Vec<Option<usize>> = vec![None; atom_count];
-        let mut piece_of = vec![None; atom_count];
+        // The fragments are numbered in the order of their first atoms.
+        let mut fragment_of_root: Vec<Option<usize>> = vec![None; atom_count];
+        let mut fragment_of = vec![None; atom_count];
         let mut list: Vec<Vec<usize>> = Vec::new();
         for atom in 0..atom_count {
             if atoms[atom].gone {
                 continue;
             }
             let root = find_root(&mut parent, atom);
-            let piece = *piece_of_root[root].get_or_insert_with(|| {
+            let fragment = *fragment_of_root[root].get_or_insert_with(|| {
                 list.push(Vec::new());
                 list.len() - 1
             });
-            piece_of[atom] = Some(piece);
-            list[piece].push(atom);
+            fragment_of[atom] = Some(fragment);
+            list[fragment].push(atom);
         }
-        Pieces { piece_of, list }
+        Fragments { fragment_of, list }
     }
 }
 
@@ -211,10 +211,10 @@ fn find_root(parent: &mut [usize], atom: usize) -> usize {
 
 /// The molecules as they are now: sets of atoms held together by bonds.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Pieces {
-    /// For every atom, the number of its piece; `None` for an atom that has left the world.
-    pub piece_of: Vec<Option<usize>>,
-    /// The pieces as lists of atom indices.
+pub struct Fragments {
+    /// For every atom, the number of its fragment; `None` for an atom that has left the world.
+    pub fragment_of: Vec<Option<usize>>,
+    /// The fragments as lists of atom indices.
     pub list: Vec<Vec<usize>>,
 }
 
@@ -301,19 +301,19 @@ pub fn formula_in_hill_order(written: &str) -> Option<String> {
     Some(formula_of_counts(counts))
 }
 
-/// What a composition says, whatever way it was written: how many pieces of each formula.
+/// What a composition says, whatever way it was written: how many fragments of each formula.
 ///
 /// `"NH3 + BH3"`, `"BH3 + H3N"` and `"H3N + BH3"` say the same and read the same. `None` if
 /// the text is not a composition.
-pub fn pieces_of_composition(written: &str) -> Option<BTreeMap<String, usize>> {
-    let mut pieces = BTreeMap::new();
+pub fn fragments_of_composition(written: &str) -> Option<BTreeMap<String, usize>> {
+    let mut fragments = BTreeMap::new();
     if written.trim().is_empty() {
-        // A world without atoms has no pieces.
-        return Some(pieces);
+        // A world without atoms has no fragments.
+        return Some(fragments);
     }
     for part in written.split('+') {
         let part = part.trim();
-        // "2 H2O": a number of equal pieces, then the formula.
+        // "2 H2O": a number of equal fragments, then the formula.
         let (count, written_formula) = match part.split_once(' ') {
             Some((count, rest)) => (count.parse::<usize>().ok()?, rest.trim()),
             None => (1, part),
@@ -321,29 +321,32 @@ pub fn pieces_of_composition(written: &str) -> Option<BTreeMap<String, usize>> {
         if count == 0 {
             return None;
         }
-        let piece_formula = formula_in_hill_order(written_formula)?;
-        *pieces.entry(piece_formula).or_insert(0) += count;
+        let fragment_formula = formula_in_hill_order(written_formula)?;
+        *fragments.entry(fragment_formula).or_insert(0) += count;
     }
-    Some(pieces)
+    Some(fragments)
 }
 
-/// The formulas of the pieces, equal ones counted: `"H3N + BH3"`, `"2 H2O"`.
-pub fn composition(atoms: &[Atom], pieces: &Pieces) -> String {
+/// The formulas of the fragments, equal ones counted: `"H3N + BH3"`, `"2 H2O"`.
+pub fn composition(atoms: &[Atom], fragments: &Fragments) -> String {
     let mut counts: Vec<(String, usize)> = Vec::new();
-    for piece in &pieces.list {
-        let piece_formula = formula(atoms, piece);
-        match counts.iter_mut().find(|(known, _)| *known == piece_formula) {
+    for fragment in &fragments.list {
+        let fragment_formula = formula(atoms, fragment);
+        match counts
+            .iter_mut()
+            .find(|(known, _)| *known == fragment_formula)
+        {
             Some((_, count)) => *count += 1,
-            None => counts.push((piece_formula, 1)),
+            None => counts.push((fragment_formula, 1)),
         }
     }
     let parts: Vec<String> = counts
         .into_iter()
-        .map(|(piece_formula, count)| {
+        .map(|(fragment_formula, count)| {
             if count > 1 {
-                format!("{count} {piece_formula}")
+                format!("{count} {fragment_formula}")
             } else {
-                piece_formula
+                fragment_formula
             }
         })
         .collect();
@@ -406,14 +409,14 @@ mod tests {
     }
 
     #[test]
-    fn a_composition_says_how_many_pieces_of_each_formula() {
-        let read = |written: &str| pieces_of_composition(written).unwrap();
+    fn a_composition_says_how_many_fragments_of_each_formula() {
+        let read = |written: &str| fragments_of_composition(written).unwrap();
         assert_eq!(read("NH3 + BH3"), read("BH3 + H3N"));
         assert_eq!(read("2 H2O"), read("H2O + OH2"));
         assert_ne!(read("2 H2O"), read("H2O"));
         assert!(read("").is_empty(), "a world without atoms");
-        assert_eq!(pieces_of_composition("two H2O"), None);
-        assert_eq!(pieces_of_composition("H2O +"), None);
+        assert_eq!(fragments_of_composition("two H2O"), None);
+        assert_eq!(fragments_of_composition("H2O +"), None);
     }
 
     fn atoms(symbols: &[&str]) -> Vec<Atom> {
@@ -465,21 +468,21 @@ mod tests {
     }
 
     #[test]
-    fn pieces_are_numbered_by_their_first_atoms() {
+    fn fragments_are_numbered_by_their_first_atoms() {
         let mut graph = BondGraph::default();
         graph.insert(0, 2);
         graph.insert(3, 1);
         let five = atoms(&["H", "H", "H", "H", "H"]);
-        let pieces = graph.pieces(&five);
-        assert_eq!(pieces.list, vec![vec![0, 2], vec![1, 3], vec![4]]);
+        let fragments = graph.fragments(&five);
+        assert_eq!(fragments.list, vec![vec![0, 2], vec![1, 3], vec![4]]);
         assert_eq!(
-            pieces.piece_of,
+            fragments.fragment_of,
             vec![Some(0), Some(1), Some(0), Some(1), Some(2)]
         );
     }
 
     #[test]
-    fn an_atom_that_is_gone_has_no_bonds_and_is_in_no_piece() {
+    fn an_atom_that_is_gone_has_no_bonds_and_is_in_no_fragment() {
         let mut water = atoms(&["O", "H", "H"]);
         let positions = vec![[0.0, 0.0, 0.0], [1.8, 0.0, 0.0], [-1.8, 0.0, 0.0]];
         let whole = BondGraph::judge(&water, &positions, None);
@@ -490,10 +493,10 @@ mod tests {
         assert!(without_one.has(0, 1) && !without_one.has(0, 2));
         assert_eq!(whole.among_present(&water), without_one);
 
-        let pieces = without_one.pieces(&water);
-        assert_eq!(pieces.list, vec![vec![0, 1]]);
-        assert_eq!(pieces.piece_of, vec![Some(0), Some(0), None]);
-        assert_eq!(composition(&water, &pieces), "HO");
+        let fragments = without_one.fragments(&water);
+        assert_eq!(fragments.list, vec![vec![0, 1]]);
+        assert_eq!(fragments.fragment_of, vec![Some(0), Some(0), None]);
+        assert_eq!(composition(&water, &fragments), "HO");
     }
 
     #[test]
@@ -507,13 +510,13 @@ mod tests {
     }
 
     #[test]
-    fn composition_counts_equal_pieces() {
+    fn composition_counts_equal_fragments() {
         let two_hydrogens = atoms(&["H", "H", "H", "H", "O"]);
         let mut graph = BondGraph::default();
         graph.insert(0, 1);
         graph.insert(2, 3);
-        let pieces = graph.pieces(&two_hydrogens);
-        assert_eq!(composition(&two_hydrogens, &pieces), "2 H2 + O");
+        let fragments = graph.fragments(&two_hydrogens);
+        assert_eq!(composition(&two_hydrogens, &fragments), "2 H2 + O");
     }
 
     #[test]

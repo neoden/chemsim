@@ -37,14 +37,13 @@ export function said(thing) {
   if (Array.isArray(thing)) return thing.map(said).join(', ');
   if (isQuantity(thing)) return quantitySaid(thing);
   if (thing && typeof thing === 'object') {
-    if (thing.lone_pair_of !== undefined) return `the lone pair of ${thing.lone_pair_of}`;
-    if (thing.normal_of !== undefined) return `the normal of ${thing.normal_of}`;
+    if (thing.lone_pair_of !== undefined) return `the lone pair of ${said(thing.lone_pair_of)}`;
+    if (thing.normal_of !== undefined) return `the normal of ${said(thing.normal_of)}`;
     if (thing.middle_of !== undefined) return `the middle of ${said(thing.middle_of[0])} and ${said(thing.middle_of[1])}`;
     if (thing.from !== undefined && thing.to !== undefined) return `${said(thing.from)}→${said(thing.to)}`;
-    if (thing.piece_of !== undefined) return `the molecule of ${said(thing.piece_of)}`;
+    if (thing.fragment_of !== undefined) return `${thing.element ?? 'the fragment'} of ${said(thing.fragment_of)}`;
     if (thing.bonded_to !== undefined) return `${thing.element ?? 'atoms'} bonded to ${said(thing.bonded_to)}`;
     if (thing.nearest_to !== undefined) return `the ${thing.element ?? 'atom'} nearest to ${said(thing.nearest_to)}`;
-    if (thing.fragment !== undefined) return `${thing.element ?? 'atoms'} of ${thing.fragment}`;
     if (thing.all !== undefined) return 'all atoms';
   }
   return JSON.stringify(thing);
