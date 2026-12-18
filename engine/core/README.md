@@ -361,6 +361,14 @@ temperature, say).
 - **A frame is complete, and has no orbitals.** It says the charge of the world, its
   unpaired electrons and the calculator with its settings, beside the atoms. Orbitals are
   for pictures: a viewer computes them from the frame itself, and the engine does not.
+- **Electrons that went astray are started again.** A calculator that starts each step from
+  the electrons of the step before can go over to another solution for them, and nothing
+  fails when it does: GFN2-xTB has unphysical ones of lower energy. The engine checks every
+  step that the energy changed by what the forces did. Where it did not (by more than twice
+  the work that was done, and more than 1e-4 hartree), the step is computed again from
+  scratch, the run goes on with that, and the run has an event `electrons-restarted` with
+  how far off the energy was. Whoever reads it knows that what ran before may have run on
+  the wrong solution.
 - **What was computed is not part of the world.** The forces and the energy at the current
   positions are kept by the session beside the world, and let go of when an action changes
   the world in a way that changes them. The world itself holds only what is saved.

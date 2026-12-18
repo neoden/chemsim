@@ -36,7 +36,8 @@
 // the page:
 //   { type: 'md-frame', session, seq, running, time (fs), steps, epot, ekin, etot (hartree),
 //     temperature (K), positions (bohr, flat), rate (steps per second),
-//     stopped?, reply?, kept?, charge?, unpaired?, scene?, glide?, error?, converged? }
+//     stopped?, reply?, kept?, charge?, unpaired?, scene?, glide?, restarted?, error?, converged? }
+// restarted: the engine's event `electrons-restarted`, when it happened since the last frame.
 // stopped: why a run that was going came to stand; reply: what the engine's `run` answered
 // for the whole of it. kept: the page's places of the atoms that stayed after a `drop`.
 // scene: the atoms of the world, when an agent added or removed some.
@@ -279,6 +280,10 @@ function sendFrame(extra = {}) {
     rate: run.rate,
     ...extra,
   };
+  if (run.restarted) {
+    meta.restarted = run.restarted;
+    run.restarted = null;
+  }
   // A change in which atoms there are goes with the next frame, whichever sends it.
   if (run.sceneChanged) {
     meta.scene = sceneNow();
@@ -318,6 +323,7 @@ async function startWorld(message) {
     seed,
     thermostatsStarted: 1,
     sceneChanged: false,
+    restarted: null,
   };
   must(PERSON, 'start', { scenario: scenarioOf(message, thermostatSeed(seed, 0)) });
   // The thermal velocities come from a stream of their own.
@@ -354,6 +360,10 @@ function takeOneStep() {
     return { why: 'refused', error: reply.error };
   }
   run.whole = joined(run.whole, reply);
+  // The engine found the electrons on another solution and started them again: the person
+  // is told with the next frame.
+  const restarted = reply.events.find((event) => event.type === 'electrons-restarted');
+  if (restarted) run.restarted = restarted;
 
   if (reply.state === 'stalled') {
     const failure = reply.events.find((event) => event.type === 'engine-failed');

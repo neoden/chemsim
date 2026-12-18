@@ -1172,6 +1172,7 @@ Something the engine noticed on a step or after an action: `type` says what.
 | `{ at, type, atoms }` | `at`: the boundary it was noticed at; `type`: a bond broke; `atoms`: the ids of the two atoms |
 | `{ at, type, from, to }` | `at`: the boundary it was noticed at; `type`: the molecules of the world are not what they were; `from`: the composition before, like "H3N + BH3"; `to`: the composition now |
 | `{ at, type, name, held_since? }` | `at`: the boundary it was noticed at; `type`: an event that was watched for happened: its condition came true; `name`: the name of the event; `held_since`: for a condition that had to hold for a while: since when it had held |
+| `{ at, type, jump, agrees_now }` | `at`: the boundary it was noticed at; `type`: the energy of a step changed by more than the forces explain: the calculator had gone over to another solution for the electrons. The step was computed again from scratch and the run goes on with that; what was run before it may have been run on the wrong solution; `jump`: how far the change of the energy was from what the forces say; `agrees_now`: whether the energy computed from scratch agrees with the forces. false: it was the solution before this step that was the odd one, or the energy itself jumps here |
 | `{ at, type, error, converged }` | `at`: the boundary it was noticed at; `type`: the calculator failed and the world stayed at its last boundary; `error`: what the calculator said; `converged`: false: the electrons did not converge, and other settings of the calculator may help |
 
 ### moment

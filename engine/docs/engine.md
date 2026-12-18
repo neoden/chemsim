@@ -61,6 +61,11 @@ the viewers do not touch it: a run never computes orbitals, and whatever a viewe
 it computes with a calculator of its own. The page computes every picture from scratch, from
 its frame alone, so that a picture does not depend on the pictures before it either.
 
+**The energy must agree with the forces.** Over a step the energy changes by the work the
+forces do. A calculator can go over to another solution for the electrons without failing,
+and this is where it shows. The engine checks it on every step, starts the electrons again
+from scratch where it does not hold, and says so with an event.
+
 **A frame is complete.** It says the atoms, the charge of the world, its unpaired electrons
 and the calculator with its settings. A viewer can compute what it draws from a frame alone,
 without asking the world.

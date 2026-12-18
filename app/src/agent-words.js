@@ -154,6 +154,7 @@ export function eventSaid(event) {
     case 'composition': return `now ${event.to} (${when})`;
     case 'named': return `“${event.name}” happened ${when}`;
     case 'engine-failed': return `the calculation failed ${when}`;
+    case 'electrons-restarted': return `the electrons were started again ${when}: the energy was ${said(event.jump)} from what the forces say`;
     default: return `${event.type} ${when}`;
   }
 }

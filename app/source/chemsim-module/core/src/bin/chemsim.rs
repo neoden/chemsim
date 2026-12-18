@@ -333,6 +333,11 @@ fn print_boundary(boundary: &Boundary) {
             EventKind::BondBroken { atoms } => format!("bond {}-{} broke", atoms[0], atoms[1]),
             EventKind::Composition { from, to } => format!("{from} -> {to}"),
             EventKind::EngineFailed { error, .. } => format!("the calculator failed: {error}"),
+            EventKind::ElectronsRestarted { jump, .. } => format!(
+                "the electrons were started again: the energy was {:.1} kcal/mol from what the \
+                 forces say",
+                jump.amount
+            ),
             EventKind::Named { name, .. } => format!("event \"{name}\""),
         };
         println!("{time:>8} fs  {what}");

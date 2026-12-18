@@ -176,6 +176,11 @@ export function createRun(page) {
       page.runChanged();
       return;
     }
+    if (f.restarted) {
+      const off = Math.abs(f.restarted.jump.amount).toFixed(0);
+      const when = f.restarted.at.time.amount.toFixed(1);
+      setStatus(`At ${when} fs the calculation of the electrons had gone over to another solution: the energy was ${off} kcal/mol from what the forces say. It was started again from scratch and the run goes on, but what ran just before this may be wrong.`, true);
+    }
     if (f.positions) f.positions = viewOf(f.positions);
     if (f.kept) applyDrop(f);
     if (f.scene) applyScene(f);

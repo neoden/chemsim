@@ -917,12 +917,24 @@ impl Session {
         };
         let bonds_before = world.bonds().clone();
         let composition_before = composition_of(world, &bonds_before);
-        if let Err(failure) = step(world, calculation, calculator) {
-            return Err(stall(world, failure));
-        }
+        let restarted = match step(world, calculation, calculator) {
+            Ok(restarted) => restarted,
+            Err(failure) => return Err(stall(world, failure)),
+        };
         let bonds_now = BondGraph::judge(&world.atoms, &world.positions, Some(&bonds_before));
         world.bonds = bonds_now;
-        Ok(events_of_change(world, &bonds_before, &composition_before))
+        let mut events = Vec::new();
+        if let Some(restarted) = restarted {
+            events.push(Event {
+                at: world.moment(),
+                kind: EventKind::ElectronsRestarted {
+                    jump: Energy::hartree_as_kcal_per_mol(restarted.jump),
+                    agrees_now: restarted.agrees_now,
+                },
+            });
+        }
+        events.extend(events_of_change(world, &bonds_before, &composition_before));
+        Ok(events)
     }
 
     /// Applies an action: a live one, or one of a journal that is replayed. What it
@@ -2417,6 +2429,50 @@ pub(crate) mod tests {
         let next = session.next_boundary().unwrap();
         assert_eq!(next.run, RunState::Ready);
         assert_eq!(next.at.step, stalled_at.step + 1, "the same step, made now");
+    }
+
+    #[test]
+    fn electrons_that_went_astray_are_an_event_of_the_run_and_the_run_goes_on() {
+        // The run's calculator goes over to another solution on its ninth calculation, which
+        // is well into the steps: the first ones are for the world as the scenario built it.
+        let engine = engine_on(|| {
+            let mut springs = Springs::new();
+            springs.goes_astray_at_call = Some(8);
+            // Far off: the springs of this world do a great deal of work in a step, and a
+            // change of the energy is judged against the work.
+            springs.astray_by = -40.0;
+            Box::new(springs)
+        });
+        let scenario = Scenario::from_json(&two_hydrogens(), &ParameterValues::new()).unwrap();
+        let mut session = engine.start(scenario).unwrap();
+
+        let mut restarted_at = Vec::new();
+        for _ in 0..20 {
+            let boundary = session.next_boundary().unwrap();
+            assert_eq!(boundary.run, RunState::Ready, "the run goes on");
+            for event in &boundary.events {
+                if let EventKind::ElectronsRestarted { jump, agrees_now } = &event.kind {
+                    assert_eq!(event.at, boundary.at);
+                    assert_eq!(jump.unit, crate::quantity::EnergyUnit::KcalPerMol);
+                    // In hartree again: forty, give or take the work of the step.
+                    let in_hartree = jump.amount / 627.509_474;
+                    assert!((in_hartree + 40.0).abs() < 2.0, "{in_hartree}");
+                    assert!(agrees_now);
+                    restarted_at.push(boundary.at.step);
+                }
+            }
+        }
+        assert_eq!(restarted_at.len(), 1, "noticed once: {restarted_at:?}");
+        // It is in the events of the run, written as an event is.
+        let written = serde_json::to_value(session.run().events()).unwrap();
+        let events = written.as_array().unwrap();
+        let restarted = events
+            .iter()
+            .find(|event| event["type"] == json!("electrons-restarted"))
+            .expect("the event is kept");
+        assert_eq!(restarted["jump"]["unit"], json!("kcal_mol"));
+        assert_eq!(restarted["agrees_now"], json!(true));
+        assert_eq!(restarted["at"]["step"], json!(restarted_at[0]));
     }
 
     /// The scenario of two hydrogen molecules with a third that is added and taken out again

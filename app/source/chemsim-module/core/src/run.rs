@@ -12,6 +12,7 @@ use serde::Serialize;
 use crate::action::ResolvedAction;
 use crate::model::Model;
 use crate::parameters::ParameterValues;
+use crate::quantity::Energy;
 use crate::shape::{Definition, Described, Field, Kind};
 use crate::world::{Moment, WorldSection};
 
@@ -122,12 +123,36 @@ const ENGINE_FAILED: &[Field] = &[
     ),
 ];
 
+const ELECTRONS_RESTARTED: &[Field] = &[
+    Field::required("at", Moment::KIND, AT_ABOUT),
+    Field::required(
+        "type",
+        Kind::OneOf(&["electrons-restarted"]),
+        "the energy of a step changed by more than the forces explain: the calculator had \
+         gone over to another solution for the electrons. The step was computed again from \
+         scratch and the run goes on with that; what was run before it may have been run on \
+         the wrong solution",
+    ),
+    Field::required(
+        "jump",
+        <Energy>::KIND,
+        "how far the change of the energy was from what the forces say",
+    ),
+    Field::required(
+        "agrees_now",
+        Kind::YesNo,
+        "whether the energy computed from scratch agrees with the forces. false: it was the \
+         solution before this step that was the odd one, or the energy itself jumps here",
+    ),
+];
+
 fn forms_of_an_event() -> Kind {
     Kind::Either(&[
         Kind::Object(BOND_FORMED),
         Kind::Object(BOND_BROKEN),
         Kind::Object(COMPOSITION_CHANGED),
         Kind::Object(NAMED_EVENT_HAPPENED),
+        Kind::Object(ELECTRONS_RESTARTED),
         Kind::Object(ENGINE_FAILED),
     ])
 }
@@ -178,6 +203,15 @@ pub enum EventKind {
         /// For a condition that had to hold for a while: since when it had held.
         #[serde(skip_serializing_if = "Option::is_none")]
         held_since: Option<Moment>,
+    },
+    /// The energy of a step changed by more than the forces explain: the calculator had gone
+    /// over to another solution for the electrons. The step was computed again from scratch,
+    /// and the run goes on with that.
+    ElectronsRestarted {
+        /// How far the change of the energy was from what the forces say.
+        jump: Energy,
+        /// Whether the energy computed from scratch agrees with the forces.
+        agrees_now: bool,
     },
     /// The calculator failed and the world stayed at its last boundary.
     EngineFailed {

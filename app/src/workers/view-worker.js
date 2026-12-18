@@ -91,7 +91,7 @@ let pendingFrame = null;
 // What a frame carries that the page must not miss when a newer frame replaces it: the atoms
 // left out of the run, and a new set of atoms. It is handed on to the newer frame, so that
 // it arrives together with the orbitals of the atoms it speaks of.
-const HANDED_ON = ['kept', 'charge', 'unpaired', 'scene'];
+const HANDED_ON = ['kept', 'charge', 'unpaired', 'scene', 'restarted'];
 
 function takeFrame(message) {
   if (!message.request) {
@@ -111,6 +111,7 @@ function takeFrame(message) {
         for (const key of ['kept', 'charge', 'unpaired']) message.meta[key] = replaced.meta[key];
       }
       if (replaced.meta.scene && !message.meta.scene) message.meta.scene = replaced.meta.scene;
+      if (replaced.meta.restarted && !message.meta.restarted) message.meta.restarted = replaced.meta.restarted;
     }
   }
   pendingFrame = message;
