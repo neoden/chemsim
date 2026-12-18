@@ -31,10 +31,11 @@ use serde_json::Value;
 
 use crate::action::{perform, Action, Outcome, Report, ResolvedAction};
 use crate::bonds::{bond_changes, composition, BondGraph};
-use crate::calculator::{CalculatorKind, Calculators, Failure, Shell};
+use crate::calculator::{CalculatorKind, Calculators, Failure};
 use crate::error::{Error, Result};
 use crate::events::{time_has_come, NamedEvent, RunSoFar, Seen};
-use crate::integrate::{evaluate, request_for, step, Calculation, RequestOptions};
+use crate::integrate::{evaluate, step, Calculation};
+use crate::model::CalculatorChoice;
 use crate::molecules::NamedMolecules;
 use crate::quantity::{Duration, Energy, Length};
 use crate::query::{ask, Answer, CalculatorDescription, Found, Query, RunDescription};
@@ -111,7 +112,7 @@ impl Engine {
         self.kinds.iter().find(|kind| kind.name() == name)
     }
 
-    /// The three calculators of a session, of the kind the model names and with its settings.
+    /// The two calculators of a session, of the kind the model names and with its settings.
     fn calculators_for(&self, model: &crate::model::Model) -> Result<Calculators> {
         let name = &model.calculator.name;
         let kind = self.kind_named(name).ok_or_else(|| {
@@ -201,7 +202,7 @@ impl Engine {
             events: Vec::new(),
             applied: Vec::new(),
             errors: Vec::new(),
-            run: RunState::Running,
+            run: RunState::Ready,
         };
         let mut session = Session {
             world,
@@ -330,7 +331,7 @@ pub struct RunReport {
     /// What could not be told on the way.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub errors: Vec<String>,
-    /// The state of the run now: `running` if the time was up, otherwise why it stopped.
+    /// The state of the run now: `ready` if the time was up, otherwise why it stopped.
     #[serde(flatten)]
     pub run: RunState,
 }
@@ -427,54 +428,6 @@ fn events_of_change(
     events
 }
 
-const SHELL: &[Field] = &[
-    Field::required(
-        "atom",
-        Kind::Count,
-        "the number of the atom it is on, in the lists of the frame",
-    ),
-    Field::required("angular_momentum", Kind::Count, "0 for s, 1 for p, 2 for d"),
-    Field::required(
-        "exponents",
-        Kind::List(&Kind::Number),
-        "the exponents of its Gaussians, in bohr^-2",
-    ),
-    Field::required(
-        "contractions",
-        Kind::List(&Kind::Number),
-        "how much of each Gaussian it has",
-    ),
-];
-
-const ORBITALS: &[Field] = &[
-    Field::required(
-        "energies",
-        <Energy<Vec<f64>>>::KIND,
-        "the energy of each orbital, the lowest first",
-    ),
-    Field::required(
-        "occupations",
-        Kind::List(&Kind::Number),
-        "the electrons in each orbital, both spins together: 0 to 2",
-    ),
-    Field::required(
-        "occupations_up",
-        Kind::List(&Kind::Number),
-        "those of them with spin up: 0 to 1",
-    ),
-    Field::required(
-        "coefficients",
-        Kind::List(&Kind::List(&Kind::Number)),
-        "for each orbital, how much of each function it has; the functions go atom by atom and \
-         shell by shell: one for s, three for p (x, y, z), five for d",
-    ),
-    Field::required(
-        "shells",
-        Kind::List(&Kind::Object(SHELL)),
-        "the shells of functions",
-    ),
-];
-
 /// How a frame is written.
 pub const FRAME: &[Field] = &[
     Field::required("at", Moment::KIND, "the boundary the world stands at"),
@@ -503,10 +456,12 @@ pub const FRAME: &[Field] = &[
         Kind::OrNull(&<Energy>::KIND),
         "the energy at these positions; null: the world was changed since it was computed",
     ),
-    Field::optional(
-        "orbitals",
-        Kind::Object(ORBITALS),
-        "the orbitals, in a frame that was asked for with them",
+    Field::required("charge", Kind::Integer, "the charge of the whole world"),
+    Field::required("unpaired", Kind::Integer, "its unpaired electrons"),
+    Field::required(
+        "calculator",
+        Kind::Object(CalculatorChoice::FIELDS),
+        "the calculator the world is computed with, and its settings as they stand",
     ),
 ];
 
@@ -514,6 +469,9 @@ pub const FRAME: &[Field] = &[
 ///
 /// Every atom the world has had is listed, so that an atom keeps its place in the lists from
 /// frame to frame. `present` says which of them are in the world now.
+///
+/// A frame is complete: with its atoms, charge, unpaired electrons and calculator, a viewer
+/// can compute for itself whatever it draws (the orbitals, say) without asking the world.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Frame {
     pub at: Moment,
@@ -524,27 +482,12 @@ pub struct Frame {
     pub positions: Length<Vec<Vec3>>,
     /// `None`: the world was changed since its energy was computed.
     pub potential_energy: Option<Energy>,
-    /// The orbitals at these positions, in a frame that was asked for with them.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub orbitals: Option<FrameOrbitals>,
-}
-
-/// The orbitals of a frame, with the functions they are built of.
-///
-/// The functions go atom by atom and shell by shell. A shell has one function for s, three
-/// for p (x, y, z) and five for d (xy, yz, z², xz, x²−y²).
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct FrameOrbitals {
-    /// The energy of each orbital, the lowest first.
-    pub energies: Energy<Vec<f64>>,
-    /// The electrons in each orbital, both spins together: 0 to 2.
-    pub occupations: Vec<f64>,
-    /// Those of them with spin up: 0 to 1.
-    pub occupations_up: Vec<f64>,
-    /// `coefficients[orbital][function]`: how much of each function an orbital has.
-    pub coefficients: Vec<Vec<f64>>,
-    /// The shells of functions. `atom` is the number of the atom in the lists of the frame.
-    pub shells: Vec<Shell>,
+    /// The charge of the whole world.
+    pub charge: i64,
+    /// Its unpaired electrons.
+    pub unpaired: i64,
+    /// The calculator the world is computed with, and its settings as they stand.
+    pub calculator: CalculatorChoice,
 }
 
 /// A step the calculator failed on, with the event that reports it.
@@ -593,7 +536,7 @@ impl Session {
     pub fn resume(&mut self) -> bool {
         let was_paused = matches!(self.run.state, RunState::Paused { .. });
         if was_paused {
-            self.run.state = RunState::Running;
+            self.run.state = RunState::Ready;
         }
         was_paused
     }
@@ -701,7 +644,7 @@ impl Session {
     /// one that stalled on the calculator stays stalled until
     /// [`Session::retry_after_stall`].
     pub fn next_boundary(&mut self) -> Option<Boundary> {
-        if !self.run.state.is_running() {
+        if !self.run.state.is_ready() {
             return None;
         }
         match self.advance() {
@@ -738,7 +681,7 @@ impl Session {
         }
         let cannot_run = |what_to_do: String| Err(Error::action(what_to_do).not_now());
         match &self.run.state {
-            RunState::Running => {}
+            RunState::Ready => {}
             RunState::Paused { on } => {
                 return cannot_run(format!(
                     "run: the run is paused on {}: look at the world, act if you want, and \
@@ -765,7 +708,7 @@ impl Session {
             events: Vec::new(),
             applied: Vec::new(),
             errors: Vec::new(),
-            run: RunState::Running,
+            run: RunState::Ready,
         };
         while let Some(boundary) = self.next_boundary() {
             report.steps += 1;
@@ -788,7 +731,7 @@ impl Session {
     pub fn retry_after_stall(&mut self) -> bool {
         let was_stalled = matches!(self.run.state, RunState::Stalled { .. });
         if was_stalled {
-            self.run.state = RunState::Running;
+            self.run.state = RunState::Ready;
         }
         was_stalled
     }
@@ -843,59 +786,10 @@ impl Session {
             present: world.atoms.iter().map(|atom| !atom.gone).collect(),
             positions: Length::bohr(world.positions.clone()),
             potential_energy: self.potential_energy().map(Energy::hartree),
-            orbitals: None,
+            charge: world.charge,
+            unpaired: world.unpaired,
+            calculator: world.model.calculator.clone(),
         }
-    }
-
-    /// A frame with the orbitals at its positions, for drawing them.
-    ///
-    /// The orbitals are computed for the frame, by a calculator of their own: a run never
-    /// asks for them, so a run is the same whether or not anybody looked at its orbitals.
-    /// A world without atoms has none.
-    pub fn frame_with_orbitals(&mut self) -> Result<Frame> {
-        let mut frame = self.frame();
-        let present = self.world.present_indices();
-        if present.is_empty() {
-            return Ok(frame);
-        }
-
-        let request = request_for(
-            &self.world,
-            RequestOptions {
-                atoms: None,
-                charge: self.world.charge,
-                unpaired: Some(self.world.unpaired),
-                fresh: false,
-                orbitals: true,
-            },
-        );
-        let computed = self
-            .calculators
-            .view
-            .compute(&request)
-            .map_err(|failure| Error::calculator(failure.message))?;
-        let orbitals = computed
-            .orbitals
-            .ok_or_else(|| Error::calculator("the calculator gave no orbitals"))?;
-
-        // The calculator saw only the atoms that are in the world; the frame lists every
-        // atom the world has had.
-        let shells = orbitals
-            .shells
-            .into_iter()
-            .map(|shell| Shell {
-                atom: present[shell.atom],
-                ..shell
-            })
-            .collect();
-        frame.orbitals = Some(FrameOrbitals {
-            energies: Energy::hartree(orbitals.energies),
-            occupations: orbitals.occupations,
-            occupations_up: orbitals.occupations_up,
-            coefficients: orbitals.coefficients,
-            shells,
-        });
-        Ok(frame)
     }
 
     /// The energy of the world as it stands, in hartree: the calculator's plus the wall's.
@@ -1093,7 +987,7 @@ impl Session {
             events,
             applied: Vec::new(),
             errors: Vec::new(),
-            run: RunState::Running,
+            run: RunState::Ready,
         };
 
         let looked = self
@@ -1407,8 +1301,8 @@ pub(crate) mod tests {
         let session = start_on(&engine, &two_hydrogens_computed_by(counted)).unwrap();
         assert_eq!(
             made.load(std::sync::atomic::Ordering::SeqCst),
-            3,
-            "run, side, view"
+            2,
+            "run, side"
         );
         // The model says what the world is computed with, as it was written.
         assert_eq!(session.world().model().calculator.name, "counted");
@@ -1481,12 +1375,12 @@ pub(crate) mod tests {
             session.next_boundary().unwrap();
         }
 
-        // The settings it names change, and the three calculators are made with them.
+        // The settings it names change, and the two calculators are made with them.
         let more =
             action(json!({ "action": "set", "calculator": { "settings": { "patience": 7 } } }));
         let done = session.intervene(&more, "ai", false).unwrap();
         assert_eq!(patience(&session), json!(7));
-        assert_eq!(made_so_far(), 6);
+        assert_eq!(made_so_far(), 4);
         assert_eq!(
             done.resolved[0].to_json(),
             json!({ "action": "set", "calculator": { "settings": { "patience": 7 } } })
@@ -1526,7 +1420,7 @@ pub(crate) mod tests {
             let thermostat = session.world().model().dynamics.thermostat.clone().unwrap();
             assert_eq!(thermostat.temperature_kelvin(), 300.0);
         }
-        assert_eq!(made_so_far(), 6);
+        assert_eq!(made_so_far(), 4);
 
         // A change that the model refuses leaves the calculators as they were, too.
         let bad_step = action(json!({
@@ -1557,7 +1451,7 @@ pub(crate) mod tests {
             session.world().model().calculator.settings["patience"],
             json!(5)
         );
-        assert_eq!(made.load(std::sync::atomic::Ordering::SeqCst), 6);
+        assert_eq!(made.load(std::sync::atomic::Ordering::SeqCst), 4);
 
         let setup = scenario["setup"].as_array_mut().unwrap();
         setup.push(json!({ "action": "set", "calculator": { "settings": { "patience": 0 } } }));
@@ -1613,7 +1507,7 @@ pub(crate) mod tests {
         assert!(!session.is_sure_to_pause());
         for _ in 0..4 {
             let boundary = session.next_boundary().unwrap();
-            assert_eq!(boundary.run, RunState::Running);
+            assert_eq!(boundary.run, RunState::Ready);
         }
         assert_eq!(happened(&session).len(), 1);
         assert!((session.world().time_fs() - 22.0).abs() < 1e-9);
@@ -1653,7 +1547,7 @@ pub(crate) mod tests {
 
         // An event that does not pause is recorded and the run goes on.
         let at_three = boundaries.iter().find(|b| b.at.time_fs == 3.0).unwrap();
-        assert_eq!(at_three.run, RunState::Running);
+        assert_eq!(at_three.run, RunState::Ready);
         assert_eq!(
             at_three.events.last().unwrap().kind,
             EventKind::Named {
@@ -1760,7 +1654,7 @@ pub(crate) mod tests {
             "name": "bonded", "pause": true, "when": { "ask": { "query": "bond", "between": ["H1", "H2"] }, "is": true }
         });
         watch(&mut session, bonded.clone()).unwrap();
-        assert_eq!(session.state(), &RunState::Running);
+        assert_eq!(session.state(), &RunState::Ready);
         let next = session.next_boundary().unwrap();
         assert_eq!(next.run, paused_on(&["bonded"]));
         assert_eq!(next.at.time_fs, 2.5);
@@ -1830,7 +1724,7 @@ pub(crate) mod tests {
         assert_eq!(session.world().time_fs(), 4.0);
         session.resume();
         for _ in 0..10 {
-            assert_eq!(session.next_boundary().unwrap().run, RunState::Running);
+            assert_eq!(session.next_boundary().unwrap().run, RunState::Ready);
         }
     }
 
@@ -1940,7 +1834,7 @@ pub(crate) mod tests {
             .intervene(&action(nothing_there), "ai", false)
             .unwrap_err();
         assert_eq!(refused.consequence, crate::error::Consequence::NotNow);
-        assert_eq!(session.state(), &RunState::Running);
+        assert_eq!(session.state(), &RunState::Ready);
     }
 
     #[test]
@@ -2088,7 +1982,7 @@ pub(crate) mod tests {
             .observe(&query(json!({ "query": "status" })))
             .unwrap()
             .written();
-        assert_eq!(run["state"], json!("running"));
+        assert_eq!(run["state"], json!("ready"));
         assert_eq!(run["waiting_for"], json!(["a while", "time is up"]));
         assert_eq!(run["happened"], json!({}));
         assert_eq!(
@@ -2521,7 +2415,7 @@ pub(crate) mod tests {
 
         assert!(session.retry_after_stall());
         let next = session.next_boundary().unwrap();
-        assert_eq!(next.run, RunState::Running);
+        assert_eq!(next.run, RunState::Ready);
         assert_eq!(next.at.step, stalled_at.step + 1, "the same step, made now");
     }
 
@@ -2650,33 +2544,6 @@ pub(crate) mod tests {
         // The next step computes it for the world as it is now.
         session.next_boundary().unwrap();
         assert!(session.potential_energy().is_some());
-    }
-
-    #[test]
-    fn a_frame_has_orbitals_only_when_asked_and_asking_does_not_change_the_run() {
-        let mut looked_at = start(&two_hydrogens_and_one_that_left());
-        let mut left_alone = start(&two_hydrogens_and_one_that_left());
-        assert!(looked_at.frame().orbitals.is_none());
-
-        for _ in 0..5 {
-            let frame = looked_at.frame_with_orbitals().unwrap();
-            let orbitals = frame.orbitals.unwrap();
-            // The shells are on the atoms that are in the world, by their numbers in the
-            // frame: atoms 4 and 5 have left.
-            let on_atoms: Vec<usize> = orbitals.shells.iter().map(|shell| shell.atom).collect();
-            assert_eq!(on_atoms, [0, 1, 2, 3]);
-            assert_eq!(orbitals.energies.amount.len(), 4);
-            looked_at.next_boundary().unwrap();
-            left_alone.next_boundary().unwrap();
-        }
-        assert_eq!(
-            looked_at.world().positions(),
-            left_alone.world().positions()
-        );
-        assert_eq!(
-            looked_at.world().velocities(),
-            left_alone.world().velocities()
-        );
     }
 
     #[test]

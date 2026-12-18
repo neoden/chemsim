@@ -1,7 +1,0 @@
-# The toolchain the committed module (engine/xtb_wasm.wasm) is built with. Another rustc may
-# give other bits in the arithmetic, and runs would no longer repeat the ones recorded with it
-# (meta.check of a scenario shows it). Change it on purpose, rebuild, and commit the module.
-[toolchain]
-channel = "1.99.1"
-targets = ["wasm32-wasip1"]
-profile = "minimal"

@@ -2,13 +2,12 @@
 // by the GFN2-xTB engine itself.
 //   node tools/build-library.mjs
 import { readFileSync, writeFileSync } from 'node:fs';
-import { createXtbEngine } from '../engine/src/xtb.js';
+import { openCalculator } from './calculator.mjs';
 import { BOHR_ANGSTROM, NUMBERS } from '../engine/src/units.js';
 import { pieces } from '../app/src/scene.js';
-import { minimize } from '../app/src/relax.js';
 
 const root = new URL('../', import.meta.url);
-const xtb = await createXtbEngine(readFileSync(new URL('engine/xtb_wasm.wasm', root)));
+const calculator = await openCalculator();
 const R = Math.PI / 180, cos = (a) => Math.cos(a * R), sin = (a) => Math.sin(a * R);
 
 // starting geometries in angstrom: [element, x, y, z]
@@ -180,22 +179,31 @@ const molecules = [
   { key: 'bh4-', name: 'BH₄⁻, borohydride', group: 'Ions', charge: -1, start: tetra('B', 1.24) },
 ];
 
-let unpairedNow; // number of unpaired electrons of the molecule being built (undefined: lowest possible)
-function energyAndGradient(numbers, x, charge = 0) {
-  const r = xtb.compute({ numbers, positions: x, charge, etemp: 300, forces: true, unpaired: unpairedNow });
-  if (!r.ok) throw new Error(r.error);
-  return { e: r.energy, g: r.forces.map((f) => -f), r };
+// A molecule as the calculator takes it. unpaired: the number of unpaired electrons the
+// library says the molecule has; not said: the lowest the electron count allows.
+function moleculeOf(numbers, positions, charge, unpaired) {
+  return { numbers, positions, charge, unpaired };
 }
 
-// x in bohr; see app/src/relax.js
-function optimize(numbers, x0, charge = 0, gtol = 2e-5, maxIter = 800) {
-  const walk = minimize((x) => energyAndGradient(numbers, x, charge), x0, { gtol, maxIter });
-  for (;;) {
-    const step = walk.next();
-    if (!step.done) continue;
-    if (!step.value.converged) throw new Error('geometry optimization did not converge');
-    return step.value;
-  }
+// The largest force the library accepts on a relaxed molecule, hartree per bohr, and the
+// most steps a relaxation may take.
+const LARGEST_FORCE = 2e-5;
+const MAX_STEPS = 800;
+
+// The molecule at the nearest minimum of its energy: { e, gmax, it, x }, x in bohr.
+function optimize(molecule) {
+  const reached = calculator.relax(molecule, { largestForce: LARGEST_FORCE, maxSteps: MAX_STEPS });
+  if (reached.failed) throw new Error(reached.error);
+  if (!reached.converged) throw new Error('geometry optimization did not converge');
+  return { e: reached.energy, gmax: reached.largestForce, it: reached.steps, x: reached.positions };
+}
+
+// The energy and the largest force of a molecule where it stands, for the geometries the
+// library keeps as they are: a relaxation that may take no step says both.
+function asItIs(molecule) {
+  const there = calculator.relax(molecule, { largestForce: LARGEST_FORCE, maxSteps: 0 });
+  if (there.failed) throw new Error(there.error);
+  return { e: there.energy, gmax: there.largestForce, it: 0 };
 }
 
 const dist = (x, i, j) => Math.hypot(x[3 * i] - x[3 * j], x[3 * i + 1] - x[3 * j + 1], x[3 * i + 2] - x[3 * j + 2]) * BOHR_ANGSTROM;
@@ -204,12 +212,11 @@ for (const m of molecules) {
   const elements = m.start.map((a) => a[0]), numbers = elements.map((el) => NUMBERS[el]);
   const x0 = Float64Array.from(m.start.flatMap((a) => a.slice(1).map((v) => v / BOHR_ANGSTROM)));
   let x = x0, info;
-  unpairedNow = m.unpaired;
+  const molecule = moleculeOf(numbers, x0, m.charge || 0, m.unpaired);
   if (m.fixed) {
-    const { e, g } = energyAndGradient(numbers, x0, m.charge || 0);
-    info = { e, gmax: g.reduce((mx, v) => Math.max(mx, Math.abs(v)), 0), it: 0 };
+    info = asItIs(molecule);
   } else {
-    info = optimize(numbers, x0, m.charge || 0);
+    info = optimize(molecule);
     x = info.x;
   }
   // centre on the centroid, as the reference demo does

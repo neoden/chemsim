@@ -16,7 +16,7 @@
 
 use axtb::{Method, Options};
 
-use crate::calculator::{Calculator, CalculatorKind, Computed, Failure, Orbitals, Request, Shell};
+use crate::calculator::{Calculator, CalculatorKind, Computed, Failure, Request};
 use crate::error::{Error, Result};
 use crate::fields::Fields;
 use crate::quantity::Temperature;
@@ -32,7 +32,7 @@ impl CalculatorKind for Gfn2Xtb {
 
     fn about(&self) -> &str {
         "GFN2-xTB: a semiempirical quantum-chemical method for the elements H to Rn. It gives \
-         energies, forces, atomic charges and orbitals"
+         energies, forces, atomic charges and the spin on each atom"
     }
 
     fn settings(&self) -> &'static [Field] {
@@ -189,10 +189,10 @@ impl Calculator for AxtbCalculator {
         let calculator = self.calculator_for(request)?;
         calculator.options.scf.etemp = settings.electronic_temperature_kelvin;
         calculator.options.scf.accuracy = settings.accuracy;
-        // Asked for the orbitals, axtb diagonalizes in full rather than for the occupied
-        // orbitals alone. That costs twice the time and leaves other last bits in the forces,
-        // which is why a run never asks.
-        calculator.options.scf.keep_orbitals = request.orbitals;
+        // The orbitals are needed only to tell the spin on each atom. Asked to keep them, axtb
+        // diagonalizes in full rather than for the occupied orbitals alone, which costs twice
+        // the time and leaves other last bits in the forces: a run never asks.
+        calculator.options.scf.keep_orbitals = request.spins;
         if request.fresh {
             calculator.reset_guess();
         }
@@ -206,9 +206,9 @@ impl Calculator for AxtbCalculator {
 
         match result {
             Ok(found) => {
-                let orbitals = match &found.orbitals {
-                    Some(orbitals) => Some(orbitals_of(orbitals)?),
-                    None => None,
+                let spins = match &found.orbitals {
+                    Some(orbitals) if request.spins => Some(spins_of_atoms(orbitals)?),
+                    _ => None,
                 };
                 let gradient = found.gradient.unwrap_or_default();
                 Ok(Computed {
@@ -216,7 +216,7 @@ impl Calculator for AxtbCalculator {
                     // The force is the downhill direction: minus the gradient of the energy.
                     forces: gradient.iter().map(|g| [-g[0], -g[1], -g[2]]).collect(),
                     charges: found.qat,
-                    orbitals,
+                    spins,
                 })
             }
             Err(error) => {
@@ -235,67 +235,125 @@ impl Calculator for AxtbCalculator {
     }
 }
 
-/// The orbitals as the engine gives them, from the orbitals as axtb has them.
-fn orbitals_of(found: &axtb::Orbitals) -> std::result::Result<Orbitals, Failure> {
-    let unsupported = |message: String| Failure {
-        message,
+/// The spin on each atom: how many more of its electrons have spin up than spin down.
+///
+/// An orbital with more electrons of one spin than of the other carries that much spin, and
+/// its share on an atom is the orbital's Mulliken population there: the sum, over the
+/// functions of the atom, of the coefficient times the overlap-weighted coefficient. The
+/// orbitals are orthonormal under the overlap, so the overlap-weighted coefficients are the
+/// inverse of the matrix of coefficients, and the overlap itself is not needed.
+fn spins_of_atoms(found: &axtb::Orbitals) -> std::result::Result<Vec<f64>, Failure> {
+    let cannot_tell = |message: &str| Failure {
+        message: format!("the spin on the atoms cannot be told: {message}"),
         converged: true,
     };
+    let atom_count = found.shells.len();
+    // A closed shell comes as one set of orbitals: no spin anywhere.
+    let (Some(up), Some(down)) = (found.sets.first(), found.sets.get(1)) else {
+        return Ok(vec![0.0; atom_count]);
+    };
 
-    // axtb has its p functions in the order y, z, x; the engine gives x, y, z. This lists,
-    // for every function in the engine's order, where axtb has it.
-    let mut shells = Vec::new();
-    let mut place_in_axtb: Vec<usize> = Vec::new();
+    // Which atom each function is on. A shell has 2l + 1 functions.
+    let mut atom_of_function = Vec::new();
     for (atom, shells_of_atom) in found.shells.iter().enumerate() {
         for shell in shells_of_atom {
-            let first = place_in_axtb.len();
-            match shell.l {
-                0 => place_in_axtb.push(first),
-                1 => place_in_axtb.extend([first + 2, first, first + 1]),
-                2 => place_in_axtb.extend(first..first + 5),
-                l => {
-                    return Err(unsupported(format!(
-                        "a shell with l = {l} is not supported"
-                    )))
-                }
+            for _ in 0..(2 * shell.l + 1) {
+                atom_of_function.push(atom);
             }
-            shells.push(Shell {
-                atom,
-                angular_momentum: shell.l,
-                exponents: shell.alpha[..shell.nprim].to_vec(),
-                contractions: shell.coeff[..shell.nprim].to_vec(),
-            });
         }
     }
+    let function_count = atom_of_function.len();
+    let orbital_count = up.energies.len();
+    if orbital_count != function_count {
+        return Err(cannot_tell("there are fewer orbitals than functions"));
+    }
 
-    // A closed shell comes as one set of orbitals holding 0 to 2 electrons each. An open
-    // shell comes as two, spin up and spin down, with the same orbitals.
-    let Some(up) = found.sets.first() else {
-        return Err(unsupported("the calculator gave no orbitals".into()));
-    };
-    let (occupations, occupations_up) = match found.sets.get(1) {
-        Some(down) => {
-            let both = up.occupations.iter().zip(&down.occupations);
-            let both = both.map(|(up, down)| up + down).collect();
-            (both, up.occupations.clone())
-        }
-        None => {
-            let half = up.occupations.iter().map(|both| 0.5 * both).collect();
-            (up.occupations.clone(), half)
-        }
-    };
+    // coefficients[orbital * n + function]; inverse[function * n + orbital] is then the
+    // overlap-weighted coefficient of that function in that orbital.
+    let inverse = inverse_of(&up.coefficients, function_count)
+        .ok_or_else(|| cannot_tell("the orbitals are not independent"))?;
 
-    let function_count = place_in_axtb.len();
-    let coefficients = up
-        .coefficients
-        .chunks(function_count)
-        .map(|orbital| place_in_axtb.iter().map(|&place| orbital[place]).collect())
-        .collect();
-    Ok(Orbitals {
-        energies: up.energies.clone(),
-        occupations,
-        occupations_up,
-        coefficients,
-        shells,
-    })
+    let mut spins = vec![0.0; atom_count];
+    for orbital in 0..orbital_count {
+        let spin_of_orbital = up.occupations[orbital] - down.occupations[orbital];
+        if spin_of_orbital.abs() < 1e-12 {
+            continue;
+        }
+        for function in 0..function_count {
+            let coefficient = up.coefficients[orbital * function_count + function];
+            let weighted = inverse[function * function_count + orbital];
+            spins[atom_of_function[function]] += spin_of_orbital * coefficient * weighted;
+        }
+    }
+    Ok(spins)
+}
+
+/// The inverse of a square matrix of `size × size` numbers, row by row, by Gauss–Jordan
+/// elimination with the largest pivot of each column. `None`: the matrix has no inverse.
+fn inverse_of(matrix: &[f64], size: usize) -> Option<Vec<f64>> {
+    let mut left = matrix.to_vec();
+    let mut right = vec![0.0; size * size];
+    for diagonal in 0..size {
+        right[diagonal * size + diagonal] = 1.0;
+    }
+
+    for column in 0..size {
+        let mut pivot_row = column;
+        for row in (column + 1)..size {
+            if left[row * size + column].abs() > left[pivot_row * size + column].abs() {
+                pivot_row = row;
+            }
+        }
+        let pivot = left[pivot_row * size + column];
+        if pivot.abs() < 1e-12 {
+            return None;
+        }
+        if pivot_row != column {
+            for k in 0..size {
+                left.swap(column * size + k, pivot_row * size + k);
+                right.swap(column * size + k, pivot_row * size + k);
+            }
+        }
+        for k in 0..size {
+            left[column * size + k] /= pivot;
+            right[column * size + k] /= pivot;
+        }
+        for row in 0..size {
+            if row == column {
+                continue;
+            }
+            let factor = left[row * size + column];
+            if factor == 0.0 {
+                continue;
+            }
+            for k in 0..size {
+                left[row * size + k] -= factor * left[column * size + k];
+                right[row * size + k] -= factor * right[column * size + k];
+            }
+        }
+    }
+    Some(right)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_inverse_of_a_matrix_undoes_it() {
+        let matrix = [2.0, 1.0, 0.0, 0.0, 0.0, 3.0, 1.0, 0.0, 1.0];
+        let inverse = inverse_of(&matrix, 3).unwrap();
+        for row in 0..3 {
+            for column in 0..3 {
+                let mut product = 0.0;
+                for k in 0..3 {
+                    product += matrix[row * 3 + k] * inverse[k * 3 + column];
+                }
+                let expected = if row == column { 1.0 } else { 0.0 };
+                assert!((product - expected).abs() < 1e-12, "{row}, {column}");
+            }
+        }
+        // Two equal rows: no inverse.
+        assert!(inverse_of(&[1.0, 2.0, 1.0, 2.0], 2).is_none());
+    }
 }

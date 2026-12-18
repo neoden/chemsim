@@ -119,6 +119,17 @@ pub struct Method {
     pub example: &'static str,
 }
 
+/// The families a description only names: a selector, a point, an axis and the others that
+/// most of what is described refers to. Written out with every description they would be
+/// most of every answer; `describe` writes one out when it is asked about by its name.
+fn leave_out_the_families(definitions: &mut Map<String, Value>) {
+    leave_out_what_is_large(definitions);
+    for family in [&SELECTOR, &POINT, &AXIS, &CONDITION, &EVENT, &MOMENT] {
+        let found_at = format!("ask `describe` about \"{}\"", family.name);
+        leave_out(family, &found_at, definitions);
+    }
+}
+
 /// The kinds that are large and seldom needed whole. A schema names them and says where
 /// each is written out; `describe` writes one out when it is asked about by its name.
 fn leave_out_what_is_large(definitions: &mut Map<String, Value>) {
@@ -381,29 +392,32 @@ const STOP_WATCHING: &[Field] = &[Field::required(
     "the name of an event that has not happened",
 )];
 
-const FRAME_ARGUMENTS: &[Field] = &[Field::optional(
-    "orbitals",
-    Kind::YesNo,
-    "true: with the orbitals at these positions, which costs a calculation",
-)];
-
 /// The kinds of value that have a name of their own, which `describe` can be asked about.
 const NAMED_KINDS: [&Definition; 8] = [
     &SELECTOR, &POINT, &AXIS, &CONDITION, &QUERY, &ACTION, &EVENT, &MOMENT,
 ];
 
-const DESCRIBE: &[Field] = &[Field::optional(
-    "names",
-    Kind::List(&Kind::Text),
-    "what to describe: kinds of query (\"distance\"), actions (\"push\"), tools (\"run\"), or a \
-     whole family by its name: \"query\", \"action\", \"condition\", \"event\", \"selector\", \
-     \"scenario\". Not written: the names there are",
-)];
+const DESCRIBE: &[Field] = &[
+    Field::optional(
+        "names",
+        Kind::List(&Kind::Text),
+        "what to describe, a list of names (a name alone is taken as a list of one): kinds of query (\"distance\"), actions (\"push\"), tools (\"run\"), \
+         or a family by its name, which is then written out whole: \"selector\", \"point\", \
+         \"axis\", \"condition\", \"event\", \"moment\", \"query\", \"action\", \"scenario\". Not \
+         written: the names there are",
+    ),
+    Field::optional(
+        "reply",
+        Kind::YesNo,
+        "true: with the JSON Schema of what each answers. Not written: how each is written, \
+         and what it answers in a sentence",
+    ),
+];
 
-const GUIDE: &[Field] = &[Field::required(
-    "name",
+const HELP: &[Field] = &[Field::optional(
+    "topic",
     Kind::OneOf(&["run", "names", "quantities"]),
-    "which guide",
+    "which topic to read. Not written: the introduction, and the topics there are",
 )];
 
 const DESCRIBED_ONE: &[Field] = &[
@@ -419,18 +433,20 @@ const DESCRIBED_ONE: &[Field] = &[
         Kind::Anything,
         "the JSON Schema of how it is written: for a kind of query, the `ask` of the tool \
          `query`; for an action, the `do` of the tool `act`; for a tool, its arguments. A \
-         `$ref` in it points into `$defs` of this reply",
+         `$ref` in it points into `$defs` of this reply; a family is named there and written \
+         out when `describe` is asked about it by its name",
     ),
     Field::required(
         "example",
         Kind::Anything,
-        "arguments that are right, to go by",
+        "arguments of the right form, written for a world of ammonia (`nh3`, `N1`) and \
+         borane (`bh3`, `B1`). The names of your world are in the query `world`",
     ),
     Field::required("answers", Kind::Text, "what it answers, in a sentence"),
-    Field::required(
+    Field::optional(
         "reply",
         Kind::Anything,
-        "the JSON Schema of what it answers",
+        "the JSON Schema of what it answers, when `describe` was asked with `reply`",
     ),
 ];
 
@@ -472,14 +488,29 @@ const DESCRIBED: &[Field] = &[
     Field::required(
         "$defs",
         Kind::Map(&Kind::Anything),
-        "the kinds the schemas refer to, each written once: a selector, a point, an event",
+        "the kinds the schemas refer to, each once. The families (a selector, a point, an \
+         axis, an event) are only named, with where to find them, unless asked about by name",
     ),
 ];
 
-const GUIDE_READ: &[Field] = &[
-    Field::required("name", Kind::Text, "the guide"),
+const TOPIC_LISTED: &[Field] = &[
+    Field::required("topic", Kind::Text, "the name to ask `help` for"),
     Field::required("title", Kind::Text, "what it is about"),
-    Field::required("text", Kind::Text, "the guide itself"),
+];
+
+const HELP_READ: &[Field] = &[
+    Field::optional("topic", Kind::Text, "the topic that was asked for"),
+    Field::optional("title", Kind::Text, "what the topic is about"),
+    Field::required(
+        "text",
+        Kind::Text,
+        "the text of the topic; with no topic asked for, the introduction",
+    ),
+    Field::optional(
+        "topics",
+        Kind::List(&Kind::Object(TOPIC_LISTED)),
+        "with no topic asked for: the topics there are",
+    ),
 ];
 
 /// The names of the kinds of query, kept for as long as the program runs.
@@ -586,7 +617,7 @@ pub fn methods() -> Vec<Method> {
             about: "Lets a run that is paused on an event go on. The events it paused on have \
                     happened and do not happen again. Then `run`.",
             kinds: Vec::new(),
-            answer: "the state of the run: running",
+            answer: "the state of the run: ready",
             arguments: Vec::new(),
             reply: reply_with_the_state(),
             example: "{}",
@@ -598,7 +629,7 @@ pub fn methods() -> Vec<Method> {
                     a setting of the calculator was changed with the action `set`, usually. \
                     Then `run`.",
             kinds: Vec::new(),
-            answer: "the state of the run: running",
+            answer: "the state of the run: ready",
             arguments: Vec::new(),
             reply: reply_with_the_state(),
             example: "{}",
@@ -651,10 +682,11 @@ pub fn methods() -> Vec<Method> {
             name: "frame",
             group: Group::Documents,
             about: "What a viewer draws: every atom the world has had, where each is, and \
-                    which are in the world now.",
+                    which are in the world now. With the charge, the unpaired electrons and \
+                    the calculator, so that a viewer can compute what it draws by itself.",
             kinds: Vec::new(),
             answer: "the frame",
-            arguments: FRAME_ARGUMENTS.to_vec(),
+            arguments: Vec::new(),
             reply: FRAME.to_vec(),
             example: "{}",
         },
@@ -673,15 +705,17 @@ pub fn methods() -> Vec<Method> {
             example: r#"{ "names": ["distance", "push"] }"#,
         },
         Method {
-            name: "guide",
+            name: "help",
             group: Group::Find,
-            about: "Gives a short text that no schema says: how a run goes, how atoms are \
-                    named, how amounts are written.",
+            about: "The help, to find your way: with nothing asked for, what this is and the \
+                    topics there are; with a topic, its text: how a run goes, how atoms are \
+                    named, how amounts are written. For how exactly something is written, \
+                    `describe` it.",
             kinds: Vec::new(),
-            answer: "the guide",
-            arguments: GUIDE.to_vec(),
-            reply: GUIDE_READ.to_vec(),
-            example: r#"{ "name": "run" }"#,
+            answer: "the introduction and the topics, or the text of a topic",
+            arguments: HELP.to_vec(),
+            reply: HELP_READ.to_vec(),
+            example: r#"{ "topic": "run" }"#,
         },
     ]
 }
@@ -754,11 +788,61 @@ pub fn is_refusal(answer: &Value) -> bool {
     answer.get("error").is_some()
 }
 
+/// The refusal of arguments that are no object, with an example of the tool's own to go by.
+fn not_an_object(name: &str, arguments: &Value) -> Error {
+    let methods = methods();
+    let example = methods
+        .iter()
+        .find(|method| method.name == name)
+        .map_or("{}", |method| method.example);
+    Error::action(format!(
+        "{name}: the arguments are an object, like {example}, not {arguments}"
+    ))
+}
+
+/// What was asked of `describe` or `help`, as the tool reads it.
+///
+/// These two are where an agent finds its way before it knows how anything is written, so
+/// they take what an agent is likely to write first: a name alone for the list of names
+/// (`"orient"`), a list where the object with the list is meant (`["orient", "push"]`), a
+/// topic alone (`"run"`), nothing at all.
+fn as_asked(name: &str, arguments: &Value) -> Result<Map<String, Value>> {
+    let mut asked = Map::new();
+    match (name, arguments) {
+        (_, Value::Null) => {}
+        (_, Value::Object(written)) => asked = written.clone(),
+        ("describe", Value::String(_)) | ("describe", Value::Array(_)) => {
+            asked.insert("names".into(), arguments.clone());
+        }
+        ("help", Value::String(_)) => {
+            asked.insert("topic".into(), arguments.clone());
+        }
+        _ => return Err(not_an_object(name, arguments)),
+    }
+    Ok(asked)
+}
+
+/// The names `describe` was asked about: one name, or a list of them.
+fn names_asked_about(written: &Value, path: &str) -> Result<Vec<String>> {
+    let not_names = || {
+        Error::action(format!(
+            "{path} is a name or a list of names, like \"orient\" or [\"orient\", \"push\"], \
+             not {written}"
+        ))
+    };
+    match written {
+        Value::String(one) => Ok(vec![one.clone()]),
+        Value::Array(several) => several
+            .iter()
+            .map(|name| name.as_str().map(str::to_string).ok_or_else(not_names))
+            .collect(),
+        _ => Err(not_names()),
+    }
+}
+
 fn answer(session: &mut Session, caller: &str, name: &str, arguments: &Value) -> Result<Value> {
     let Value::Object(written) = arguments else {
-        return Err(Error::action(format!(
-            "{name}: the arguments are an object, not {arguments}"
-        )));
+        return Err(not_an_object(name, arguments));
     };
     match name {
         "query" => ask(session, written),
@@ -766,7 +850,7 @@ fn answer(session: &mut Session, caller: &str, name: &str, arguments: &Value) ->
         "run" | "resume" | "retry" => run(session, name, written),
         "watch" | "stop_watching" => events(session, name, written),
         "journal" | "save_world" | "frame" => document(session, name, written),
-        "describe" | "guide" => find(name, written),
+        "describe" | "help" => find(name, written),
         "start" => Err(Error::action(
             "start loads a world: it is called on a host (api::Host), not on a world that is \
              loaded already",
@@ -896,13 +980,8 @@ fn document(session: &mut Session, name: &str, arguments: &Map<String, Value>) -
             Ok(json!({ "scenario": session.save_world().to_json() }))
         }
         "frame" => {
-            let fields = Fields::of_map(arguments, "", FRAME_ARGUMENTS).map_err(in_tool)?;
-            let with_orbitals: bool = fields.or_default("orbitals").map_err(in_tool)?;
-            if with_orbitals {
-                Ok(to_json(&session.frame_with_orbitals()?))
-            } else {
-                Ok(to_json(&session.frame()))
-            }
+            Fields::of_map(arguments, "", &[]).map_err(in_tool)?;
+            Ok(to_json(&session.frame()))
         }
         other => unreachable!("the tool \"{other}\" is not one that gives a document"),
     }
@@ -914,18 +993,29 @@ fn find(name: &str, arguments: &Map<String, Value>) -> Result<Value> {
     match name {
         "describe" => {
             let fields = Fields::of_map(arguments, "", DESCRIBE).map_err(in_tool)?;
-            let names: Option<Vec<String>> = fields.optional("names").map_err(in_tool)?;
-            description_of(&names.unwrap_or_default())
+            let names = fields
+                .optional_with("names", names_asked_about)
+                .map_err(in_tool)?;
+            let with_reply: bool = fields.or_default("reply").map_err(in_tool)?;
+            description_of(&names.unwrap_or_default(), with_reply)
         }
-        "guide" => {
-            let fields = Fields::of_map(arguments, "", GUIDE).map_err(in_tool)?;
-            let wanted = fields.written("name").and_then(Value::as_str);
-            let guide = GUIDES.iter().find(|guide| Some(guide.name) == wanted);
-            let guide = guide.ok_or_else(|| {
-                let names: Vec<&str> = GUIDES.iter().map(|guide| guide.name).collect();
-                Error::action(format!("guide: name is one of: {}", names.join(", ")))
+        "help" => {
+            let fields = Fields::of_map(arguments, "", HELP).map_err(in_tool)?;
+            let Some(wanted) = fields.written("topic") else {
+                let topics: Vec<Value> = HELP_TOPICS
+                    .iter()
+                    .map(|topic| json!({ "topic": topic.name, "title": topic.title }))
+                    .collect();
+                return Ok(json!({ "text": INTRODUCTION, "topics": topics }));
+            };
+            let topic = HELP_TOPICS
+                .iter()
+                .find(|topic| Some(topic.name) == wanted.as_str());
+            let topic = topic.ok_or_else(|| {
+                let names: Vec<&str> = HELP_TOPICS.iter().map(|topic| topic.name).collect();
+                Error::action(format!("help: topic is one of: {}", names.join(", ")))
             })?;
-            Ok(json!({ "name": guide.name, "title": guide.title, "text": guide.text }))
+            Ok(json!({ "topic": topic.name, "title": topic.title, "text": topic.text }))
         }
         other => unreachable!("the tool \"{other}\" is not one that says how"),
     }
@@ -954,57 +1044,78 @@ fn written_whole(named_by: &str, name: &str, example: &str) -> Value {
     written
 }
 
-/// The description of one kind of query.
-fn described_query(kind: &'static QueryKind, definitions: &mut Map<String, Value>) -> Value {
-    let reply = reply_to_a_query(kind);
-    json!({
+/// The description of one kind of query. `with_reply`: with the schema of what it answers.
+fn described_query(
+    kind: &'static QueryKind,
+    with_reply: bool,
+    definitions: &mut Map<String, Value>,
+) -> Value {
+    let mut described = json!({
         "name": kind.name,
         "is": "a kind of query: it is the `ask` of the tool `query`, and of the condition \
                of an event",
         "about": in_one_line(kind.about),
         "written": schema_into(kind.fields, definitions),
         "example": json!({ "ask": written_whole("query", kind.name, kind.example) }),
-        "answers": kind.answer,
-        "reply": schema_narrowing(&ANSWER, &reply[..1], definitions)
-    })
+        "answers": kind.answer
+    });
+    if with_reply {
+        let reply = reply_to_a_query(kind);
+        described["reply"] = schema_narrowing(&ANSWER, &reply[..1], definitions);
+    }
+    described
 }
 
-/// The description of one action.
-fn described_action(kind: &'static ActionKind, definitions: &mut Map<String, Value>) -> Value {
+/// The description of one action. `with_reply`: with the schema of what it answers.
+fn described_action(
+    kind: &'static ActionKind,
+    with_reply: bool,
+    definitions: &mut Map<String, Value>,
+) -> Value {
     let fields = written_fields(kind.name).expect("an action in the list is written");
-    let reply = reply_to_an_action(kind);
-    json!({
+    let mut described = json!({
         "name": kind.name,
         "is": "an action: it is the `do` of the tool `act`, and an item of the setup of a \
                scenario",
         "about": in_one_line(kind.about),
         "written": schema_into(fields, definitions),
         "example": json!({ "do": written_whole("action", kind.name, kind.example) }),
-        "answers": kind.report,
-        "reply": schema_narrowing(&DONE, &reply[3..], definitions)
-    })
+        "answers": kind.report
+    });
+    if with_reply {
+        let reply = reply_to_an_action(kind);
+        described["reply"] = schema_narrowing(&DONE, &reply[3..], definitions);
+    }
+    described
 }
 
-/// The description of one tool.
-fn described_tool(method: &Method, definitions: &mut Map<String, Value>) -> Value {
+/// The description of one tool. `with_reply`: with the schema of what it answers.
+fn described_tool(
+    method: &Method,
+    with_reply: bool,
+    definitions: &mut Map<String, Value>,
+) -> Value {
     let example: Value = serde_json::from_str(method.example).expect("an example is JSON");
-    json!({
+    let mut described = json!({
         "name": method.name,
         "is": "a tool",
         "about": in_one_line(method.about),
         "written": method.schema_into(definitions),
         "example": example,
-        "answers": method.answer,
-        "reply": method.reply_schema_into(definitions)
-    })
+        "answers": method.answer
+    });
+    if with_reply {
+        described["reply"] = method.reply_schema_into(definitions);
+    }
+    described
 }
 
 /// The answer of `describe`: what was named, with the schemas, which share one set of
 /// definitions.
-fn description_of(names: &[String]) -> Result<Value> {
+fn description_of(names: &[String], with_reply: bool) -> Result<Value> {
     let methods = methods();
     let mut definitions = Map::new();
-    leave_out_what_is_large(&mut definitions);
+    leave_out_the_families(&mut definitions);
 
     let mut described = Vec::new();
     let mut families_asked_about: Vec<&str> = Vec::new();
@@ -1016,11 +1127,11 @@ fn description_of(names: &[String]) -> Result<Value> {
             define(family, &mut definitions);
             families_asked_about.push(family.name);
         } else if let Some(kind) = QUERIES.iter().find(|kind| kind.name == name) {
-            described.push(described_query(kind, &mut definitions));
+            described.push(described_query(kind, with_reply, &mut definitions));
         } else if let Some(kind) = ACTIONS.iter().find(|kind| kind.name == name) {
-            described.push(described_action(kind, &mut definitions));
+            described.push(described_action(kind, with_reply, &mut definitions));
         } else if let Some(method) = methods.iter().find(|method| method.name == name) {
-            described.push(described_tool(method, &mut definitions));
+            described.push(described_tool(method, with_reply, &mut definitions));
         } else {
             return Err(Error::action(format!(
                 "describe: nothing is called \"{name}\". There are the kinds of query ({}), \
@@ -1078,16 +1189,11 @@ impl Host {
     }
 
     /// Calls a tool by its name, with its arguments, as `caller`. `start` loads a world;
-    /// `describe` and `guide` need none; every other tool is called on the world that is
+    /// `describe` and `help` need none; every other tool is called on the world that is
     /// loaded, and says so if none is.
     pub fn call(&mut self, caller: &str, name: &str, arguments: &Value) -> Value {
-        if name == "describe" || name == "guide" {
-            let found = match arguments {
-                Value::Object(written) => find(name, written),
-                _ => Err(Error::action(format!(
-                    "{name}: the arguments are an object, not {arguments}"
-                ))),
-            };
+        if name == "describe" || name == "help" {
+            let found = as_asked(name, arguments).and_then(|asked| find(name, &asked));
             return match found {
                 Ok(found) => {
                     hold_to_its_table(name, arguments, &found);
@@ -1219,16 +1325,35 @@ fn to_json<T: Serialize>(value: &T) -> Value {
     serde_json::to_value(value).expect("what the engine gives is plain data")
 }
 
-/// A text about the engine that no schema says: how a run goes, how things are named.
-pub struct Guide {
+/// What `help` says when no topic is asked for: what the engine is and how to find the rest.
+/// An agent over MCP is sent the same text when it connects.
+pub const INTRODUCTION: &str = "\
+chemsim runs quantum molecular dynamics of one small world of atoms. A world is loaded with \
+`start`. You ask about it with `query`, act on it with `act`, and let time pass with `run`: \
+it does not run by itself.
+
+`describe` is the reference. With nothing named it lists every name there is: the kinds of \
+query, the actions, the tools. For a name it says exactly how that is written, with an \
+example, and what it answers. Describe a kind of query or an action before you use it for \
+the first time. The examples are written for a world of ammonia and borane (`nh3`, `bh3`, \
+`N1`, `B1`): they show the form, and the names of your world are in the query `world`.
+
+Every amount is written with its unit: { \"unit\": \"A\", \"amount\": 3.2 }. Whatever is \
+refused says what is wrong and has `consequence`: `mistake` (change the request), `not_now` \
+(the world is not in a state for it) or `engine_failed` (the calculator failed).
+
+`help` with a topic says what no reference does.";
+
+/// A topic of `help`: a text about the engine that no schema says.
+pub struct HelpTopic {
     pub name: &'static str,
     pub title: &'static str,
     pub text: &'static str,
 }
 
-/// What a host should read before it begins.
-pub const GUIDES: &[Guide] = &[
-    Guide {
+/// The topics of `help`: what a host should read before it begins.
+pub const HELP_TOPICS: &[HelpTopic] = &[
+    HelpTopic {
         name: "run",
         title: "How a run goes",
         text: "\
@@ -1240,7 +1365,8 @@ says the boundary it was given at, `at: { step, time }`.
 
 A run is in one of four states (the query `status` says which):
 
-- `running`: `run` lets it go on.
+- `ready`: nothing stops it, and `run` lets it go on. This is also what a run that came
+  back because its time was up says: ready does not mean that time is passing.
 - `paused`, with `on`: events that pause the run have happened. The world stands where they
   happened. Look at it, act on it if you want, then `resume` and `run`.
 - `stalled`, with `failure`: the calculator failed on a step. The world stands at its last
@@ -1256,7 +1382,7 @@ event happens: you look and you decide.
 The usual way: the query `world` to learn the names; `watch` for what you are after, with
 `\"pause\": true`; `run` for a while; read why it came back.",
     },
-    Guide {
+    HelpTopic {
         name: "names",
         title: "How atoms are named",
         text: "\
@@ -1274,7 +1400,7 @@ axis. `describe` says which a query or an action takes, and how each is written.
 
 The query `world` lists the atoms and the fragments there are.",
     },
-    Guide {
+    HelpTopic {
         name: "quantities",
         title: "How amounts are written",
         text: "\
@@ -1388,7 +1514,7 @@ mod tests {
                 "save_world",
                 "frame",
                 "describe",
-                "guide"
+                "help"
             ]
         );
         for method in &methods {
@@ -1561,7 +1687,11 @@ mod tests {
             "query",
             &json!(["distance", "N1", "B1"]),
         );
-        assert!(message(&not_an_object).contains("the arguments are an object"));
+        assert_eq!(
+            message(&not_an_object),
+            "query: the arguments are an object, like { \"ask\": { \"query\": \"distance\", \
+             \"from\": \"N1\", \"to\": \"B1\" } }, not [\"distance\",\"N1\",\"B1\"]"
+        );
 
         let ambiguous = query(
             &mut session,
@@ -1601,8 +1731,8 @@ mod tests {
         assert_eq!(early["consequence"], json!("not_now"));
         assert!(early.get("at").is_none(), "there is no boundary yet");
         // What says how the tools are used needs no world.
-        let guide = host.call("ai", "guide", &json!({ "name": "run" }));
-        assert!(guide["text"]
+        let topic = host.call("ai", "help", &json!({ "topic": "run" }));
+        assert!(topic["text"]
             .as_str()
             .unwrap()
             .contains("A run is in one of four states"));
@@ -1672,7 +1802,7 @@ mod tests {
         // The model's step is 0.5 fs.
         let ran = call(&mut session, "ai", "run", &json!({ "for": fs(5) }));
         assert_eq!(ran["steps"], json!(10));
-        assert_eq!(ran["state"], json!("running"));
+        assert_eq!(ran["state"], json!("ready"));
         assert_eq!(ran["from"]["time"], json!(fs(0.0)));
         assert_eq!(ran["at"]["time"], json!(fs(5.0)));
 
@@ -1708,11 +1838,11 @@ mod tests {
         assert_eq!(session.world().time_fs(), 7.0);
 
         let resumed = call(&mut session, "ai", "resume", &json!({}));
-        assert_eq!(resumed["state"], json!("running"));
+        assert_eq!(resumed["state"], json!("ready"));
         let again = call(&mut session, "ai", "resume", &json!({}));
         assert_eq!(
             again["error"],
-            json!("resume: the run is not paused: it is running")
+            json!("resume: the run is not paused: it is ready")
         );
         let on = call(&mut session, "ai", "run", &json!({ "for": fs(3) }));
         assert_eq!(on["at"]["time"], json!(fs(10.0)));
@@ -1763,9 +1893,16 @@ mod tests {
         assert_eq!(atoms.len(), 8);
         let frame = call(&mut session, "ai", "frame", &json!({}));
         assert_eq!(frame["ids"].as_array().unwrap().len(), 8);
-        assert!(frame.get("orbitals").is_none());
+        // A frame is complete: what a viewer needs to compute the orbitals for itself.
+        assert_eq!(frame["charge"], json!(0));
+        assert_eq!(frame["unpaired"], json!(0));
+        assert_eq!(frame["calculator"]["name"], json!("springs"));
+        assert!(frame["calculator"]["settings"].is_object());
         let with_orbitals = call(&mut session, "ai", "frame", &json!({ "orbitals": true }));
-        assert!(with_orbitals["orbitals"].is_object(), "{with_orbitals}");
+        assert_eq!(
+            with_orbitals["error"],
+            json!("frame: unknown field `orbitals`; nothing may be written here")
+        );
 
         let extra = call(&mut session, "ai", "journal", &json!({ "pretty": true }));
         assert_eq!(
@@ -1776,14 +1913,40 @@ mod tests {
 
     #[test]
     fn what_is_named_is_described_with_how_it_is_written_and_what_it_answers() {
-        let mut host = Host::new(engine());
-        let mut describe = |names: Value| {
-            let answer = host.call("ai", "describe", &json!({ "names": names }));
+        // `describe` needs no world, and a host that has none answers it.
+        let ask = |asked: Value| {
+            let answer = Host::new(engine()).call("ai", "describe", &asked);
             assert!(!is_refusal(&answer), "{answer}");
             answer
         };
+        let describe = |names: Value| ask(json!({ "names": names }));
+        let describe_with_replies = |names: Value| ask(json!({ "names": names, "reply": true }));
 
-        // A kind of query: written whole, with its example and the schema of its answer.
+        // `describe` is where an agent finds its way, so it takes what an agent writes first:
+        // a name alone, a list of names, the object with either, or nothing.
+        let written_out = ask(json!({ "names": ["orient", "push"] }));
+        assert_eq!(ask(json!(["orient", "push"])), written_out);
+        let one = ask(json!({ "names": ["orient"] }));
+        assert_eq!(ask(json!("orient")), one);
+        assert_eq!(ask(json!({ "names": "orient" })), one);
+        assert_eq!(ask(Value::Null), ask(json!({})));
+        // What is none of these is refused with the forms there are.
+        let refused = |asked: Value| {
+            let answer = Host::new(engine()).call("ai", "describe", &asked);
+            message(&answer).to_string()
+        };
+        assert_eq!(
+            refused(json!(7)),
+            "describe: the arguments are an object, like { \"names\": [\"distance\", \"push\"] }, \
+             not 7"
+        );
+        assert_eq!(
+            refused(json!({ "names": [7] })),
+            "describe: names is a name or a list of names, like \"orient\" or [\"orient\", \
+             \"push\"], not [7]"
+        );
+
+        // A kind of query: how it is written, an example, and what it answers in a sentence.
         let found = describe(json!(["distance"]));
         let distance = &found["described"][0];
         assert_eq!(distance["name"], json!("distance"));
@@ -1804,7 +1967,30 @@ mod tests {
             json!({ "ask": { "query": "distance", "from": "N1", "to": "B1" } })
         );
         assert_eq!(distance["answers"], json!("the distance, in A"));
-        // The reply is the reply to any query, written once, with its own answer.
+        // The schema of the reply is not there unless it is asked for, nor what only it needs.
+        assert!(distance.get("reply").is_none());
+        assert!(found["$defs"].get("answer").is_none());
+
+        // A family the description refers to is named, with where to find it, and not
+        // written out: it would be most of every answer.
+        let point = &found["$defs"]["point"];
+        let where_to_find_it = point["description"].as_str().unwrap();
+        assert!(
+            where_to_find_it.ends_with("ask `describe` about \"point\"."),
+            "{where_to_find_it}"
+        );
+        assert!(point.get("anyOf").is_none());
+        // Asked about by its name, it is written out; what it refers to in turn is named.
+        let found = describe(json!(["point"]));
+        assert!(found["$defs"]["point"]["anyOf"].is_array());
+        assert!(found["$defs"]["selector"].get("anyOf").is_none());
+        let found = describe(json!(["distance", "point", "selector"]));
+        assert!(found["$defs"]["point"]["anyOf"].is_array());
+        assert!(found["$defs"]["selector"]["anyOf"].is_array());
+
+        // With `reply`, the reply to any query is there, written once, with its own answer.
+        let found = describe_with_replies(json!(["distance"]));
+        let distance = &found["described"][0];
         assert_eq!(distance["reply"]["$ref"], json!("#/$defs/answer"));
         let answer = &distance["reply"]["properties"]["answer"];
         assert_eq!(answer["allOf"][0], json!({ "$ref": "#/$defs/length" }));
@@ -1812,9 +1998,8 @@ mod tests {
             found["$defs"]["answer"]["required"],
             json!(["answer", "at"])
         );
-        assert!(found["$defs"]["selector"]["anyOf"].is_array());
 
-        // An action: its fields, and the reply to any action with its own report.
+        // An action: its fields; with `reply`, the reply to any action with its own report.
         let found = describe(json!(["push"]));
         let push = &found["described"][0];
         assert!(push["is"].as_str().unwrap().starts_with("an action"));
@@ -1823,21 +2008,34 @@ mod tests {
             json!(["action", "what", "toward", "energy"])
         );
         assert_eq!(push["example"]["do"]["action"], json!("push"));
+        assert_eq!(push["answers"], json!("how the two move now"));
+        assert!(push.get("reply").is_none());
+        // What a field is written as, where it is no family, is there: an energy.
+        assert!(found["$defs"]["energy"]["properties"]["unit"].is_object());
+        let found = describe_with_replies(json!(["push"]));
+        let push = &found["described"][0];
         assert_eq!(push["reply"]["$ref"], json!("#/$defs/done"));
         let report = &push["reply"]["properties"]["report"];
         assert!(report["anyOf"][0]["properties"]["collision"].is_object());
-        // What is large is named and not written out, until it is asked about.
-        let resolved = found["$defs"]["action"]["description"].as_str().unwrap();
-        assert!(resolved.contains("ask `describe` about"), "{resolved}");
-        assert!(found["$defs"]["action"].get("anyOf").is_none());
+        // The events of a reply are a family too: named, not written out.
+        assert!(found["$defs"]["event"].get("anyOf").is_none());
 
-        // A tool: what it takes and what it answers.
+        // A tool: what it takes; with `reply`, what it answers.
         let found = describe(json!(["run", "watch"]));
         assert_eq!(found["described"][0]["is"], json!("a tool"));
         assert_eq!(found["described"][0]["written"]["required"], json!(["for"]));
+        assert!(found["$defs"]["condition"].get("anyOf").is_none(), "named");
+        assert!(found["$defs"]["query"].get("anyOf").is_none(), "named");
+        let found = describe_with_replies(json!(["run"]));
         assert!(found["described"][0]["reply"]["properties"]["steps"].is_object());
-        assert!(found["$defs"]["condition"]["anyOf"].is_array());
-        assert!(found["$defs"]["query"].get("anyOf").is_none(), "left out");
+
+        // An answer about one thing is short: it can be read whole by a client that cuts
+        // long answers off.
+        for name in QUERY_NAMES.iter().chain(ACTION_NAMES.iter()) {
+            let found = describe(json!([name]));
+            let length = found.to_string().len();
+            assert!(length < 6000, "describe {name} is {length} characters");
+        }
 
         // A family whole, by its name; and the scenario.
         let found = describe(json!(["query", "scenario"]));
@@ -1846,7 +2044,8 @@ mod tests {
         assert_eq!(found["scenario"]["required"], json!(["format", "model"]));
         assert_eq!(found["described"], json!([]));
 
-        // Whatever is described is whole: nothing in it points to nowhere.
+        // Nothing in a description points to nowhere: what it refers to is written out or
+        // named, with or without the replies.
         let everything: Vec<&str> = QUERY_NAMES
             .iter()
             .chain(ACTION_NAMES.iter())
@@ -1859,6 +2058,15 @@ mod tests {
         );
         let missing = references_to_nowhere(&found);
         assert!(missing.is_empty(), "{missing:?}");
+        let found = describe_with_replies(json!(everything));
+        let missing = references_to_nowhere(&found);
+        assert!(missing.is_empty(), "{missing:?}");
+
+        // No name means two things: a kind of query is never called as a family is.
+        for family in NAMED_KINDS.iter() {
+            assert!(!QUERY_NAMES.contains(&family.name), "{}", family.name);
+            assert!(!ACTION_NAMES.contains(&family.name), "{}", family.name);
+        }
     }
 
     #[test]
@@ -1924,8 +2132,54 @@ mod tests {
     }
 
     #[test]
-    fn the_guides_are_there() {
-        let names: Vec<&str> = GUIDES.iter().map(|guide| guide.name).collect();
-        assert_eq!(names, ["run", "names", "quantities"]);
+    fn help_is_found_from_nothing_and_leads_to_its_topics() {
+        let mut host = Host::new(Engine::new());
+        // Asked for nothing, it says what this is and the topics there are.
+        let first = host.call("ai", "help", &json!({}));
+        assert_eq!(first["text"], json!(INTRODUCTION));
+        let listed: Vec<&str> = first["topics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|topic| topic["topic"].as_str().unwrap())
+            .collect();
+        assert_eq!(listed, ["run", "names", "quantities"]);
+        // The introduction sends on to the reference and to the topics.
+        assert!(INTRODUCTION.contains("`describe` is the reference"));
+        assert!(INTRODUCTION.contains("`help` with a topic"));
+        // It does not promise that an example can be sent unchanged: the names in one are
+        // those of the world the examples are written for.
+        assert!(!INTRODUCTION.contains("as it is"));
+        assert!(INTRODUCTION.contains("the names of your world are in the query `world`"));
+
+        // Every topic it lists can be read, by the name it was listed under.
+        for listed in first["topics"].as_array().unwrap() {
+            let read = host.call("ai", "help", &json!({ "topic": listed["topic"] }));
+            assert_eq!(read["topic"], listed["topic"]);
+            assert_eq!(read["title"], listed["title"]);
+            assert!(!read["text"].as_str().unwrap().is_empty());
+        }
+
+        let unknown = host.call("ai", "help", &json!({ "topic": "everything" }));
+        assert!(
+            message(&unknown).contains("run, names, quantities"),
+            "{unknown}"
+        );
+        // A topic alone is taken for the topic.
+        let alone = host.call("ai", "help", &json!("run"));
+        assert_eq!(alone["title"], json!("How a run goes"));
+        let nothing = host.call("ai", "help", &Value::Null);
+        assert_eq!(nothing["text"], json!(INTRODUCTION));
+        let number = host.call("ai", "help", &json!(7));
+        assert_eq!(
+            number["error"],
+            json!("help: the arguments are an object, like { \"topic\": \"run\" }, not 7")
+        );
+
+        let misspelled = host.call("ai", "help", &json!({ "name": "run" }));
+        assert_eq!(
+            misspelled["error"],
+            json!("help: unknown field `name`; it may have: topic")
+        );
     }
 }

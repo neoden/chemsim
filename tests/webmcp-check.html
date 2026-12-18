@@ -1,0 +1,62 @@
+<!doctype html><meta charset="utf-8"><title>WebMCP check</title>
+<style>body{margin:0;background:#222}iframe{border:0;display:block}</style>
+<iframe id="app" width="1400" height="900"></iframe>
+<script type="module">
+// The page's tools as a browser with WebMCP holds them. Run it in a Chromium that has
+// WebMCP switched on:
+//   node tests/run-browser.mjs webmcp-check.html --enable-features=WebMCP
+// Without the flag the browser has no WebMCP, and the check says so and fails: there is
+// nothing to look at. (What the page hands over is checked in agent-check.html, against a
+// stand-in, in any browser.)
+const report = (name, body) => fetch('/__report/' + name, { method: 'POST', body });
+const appFrame = document.getElementById('app');
+const out = { ok: true, checks: [] };
+
+function note(text, good) {
+  out.checks.push(`${good ? 'ok   ' : 'WRONG'} ${text}`);
+  if (!good) out.ok = false;
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+try {
+  const loaded = new Promise((resolve) => appFrame.addEventListener('load', resolve, { once: true }));
+  appFrame.src = '/app/index.html?wobble=0&mol=bh3&second=nh3&seed=1';
+  await loaded;
+  const appWindow = appFrame.contentWindow;
+  while (!appWindow.chemsim?.webmcp) await sleep(20);
+  await appWindow.chemsim.ready;
+
+  const registered = await appWindow.chemsim.webmcp.registered;
+  note(`the page found WebMCP in this browser (${registered.registeredWith}) and registered ${registered.tools.length} tools, ${registered.failed.length} refused`,
+    registered.registeredWith !== null && registered.tools.length === 23 && registered.failed.length === 0);
+
+  if (registered.registeredWith === 'document.modelContext') {
+    // What the browser itself holds, and calling a tool through it, as its agent would.
+    const context = appWindow.document.modelContext;
+    const held = await context.getTools();
+    const names = held.map((tool) => tool.name);
+    note(`the browser holds them: ${names.join(', ')}`,
+      names.length === 23 && ['query', 'act', 'run', 'describe', 'help', 'look', 'build'].every((name) => names.includes(name)));
+    const run = held.find((tool) => tool.name === 'run');
+    note(`with their descriptions and schemas: run takes ${JSON.stringify(run.inputSchema?.required ?? JSON.parse(run.inputSchema).required)}`,
+      /Lets the run go on/.test(run.description) && /pace the person can watch/.test(run.description));
+
+    const call = async (name, input) => JSON.parse(await context.executeTool(held.find((tool) => tool.name === name), input));
+    const topic = await call('help', { topic: 'names' });
+    note(`a tool called through the browser answers: help → "${topic.title}"`, topic.title === 'How atoms are named');
+    const world = await call('query', { ask: { query: 'world' } });
+    note(`a question about the world: ${world.answer?.atoms?.length} atoms, fragments ${world.answer?.fragments?.map((one) => one.name).join(', ')}`,
+      world.answer?.atoms?.length === 8);
+    const ran = await call('run', { for: { unit: 'fs', amount: 2 } });
+    note(`time passes through a tool, at the page's pace: ${ran.steps} steps, state ${ran.state}`, ran.steps === 4 && ran.state === 'ready');
+    const seen = await call('view', {});
+    note('a tool of the page: view', seen.agent_may_move === true);
+    const refused = await call('query', { ask: { query: 'distance', from: 'X9', to: 'B1' } });
+    note(`a refusal is an answer: "${refused.error}"`, refused.consequence === 'mistake');
+  }
+} catch (error) {
+  note(`exception: ${error.stack || error}`, false);
+}
+await report('done.json', JSON.stringify(out, null, 1));
+</script>

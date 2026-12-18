@@ -1,0 +1,26 @@
+# The Rust side of chemsim, one workspace:
+#
+#   core/    the engine: the host of one simulated world, with the `chemsim` program around it
+#   relax/   relaxation: takes a molecule to the nearest minimum of its energy
+#   page/    the page's module: the engine, relaxation and axtb behind a flat interface,
+#            built to WebAssembly
+#
+# The workspace is here, around third_party/ too, so that axtb lies inside it: cargo puts the
+# absolute path of a dependency outside the workspace into the hashes in symbol names, and the
+# module then came out different in every directory it was built in. (axtb keeps its own
+# workspace; it is excluded here.)
+[workspace]
+members = ["core", "relax", "page"]
+exclude = ["third_party"]
+resolver = "2"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+
+# In a debug build our own code stays unoptimized and checked; the libraries it rests on are
+# optimized, or the quantum chemistry in the tests would take minutes.
+[profile.dev.package."*"]
+opt-level = 3

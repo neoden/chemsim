@@ -99,7 +99,7 @@ claude mcp add chemsim -- /path/to/chemsim mcp
 | `--for FS` | stops after this many femtoseconds of the world |
 | `--until EVENT` | goes on through the pauses before this event, and stops when it has happened |
 | `--ask` | asks a query where the run stopped, written whole: `{ \"query\": kind, ... }`; may be repeated |
-| `--journal`, `--save`, `--frame` | write the journal, the world, the last frame with orbitals |
+| `--journal`, `--save`, `--frame` | write the journal, the world, the last frame |
 
 Without `--until` the run stops at the first event that pauses it. The command refuses to
 start a run that nothing is sure to stop: such a scenario needs `--for`, or an event with
@@ -146,8 +146,8 @@ pub fn reference(engine: &Engine) -> String {
     let mut text = String::from(INTRODUCTION);
 
     text.push_str("\n## Before you begin\n");
-    for guide in api::GUIDES {
-        text.push_str(&format!("\n### {}\n\n{}\n", guide.title, guide.text));
+    for topic in api::HELP_TOPICS {
+        text.push_str(&format!("\n### {}\n\n{}\n", topic.title, topic.text));
     }
 
     text.push_str("\n## The tools\n");
@@ -426,7 +426,7 @@ mod shape_of_the_reference {
     use super::*;
 
     #[test]
-    fn every_method_and_every_guide_is_in_the_reference() {
+    fn every_method_and_every_topic_of_the_help_is_in_the_reference() {
         let written = reference(&Engine::new());
         for method in api::methods() {
             assert!(
@@ -449,8 +449,8 @@ mod shape_of_the_reference {
                 kind.name
             );
         }
-        for guide in api::GUIDES {
-            assert!(written.contains(&format!("### {}", guide.title)));
+        for topic in api::HELP_TOPICS {
+            assert!(written.contains(&format!("### {}", topic.title)));
         }
         for name in ["selector", "point", "axis", "condition"] {
             assert!(written.contains(&format!("\n### {name}\n")), "{name}");

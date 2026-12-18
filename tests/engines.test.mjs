@@ -4,12 +4,12 @@
 //  2. the xTB frontier orbitals have the expected character on the library geometries.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { createXtbEngine } from '../engine/src/xtb.js';
+import { openCalculator } from '../tools/calculator.mjs';
 import { fixSigns, frontier, describe, shellValues, overlapMatrix } from '../app/src/orbitals.js';
 import { BOHR_ANGSTROM, HARTREE_EV, NUMBERS } from '../engine/src/units.js';
 
 const root = new URL('../', import.meta.url);
-const xtb = await createXtbEngine(readFileSync(new URL('engine/xtb_wasm.wasm', root)));
+const xtb = await openCalculator();
 const library = JSON.parse(readFileSync(new URL('app/src/library.json', root))).molecules;
 const mol = (key) => {
   const m = library.find((x) => x.key === key);
@@ -87,8 +87,9 @@ function piAnalysis(r, k, axis) {
   ok(l.rest < 1e-6 && l.along[0] * l.along[1] < -0.2, `ethylene LUMO (${eV(r, lumo)} eV) is pi*, carbon p in antiphase: ${show(r, m, lumo)}`);
 }
 {
-  const m = mol('bh3nh3'), r = run(xtb, m);
-  const f = Math.max(...r.forces.map(Math.abs));
+  // a relaxation that may take no step says the largest force where the molecule stands
+  const m = mol('bh3nh3');
+  const f = xtb.relax({ numbers: m.numbers, positions: m.positions, charge: 0 }, { maxSteps: 0 }).largestForce;
   ok(f < 5e-5, `library geometry of BH3NH3 is a stationary point of the engine: max force ${f.toExponential(1)} Eh/bohr`);
 }
 // squared weight of the d functions of atom `atom` in orbital k

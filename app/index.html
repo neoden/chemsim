@@ -126,8 +126,11 @@
       </details>
       <canvas id="md-chart" hidden aria-label="Plot of the total and potential energy over time"></canvas>
     </div>
-    <h2 id="agent-title" hidden>Agent</h2>
-    <div class="panel" id="agent-panel" hidden>
+    <h2 id="agent-title">Agent</h2>
+    <div class="panel" id="agent-panel">
+      <p id="agent-hint">An AI agent can work on this scene with you. Agents: this page has an API, start with <code>window.chemsim.help()</code>.</p>
+      <details id="agent-controls">
+        <summary>How you watch it</summary>
       <div class="row" title="How fast the agent's actions are shown. Slow and Normal: one by one, each as a movement with a pause after it; the agent's runs go at most 5 or 20 fs/s. Fast: as quickly as the agent asks. The physics is the same at every pace.">
         <span>Pace</span>
         <div class="seg" id="agent-pace"><button type="button" data-v="slow">Slow</button><button type="button" data-v="normal">Normal</button><button type="button" data-v="fast">Fast</button></div>
@@ -136,6 +139,7 @@
       <label class="check" title="The agent may turn, zoom and point your view to show you something, and follow atoms while the run goes. Whatever you do with the view yourself wins."><input type="checkbox" id="agent-camera" checked>Agent may move the camera</label>
       <div class="row" id="agent-focus" hidden><span>Camera</span><em id="agent-focus-what"></em><button type="button" id="agent-release" title="Let the view look at the middle of the scene again">Release</button></div>
       <ol id="agent-feed" aria-label="What the agent has done, oldest first"></ol>
+      </details>
     </div>
     <h2>Cut</h2>
     <div class="panel" id="cut-panel">

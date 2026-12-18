@@ -85,7 +85,12 @@ pub const ACTIONS: &[ActionKind] = &[
     ActionKind {
         name: "orient",
         about: "Turns atoms about the point an axis starts from, so that the axis points at a \
-                target.",
+                target. That point stays where it is, and every other atom that is turned \
+                moves: a lone pair starts at its atom, the normal of a fragment at the middle \
+                of the fragment, { from, to } at `from`. So what was aimed earlier at one of \
+                the atoms turned now may be a little off afterwards. Aim at what the turn \
+                leaves in place (for a normal, the fragment as a whole and not one of its \
+                atoms), or do that aiming last.",
         report: "how far the atoms were turned, and what that left behind",
         report_kind: Kind::Object(perform::ORIENTED),
         fields: Orient::FIELDS,
@@ -268,8 +273,8 @@ pub struct Molecule {
 
 /// Takes atoms out of the world. They stay in its list, as gone.
 ///
-/// They leave with the fewest unpaired electrons they can have, and the world keeps the rest.
-/// The report says how many it has then; `set` with `world_unpaired` changes it.
+/// They leave with the unpaired electrons the action says, or with the fewest they can have
+/// if it does not say, and the world keeps the rest. The report says how many it has then.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Remove {
     pub what: Selector,
@@ -277,6 +282,9 @@ pub struct Remove {
     /// engine cannot know it (the electrons belong to the whole world); the query `part`
     /// gives an estimate.
     pub charge: i64,
+    /// The unpaired electrons the atoms take with them. `None`: the fewest their electron
+    /// count allows. The query `part` gives an estimate of this too.
+    pub unpaired: Option<i64>,
 }
 
 /// Moves atoms, without turning them, so that an anchor lands at a point.
@@ -538,12 +546,20 @@ impl Remove {
             "the charge the atoms take with them: the charge of the world falls by this much. \
              The engine cannot know it; the query `part` gives an estimate",
         ),
+        Field::optional(
+            "unpaired",
+            Kind::Integer,
+            "the unpaired electrons the atoms take with them; not written: the fewest their \
+             electron count allows (none, or one if it is odd). Write it where more leave: an \
+             oxygen molecule takes two. The query `part` gives an estimate",
+        ),
     ];
 
     fn from_fields(fields: &Fields) -> Result<Remove> {
         Ok(Remove {
             what: fields.required("what")?,
             charge: fields.required("charge")?,
+            unpaired: fields.optional("unpaired")?,
         })
     }
 }
@@ -641,7 +657,8 @@ impl Orient {
         Field::required(
             "what",
             Kind::Defined(&SELECTOR),
-            "the atoms to turn, about the point the axis starts from",
+            "the atoms to turn, about the point the axis starts from: that point stays, the \
+             other atoms move",
         ),
         Field::required(
             "axis",
@@ -944,7 +961,7 @@ pub(crate) mod tests {
         let atoms_for_what = refusal(json!({ "action": "remove", "atoms": ["H1"], "charge": 0 }));
         assert_eq!(
             atoms_for_what,
-            "remove: unknown field `atoms`; it may have: what, charge"
+            "remove: unknown field `atoms`; it may have: what, charge, unpaired"
         );
         let side_alone = refusal(json!({
             "action": "push", "what": "nh3", "toward": "bh3",

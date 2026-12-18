@@ -1,0 +1,27 @@
+# The engine core in Rust: the host of one simulated world. A library, with a command-line
+# program around it. It does not depend on a browser or on Node.
+[package]
+name = "chemsim-engine"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[features]
+default = ["axtb"]
+# The GFN2-xTB calculator. Without it the library has the engine and no way to compute
+# forces: the caller registers a calculator of its own with the engine.
+axtb = ["dep:axtb"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+# float_roundtrip: a saved world must load to the bit
+serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
+axtb = { path = "../third_party/axtb/crates/axtb", optional = true }
+
+[[bin]]
+name = "chemsim"
+path = "src/bin/chemsim.rs"
+required-features = ["axtb"]
+
+# The profiles are the workspace's, in ../Cargo.toml.

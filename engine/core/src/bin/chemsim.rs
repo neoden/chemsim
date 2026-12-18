@@ -50,7 +50,7 @@ struct Arguments {
     queries: Vec<Value>,
     journal_path: Option<String>,
     save_path: Option<String>,
-    /// Where to write the last frame, with its orbitals.
+    /// Where to write the last frame.
     frame_path: Option<String>,
     /// How long to run, in femtoseconds of the world, if the command line says.
     run_for_fs: Option<f64>,
@@ -188,7 +188,7 @@ fn run_from_command_line(words: Vec<String>) -> Result<(), String> {
     // A run that did not get to where it was going is a failure of the command too, once
     // what it did get to has been written out.
     let trouble = match session.state() {
-        RunState::Running => None,
+        RunState::Ready => None,
         RunState::Paused { on } => {
             println!("paused on: {}", on.join(", "));
             None
@@ -210,10 +210,10 @@ fn run_from_command_line(words: Vec<String>) -> Result<(), String> {
         write_json(path, &session.save_world().to_json())?;
     }
     if let Some(path) = &arguments.frame_path {
-        let with_orbitals = serde_json::json!({ "orbitals": true });
+        let no_arguments = serde_json::json!({});
         write_json(
             path,
-            &api::call(&mut session, CALLER, "frame", &with_orbitals),
+            &api::call(&mut session, CALLER, "frame", &no_arguments),
         )?;
     }
     match trouble {

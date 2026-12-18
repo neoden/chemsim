@@ -22,8 +22,8 @@ pub struct RequestOptions<'a> {
     pub charge: i64,
     pub unpaired: Option<i64>,
     pub fresh: bool,
-    /// Ask for the orbitals too. Never for a step of a run (see [`Request::orbitals`]).
-    pub orbitals: bool,
+    /// Ask for the spin on each atom too. Never for a step of a run (see [`Request::spins`]).
+    pub spins: bool,
 }
 
 /// The request for the whole world as it is.
@@ -35,7 +35,7 @@ pub fn request_for_world(world: &World, fresh: bool) -> Request {
             charge: world.charge,
             unpaired: Some(world.unpaired),
             fresh,
-            orbitals: false,
+            spins: false,
         },
     )
 }
@@ -54,7 +54,7 @@ pub fn request_for(world: &World, options: RequestOptions) -> Request {
         charge: options.charge,
         unpaired: options.unpaired,
         fresh: options.fresh,
-        orbitals: options.orbitals,
+        spins: options.spins,
     }
 }
 
@@ -305,7 +305,7 @@ pub fn step(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::calculator::{Computed, Orbitals, Shell};
+    use crate::calculator::Computed;
     use crate::quantity::{Duration, Length, Quantity, StiffnessUnit};
     use crate::vector::{distance, scale, unit};
     use crate::world::tests::water;
@@ -361,36 +361,12 @@ pub(crate) mod tests {
                     }
                 }
             }
-            let orbitals = request.orbitals.then(|| orbitals_of_springs(count));
             Ok(Computed {
                 energy,
                 forces,
                 charges: vec![0.0; count],
-                orbitals,
+                spins: None,
             })
-        }
-    }
-
-    /// Springs have no electrons. Asked for orbitals, they give one s function on each atom
-    /// and one empty orbital on each function: enough to see where orbitals go.
-    fn orbitals_of_springs(atom_count: usize) -> Orbitals {
-        let mut coefficients = vec![vec![0.0; atom_count]; atom_count];
-        let mut shells = Vec::new();
-        for atom in 0..atom_count {
-            coefficients[atom][atom] = 1.0;
-            shells.push(Shell {
-                atom,
-                angular_momentum: 0,
-                exponents: vec![1.0],
-                contractions: vec![1.0],
-            });
-        }
-        Orbitals {
-            energies: vec![0.0; atom_count],
-            occupations: vec![0.0; atom_count],
-            occupations_up: vec![0.0; atom_count],
-            coefficients,
-            shells,
         }
     }
 

@@ -4,7 +4,7 @@
 // a molecule put somewhere else by hand; what the controls of the dynamics mean for the run.
 // The run itself is state.md, part of the world as the page has it (null while nothing runs).
 import { pieces, composition } from './scene.js';
-import { firstShown, overlapMatrix } from './orbitals.js';
+import { firstShown } from './orbitals.js';
 import { BOHR_ANGSTROM, NUMBERS, VALENCE } from '../engine/src/units.js';
 
 // page: state, view, engine; seed (of the run's random streams, or undefined for a new one);
@@ -70,31 +70,10 @@ export function createRun(page) {
     const best = [...size].reduce((a, b) => (b[1] > a[1] ? b : a))[0]; // of equal ones, the one with the first atom
     const keep = [], gone = [];
     for (let i = 0; i < n; i++) (find(parts.piece[i]) === best ? keep : gone).push(i);
-    // The charge that leaves: the electrons the engine counts on those atoms, to a whole number.
-    // The unpaired electrons that stay: the spin the orbitals put on the atoms kept, to the
-    // nearest number of the right parity.
-    const r = f.result, charge = m.charge - Math.round(gone.reduce((q, i) => q + r.charges[i], 0));
-    const electrons = keep.reduce((e, i) => e + VALENCE[m.numbers[i]], 0) - charge;
-    let spin = 0;
-    if (state.unpaired) {
-      const S = overlapMatrix(r.shells, p), stays = new Uint8Array(n), atomOf = [];
-      for (const i of keep) stays[i] = 1;
-      for (const sh of r.shells) for (let k = 0; k < 2 * sh.l + 1; k++) atomOf.push(sh.atom);
-      for (let o = 0; o < r.nmo; o++) {
-        const w = 2 * r.occAlpha[o] - r.occ[o];
-        if (Math.abs(w) < 1e-9) continue;
-        for (let i = 0; i < r.nao; i++) {
-          if (!stays[atomOf[i]]) continue;
-          let t = 0;
-          for (let j = 0; j < r.nao; j++) t += S[i * r.nao + j] * r.coeff[o * r.nao + j];
-          spin += w * r.coeff[o * r.nao + i] * t;
-        }
-      }
-    }
-    let unpaired = electrons % 2;
-    while (unpaired + 2 <= electrons && Math.abs(unpaired + 2 - Math.abs(spin)) < Math.abs(unpaired - Math.abs(spin))) unpaired += 2;
     md.dropping = pretty(composition({ elements: gone.map((i) => m.elements[i]), positions: Float64Array.from(gone.flatMap((i) => [p[3 * i], p[3 * i + 1], p[3 * i + 2]])) }));
-    engine.md('drop', { session: md.session, keep, charge, unpaired });
+    // The engine works out the charge that leaves and the spin of what stays; the frame that
+    // answers says what they are.
+    engine.md('drop', { session: md.session, keep });
   }
 
   // the worker has left out what flew away: the scene is now the atoms f.kept

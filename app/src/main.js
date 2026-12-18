@@ -1,3 +1,4 @@
+import { registerTools } from './agent-webmcp.js';
 import { createEngineClient } from './workers/client.js';
 import { FogRenderer, project, cameraBasis, turnCamera } from './render/fog.js';
 import * as P from './plane.js';
@@ -597,7 +598,9 @@ window.chemsim = {
   pageView: view, // how the page looks at the world (view.js); chemsim.view() is the agents' question about the camera
   renderer,
   selectOrbital,
-  frame: (f) => engine.onFrame(f), // feeds a dynamics frame by hand (checks of the error path)
+  // Feeds a frame of the dynamics by hand (checks of the error path). `frame` itself is the
+  // engine's method, as an agent calls it.
+  feedFrame: (frame) => engine.onFrame(frame),
   startExperiment,
   edit,
   composition: () => pretty(composition(state.molecule)),
@@ -652,6 +655,16 @@ window.chemsim = {
     }
     return { gridMs, orbGridMs, ms, exactMs, orbGrid: renderer.orbGrid, width: canvas.width, height: canvas.height, gpu: renderer.rendererName(), bodyGrid: renderer.bodyGrid, gridSize: renderer.grid.n };
   },
+};
+
+// The same functions, shown as tools to a browser agent that takes tools from the page
+// (WebMCP, agent-webmcp.js). Most browsers do not yet: then this does nothing.
+const listEngineTools = async () => (await engine.call(null, 'tools')).reply;
+window.chemsim.webmcp = {
+  // What was registered with this browser, once it is known.
+  registered: registerTools(agent.api, listEngineTools),
+  // Registers the tools with something else that takes them: for the checks.
+  registerWith: (registrar) => registerTools(agent.api, listEngineTools, { name: 'given', registrar }),
 };
 
 await loadLibrary();

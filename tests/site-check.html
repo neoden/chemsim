@@ -17,7 +17,7 @@ try {
   while (!w.chemsim) await sleep(20);
   await w.chemsim.ready;
   const s = w.chemsim.state;
-  note(`the site in the subfolder /dist/ starts and computes (${s.molecule.elements.length} atoms, ${s.result.nmo} orbitals, GFN2-xTB)`, s.result.engine === 'xtb' && s.molecule.nFragments === 2);
+  note(`the site in the subfolder /dist/ starts and computes (${s.molecule.elements.length} atoms, ${s.result.nmo} orbitals, GFN2-xTB)`, s.result.nmo === 14 && s.molecule.nFragments === 2);
   w.chemsim.md.run();
   await sleep(1500);
   note(`the dynamics runs there (${s.md.steps} steps in 1.5 s)`, s.md.steps > 200);
@@ -39,8 +39,12 @@ try {
   if (broken.length) out.broken = broken;
   const lgpl = await (await fetch('/dist/licenses/LGPL-3.0.txt')).text(), gpl = await (await fetch('/dist/licenses/GPL-3.0.txt')).text();
   note('the LGPL and GPL texts are the real ones', /GNU LESSER GENERAL PUBLIC LICENSE\s+Version 3/.test(lgpl) && /GNU GENERAL PUBLIC LICENSE\s+Version 3/.test(gpl));
-  const lib = await (await fetch('/dist/source/xtb-wasm/src/lib.rs')).text();
-  note('the source of the wrapper is published next to the module', /xtb_singlepoint/.test(lib));
+  const published = '/dist/source/chemsim-module';
+  const interfaceSource = await (await fetch(`${published}/page/src/interface.rs`)).text();
+  const engineSource = await (await fetch(`${published}/core/src/api.rs`)).text();
+  const relaxSource = await (await fetch(`${published}/relax/src/walk.rs`)).text();
+  note('the source the module is built from is published next to it: its interface, the engine and relaxation',
+    /engine_call/.test(interfaceSource) && /pub struct Host/.test(engineSource) && /pub struct Walk/.test(relaxSource));
 } catch (e) { out.ok = false; out.error = String(e.stack || e); }
 await report('done.json', JSON.stringify(out, null, 1));
 </script>

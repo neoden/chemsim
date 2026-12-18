@@ -97,7 +97,7 @@ try {
     const w = await openApp('mol=h2o&seed=1'), c = w.chemsim, s = c.state, d = w.document;
     c.md.run();
     await until(() => s.md?.steps > 2);
-    c.frame({ type: 'md-frame', session: s.md.session, running: false, error: 'SCF did not converge in 250 iterations', converged: false });
+    c.feedFrame({ type: 'md-frame', session: s.md.session, running: false, error: 'SCF did not converge in 250 iterations', converged: false });
     const text = d.getElementById('status').textContent;
     note(`a non-converged step pauses with a message: "${text.slice(0, 70)}…"`, !s.md.running && /did not converge/.test(text) && d.getElementById('status').classList.contains('error'));
     c.md.pause();

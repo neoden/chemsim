@@ -1,5 +1,5 @@
 # Publishes the site to GitHub Pages on every push to master: app/ with what the page needs of
-# the engine (engine/src/ and the module), assembled in dist/ by tools/build-site.mjs.
+# the engine (the module and the JavaScript that loads it), assembled in dist/ by tools/build-site.mjs.
 # The module, licences and sources are committed, so the job needs neither cargo nor axtb.
 # After a rebuild of the module, run tools/build-site.mjs and commit app/licenses/ and app/source/.
 name: Pages

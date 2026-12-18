@@ -3,300 +3,526 @@
 <iframe id="app" width="1400" height="900"></iframe>
 <script type="module">
 // The page's API for agents (window.chemsim): what an agent driving the page through
-// JavaScript sees and can do. BH3 + NH3: the world, questions, actions journalled as 'ai',
-// settings the page takes over, a run until a bond forms, the clock, the errors.
+// JavaScript sees and can do. BH3 + NH3.
+//
+// 1. The methods of the engine pass through as its MCP server has them: describe, query,
+//    act, watch, run, resume, journal, save_world, frame, start.
+// 2. Molecules: build (library, SMILES, PubChem played back) and relax, then the engine's add.
+// 3. The page's own: the pace of what is shown, the person's approval, batches, the camera.
 const report = (name, body) => fetch('/__report/' + name, { method: 'POST', body });
-const frame = document.getElementById('app');
+const appFrame = document.getElementById('app');
 const out = { ok: true, checks: [] };
-const note = (text, good) => { out.checks.push(`${good ? 'ok   ' : 'WRONG'} ${text}`); if (!good) out.ok = false; };
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-async function openApp(query) {
-  const done = new Promise((r) => frame.addEventListener('load', r, { once: true }));
-  frame.src = '/app/index.html?wobble=0&' + query;
-  await done;
-  const w = frame.contentWindow;
-  while (!w.chemsim) await sleep(20);
-  await w.chemsim.ready;
-  return w;
+
+function note(text, good) {
+  out.checks.push(`${good ? 'ok   ' : 'WRONG'} ${text}`);
+  if (!good) out.ok = false;
 }
-// what an agent gets back must survive JSON, as through evaluate_script
-const json = (v) => JSON.parse(JSON.stringify(v));
-const until = async (cond, ms = 30000) => { const t = performance.now(); while (!cond()) { if (performance.now() - t > ms) return false; await sleep(20); } return true; };
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function openApp(query) {
+  const loaded = new Promise((resolve) => appFrame.addEventListener('load', resolve, { once: true }));
+  appFrame.src = '/app/index.html?wobble=0&' + query;
+  await loaded;
+  const appWindow = appFrame.contentWindow;
+  while (!appWindow.chemsim) await sleep(20);
+  await appWindow.chemsim.ready;
+  return appWindow;
+}
+
+// What an agent gets back must survive JSON, as through evaluate_script.
+const json = (value) => JSON.parse(JSON.stringify(value));
+
+async function until(condition, ms = 30000) {
+  const startedAt = performance.now();
+  while (!condition()) {
+    if (performance.now() - startedAt > ms) return false;
+    await sleep(20);
+  }
+  return true;
+}
+
+const short = (value) => JSON.stringify(value).slice(0, 300);
+const angstrom = (amount) => ({ unit: 'A', amount });
+const femtoseconds = (amount) => ({ unit: 'fs', amount });
+const kelvin = (amount) => ({ unit: 'K', amount });
+const BOHR_ANGSTROM = 0.529177210903;
+
 try {
-  const w = await openApp('mol=bh3&second=nh3&seed=1&speed=0&temp=300'), c = w.chemsim, s = c.state, d = w.document;
-  note('help() describes the API', typeof c.help() === 'string' && /observe/.test(c.help()) && /intervene/.test(c.help()));
+  const appWindow = await openApp('mol=bh3&second=nh3&seed=1&speed=0&temp=300');
+  const chemsim = appWindow.chemsim;
+  const state = chemsim.state;
+  const page = appWindow.document;
+  const ask = async (query) => json(await chemsim.query({ ask: query }));
+  const act = async (action, options) => json(await chemsim.act({ do: action }, options));
+  const feedText = () => [...page.querySelectorAll('#agent-feed li')].map((line) => line.textContent);
+  const journalEntries = async () => json(await chemsim.journal()).scenario.replay ?? [];
 
-  const st = json(await c.status());
-  note(`status: ${st.composition}, atoms ${st.atoms?.join(' ')}, fragments ${st.fragments?.map((f) => f.name).join(', ')}`,
-    st.atoms?.includes('B1') && st.atoms?.includes('N1') && st.fragments?.some((f) => f.name === 'nh3') && st.running === false);
-  note('asking starts a paused run in the page', !!s.md && !s.md.running);
+  // ---- the engine, through the page
+  // An agent that only reads the page learns from its text that there is an API.
+  const hint = page.getElementById('agent-hint');
+  const readable = page.body.innerText;
+  note(`the page says so in its text: "${hint.textContent}"`,
+    /window\.chemsim\.help\(\)/.test(readable) && hint.getClientRects().length > 0 && !page.getElementById('agent-panel').hidden);
+  note('the controls of the agent are folded until an agent does something', page.getElementById('agent-controls').open === false);
 
-  const one = json(await c.observe(['distance', 'N1', 'B1'])), many = json(await c.observe([['composition'], ['interaction', 'nh3', 'bh3']]));
-  note(`one query: N1–B1 ${one.answer?.toFixed?.(2)} Å`, typeof one.answer === 'number' && one.at?.step === 0);
-  note(`several queries: ${many.answers?.[0]?.answer}; interaction ${many.answers?.[1]?.answer?.energy_kcal_mol?.toFixed?.(2)} kcal/mol`, many.answers?.length === 2 && !many.answers.some((a) => a.error));
+  // help() leads in: what this is, and the topics to read. describe() is the reference.
+  const LIMIT = 1100; // some browser tools cut an answer off after about a thousand characters
+  const help = json(await chemsim.help());
+  const topics = help.topics?.map((one) => one.topic);
+  note(`help() says what this is (${help.text?.length} characters) and lists the topics: ${topics?.join(', ')}`,
+    help.text.length < LIMIT && /`describe` is the reference/.test(help.text) && !/as it is/.test(help.text) && /names of your world/.test(help.text) && /help\(\{ topic: 'page' \}\)/.test(help.text)
+      && topics.join(',') === 'run,names,quantities,page,camera,molecules' && help.topics.every((one) => one.title));
+  const everyTopic = [];
+  for (const topic of topics) everyTopic.push(json(await chemsim.help({ topic })));
+  note(`every topic it lists can be read: ${everyTopic.map((one) => `"${one.title}"`).join(', ')}`,
+    everyTopic.every((one, number) => one.topic === topics[number] && one.title === help.topics[number].title && one.text.length > 100));
+  const ofThePage = everyTopic.slice(3);
+  note(`the page's own topics, each short enough to arrive whole: ${ofThePage.map((one) => `${one.topic} ${one.text.length}`).join(', ')} characters`,
+    /ask_first/.test(ofThePage[0].text) && /wait\(\)/.test(ofThePage[0].text) && /look\(/.test(ofThePage[1].text) && /release\(\)/.test(ofThePage[1].text)
+      && /build\(/.test(ofThePage[2].text) && /action: 'add'/.test(ofThePage[2].text) && ofThePage.every((one) => one.text.length < LIMIT));
+  const noSuchTopic = json(await chemsim.help({ topic: 'nothing' }));
+  note(`an unknown topic is refused with those there are: "${noSuchTopic.error}"`, /quantities/.test(noSuchTopic.error ?? '') && /page, camera, molecules$/.test(noSuchTopic.error));
+  note('the help and the reference are answered before the page has a run', !state.md);
 
-  const bad = json(await c.observe(['distance', 'X9', 'B1']));
-  note(`an unknown atom is an error: "${bad.error}"`, !!bad.error);
+  const names = json(await chemsim.describe({}));
+  note(`describe lists the names there are: ${names.names?.queries?.length} kinds of query, ${names.names?.actions?.length} actions, ${names.names?.page?.length} functions of the page`,
+    names.names?.queries?.includes('axis_direction') && names.names?.actions?.includes('push') && names.names?.tools?.includes('run')
+      && names.names?.page?.includes('look') && names.names.page.includes('build'));
+  const described = json(await chemsim.describe({ names: ['push'] }));
+  note('describe says how an action is written, with an example of the form', described.described?.[0]?.name === 'push' && !!described.described[0].example?.do);
+  // The help and the reference take what an agent writes first: a name alone, a list.
+  const byNameAlone = json(await chemsim.describe('push'));
+  const byList = json(await chemsim.describe(['look', 'distance']));
+  const topicAlone = json(await chemsim.help('run'));
+  note('describe("push"), describe(["look", "distance"]) and help("run") work as the written-out forms do',
+    JSON.stringify(byNameAlone) === JSON.stringify(described) && byList.described?.map((one) => one.name).sort().join(',') === 'distance,look'
+      && topicAlone.title === 'How a run goes' && json(await chemsim.describe('look')).described?.[0]?.name === 'look');
+  const notAName = json(await chemsim.describe(7));
+  note(`what is none of these is refused with an example of the form: "${notAName.error}"`, /like \{ "names": \["distance", "push"\] \}/.test(notAName.error ?? ''));
+  const everyPageName = json(await chemsim.describe({ names: names.names.page }));
+  const longest = Math.max(...everyPageName.described.map((one) => JSON.stringify(one).length));
+  note(`describe answers about the functions of the page too: ${everyPageName.described?.length} of them, the longest ${longest} characters`,
+    everyPageName.described.length === names.names.page.length && longest < 1000
+      && everyPageName.described.every((one) => one.about && one.written && one.example && one.answers && typeof chemsim[one.name] === 'function'));
+  const mixed = json(await chemsim.describe({ names: ['look', 'distance'] }));
+  note('names of the engine and of the page may be asked about together', mixed.described?.map((one) => one.name).sort().join(',') === 'distance,look');
+  const noSuchName = json(await chemsim.describe({ names: ['frobnicate'] }));
+  note(`an unknown name is refused with the names there are, the page's too: "…${noSuchName.error?.slice(-60)}"`, /release$/.test(noSuchName.error ?? ''));
 
-  const before = Array.from(s.molecule.positions), frames0 = s.frames, t0 = performance.now();
-  const placed = json(await c.intervene([
-    { op: 'orient', what: 'nh3', axis: 'nh3.lp', toward: 'B1' },
-    { op: 'place', what: 'bh3', anchor: 'B1', at: { from: 'N1', along: 'nh3.lp', distance_A: 2.4 } },
-  ]));
-  const took = performance.now() - t0, shown = s.frames - frames0;
-  note(`watching, each action is shown as a movement: ${shown} frames in ${(took / 1000).toFixed(1)} s`, shown > 20 && took > 2000);
-  note(`orient + place applied: ${placed.applied} actions, ${placed.results?.map((r) => r.resolved?.map((x) => x.op).join('+')).join(', ')}`, placed.applied === 2 && !placed.error);
-  const dist = json(await c.observe(['distance', 'N1', 'B1']));
-  note(`B1 now ${dist.answer?.toFixed(2)} Å from N1`, Math.abs(dist.answer - 2.4) < 1e-6);
-  await new Promise((r) => { const t = setInterval(() => { if (s.molecule.positions.some((v, i) => Math.abs(v - before[i]) > 1e-6)) { clearInterval(t); r(); } }, 20); setTimeout(() => { clearInterval(t); r(); }, 5000); });
-  note('the page draws the moved molecules', s.molecule.positions.some((v, i) => Math.abs(v - before[i]) > 1e-6));
-  const feedText = () => [...d.querySelectorAll('#agent-feed li')].map((li) => li.textContent);
-  note(`the feed says what the agent did: ${feedText().join(' | ')}`, feedText().some((t) => /^turn nh3 so that nh3\.lp points at B1/.test(t)) && feedText().some((t) => /^move bh3: B1 2\.4 Å from N1/.test(t)) && feedText().some((t) => /^distance N1 B1 → /.test(t)));
-  note(`the caption over the scene too: "${d.getElementById('agent-caption').textContent}"`, /^Agent: move bh3/.test(d.getElementById('agent-caption').textContent) && !d.getElementById('agent-caption').hidden);
-  note('the panel with the pace is shown, "Normal" pressed', !d.getElementById('agent-panel').hidden && d.querySelector('#agent-pace [data-v="normal"]').getAttribute('aria-pressed') === 'true');
+  const world = (await ask({ query: 'world' })).answer;
+  const ids = world.atoms.map((atom) => atom.id);
+  const fragmentNames = world.fragments.map((fragment) => fragment.name);
+  note(`world: atoms ${ids.join(' ')}, fragments ${fragmentNames.join(', ')}`,
+    ids.includes('B1') && ids.includes('N1') && fragmentNames.join(',') === 'bh3_1,nh3_1' && world.charge === 0);
+  note('asking starts a paused run in the page', !!state.md && !state.md.running);
+  const pageAtStart = json(await chemsim.page());
+  note(`page(): ${short(pageAtStart)}`, pageAtStart.running === false && pageAtStart.pace === 'normal' && pageAtStart.ask_first === false);
 
-  const wrong = json(await c.intervene({ op: 'place', what: 'nowhere', at: { position_A: [0, 0, 0] } }));
-  note(`a failing action is an error and changes nothing: "${wrong.error}"`, !!wrong.error && wrong.applied === 0);
+  const distance = await ask({ query: 'distance', from: 'N1', to: 'B1' });
+  note(`a query: N1–B1 ${distance.answer?.amount?.toFixed?.(2)} ${distance.answer?.unit}, at step ${distance.at?.step}`,
+    distance.answer?.unit === 'A' && distance.answer.amount > 3 && distance.at?.step === 0);
+  const unknownAtom = await ask({ query: 'distance', from: 'X9', to: 'B1' });
+  note(`an unknown atom is refused as the engine refuses it: "${unknownAtom.error}" (${unknownAtom.consequence})`,
+    !!unknownAtom.error && unknownAtom.consequence === 'mistake');
 
-  const set = json(await c.intervene({ op: 'set', thermostat: { temperature_K: 450 } }));
-  note(`set: the page takes the thermostat over (${s.settings.temperature} K, slider ${d.getElementById('md-temp').value})`, !set.error && s.settings.temperature === 450 && d.getElementById('md-temp').value === '450');
+  // Two actions at the watching pace: each is shown as a movement.
+  const before = Array.from(state.molecule.positions);
+  const framesBefore = state.frames;
+  const startedAt = performance.now();
+  const lonePair = { lone_pair_of: 'nh3_1' };
+  const orient = { action: 'orient', what: 'nh3_1', axis: lonePair, toward: 'B1' };
+  const place = (distanceA) => ({
+    action: 'place', what: 'bh3_1', anchor: 'B1', at: { from: 'N1', along: lonePair, distance: angstrom(distanceA) },
+  });
+  const turned = await act(orient);
+  const moved = await act(place(2.4));
+  const took = performance.now() - startedAt;
+  const framesShown = state.frames - framesBefore;
+  note(`watching, each action is shown as a movement: ${framesShown} frames in ${(took / 1000).toFixed(1)} s`, framesShown > 20 && took > 2000);
+  note(`orient and place answer as the engine does: resolved to ${[turned, moved].map((reply) => reply.resolved?.map((done) => done.action).join('+')).join(', ')}`,
+    !turned.error && !moved.error && Array.isArray(moved.resolved) && Array.isArray(moved.events) && moved.at?.step === 0);
+  const closer = await ask({ query: 'distance', from: 'N1', to: 'B1' });
+  note(`B1 now ${closer.answer?.amount?.toFixed(2)} Å from N1`, Math.abs(closer.answer.amount - 2.4) < 1e-6);
+  const pageMoved = () => state.molecule.positions.some((value, index) => Math.abs(value - before[index]) > 1e-6);
+  await until(pageMoved, 5000);
+  note('the page draws the moved molecules', pageMoved());
+  note(`the feed says what the agent did: ${feedText().join(' | ')}`,
+    feedText().some((text) => /^turn nh3_1 so that the lone pair of nh3_1 points at B1/.test(text))
+      && feedText().some((text) => /^move bh3_1: B1 2\.40 Å from N1/.test(text))
+      && feedText().some((text) => /^distance N1 B1 → /.test(text)));
+  const captionElement = page.getElementById('agent-caption');
+  note(`the caption over the scene too: "${captionElement.textContent}"`, /^Agent: move bh3_1/.test(captionElement.textContent) && !captionElement.hidden);
+  note('the controls unfolded when the agent acted, "Normal" pressed',
+    page.getElementById('agent-controls').open === true && page.querySelector('#agent-pace [data-v="normal"]').getAttribute('aria-pressed') === 'true');
 
-  const stepped = json(await c.step(3));
-  note(`step(3): step ${stepped.at?.step}, running ${stepped.running}`, stepped.at?.step === 3 && stepped.running === false);
+  const journalBefore = (await journalEntries()).length;
+  const refused = await act({ action: 'place', what: 'nowhere', at: angstrom([0, 0, 0]) });
+  note(`an action that is refused changes nothing: "${refused.error}" (${refused.consequence})`,
+    !!refused.error && !!refused.consequence && (await journalEntries()).length === journalBefore);
 
-  const ran = json(await c.run({ for_fs: 20 }));
-  note(`run({ for_fs: 20 }) stops at ${ran.at?.time_fs?.toFixed(2)} fs (${ran.stopped?.why})`, ran.stopped?.why === 'for_fs' && Math.abs(ran.at.time_fs - 21.5) < 1e-6 && !ran.running);
-  note('the page shows the run paused again', !s.md.running && d.getElementById('md-run').textContent.includes('Start'));
+  const hotter = await act({ action: 'set', thermostat: { temperature: kelvin(450) } });
+  note(`set: the page takes the thermostat over (${state.settings.temperature} K, slider ${page.getElementById('md-temp').value})`,
+    !hotter.error && state.settings.temperature === 450 && page.getElementById('md-temp').value === '450');
 
-  const bonded = json(await c.run({ until_event: { type: 'bond-formed', atoms: ['B1', 'N1'] }, for_fs: 2000, wait_s: 120 }));
-  const formed = bonded.events_on_the_way?.find((e) => e.type === 'bond-formed');
-  note(`watching, the agent's run went at ${s.settings.speed} fs/s, not at full speed`, s.settings.speed === 20);
-  note(`the feed tells what was found: ${feedText().slice(-2).join(' | ')}`, feedText().some((t) => /^bond B1–N1 formed at/.test(t)));
-  note(`run until B1–N1 bonds: ${bonded.stopped?.why} at ${bonded.at?.time_fs?.toFixed(1)} fs, ${bonded.composition}`, bonded.stopped?.why === 'event' && !!formed);
+  const ran = json(await chemsim.run({ for: femtoseconds(20) }));
+  note(`run for 20 fs answers as the engine does: ${ran.steps} steps to ${ran.at?.time?.amount} fs, state ${ran.state}`,
+    ran.steps === 40 && Math.abs(ran.at.time.amount - 20) < 1e-9 && ran.from?.step === 0 && ran.state === 'ready' && Array.isArray(ran.events));
+  note('the page shows the run paused again', !state.md.running && page.getElementById('md-run').textContent.includes('Start'));
+  note(`watching, the agent's run went at ${state.settings.speed} fs/s, not at full speed`, state.settings.speed === 20);
 
-  const ev = json(await c.events(0));
-  note(`events(0): ${ev.events?.map((e) => e.type).join(', ')}; next ${ev.next}`, ev.events?.some((e) => e.type === 'bond-formed') && ev.next === ev.events.length);
+  const badRun = json(await chemsim.run({ for: 20 }));
+  note(`a run without a unit is refused: "${badRun.error}"`, badRun.consequence === 'mistake' && /unit/.test(badRun.error));
 
-  const started = json(await c.run({}));
-  note('run() without a limit answers at once, running', started.running === true && s.md.running);
-  await sleep(300);
-  const paused = json(await c.pause());
-  note(`pause(): running ${paused.running}`, paused.running === false && !s.md.running);
+  // To be told when something happens: watch for it, and run.
+  page.querySelector('#agent-pace [data-v="fast"]').click();
+  const watching = json(await chemsim.watch({
+    name: 'bonded', when: { ask: { query: 'bond', between: ['N1', 'B1'] }, is: true }, pause: true,
+  }));
+  note(`watch: waiting for ${watching.waiting_for?.join(', ')}`, watching.waiting_for?.includes('bonded'));
+  const bonded = json(await chemsim.run({ for: femtoseconds(3000) }, { wait_s: 120, speed: { unit: 'fs_per_s', amount: 0 } }));
+  const formed = bonded.events?.find((event) => event.type === 'bond-formed');
+  note(`run until N1–B1 bonds: state ${bonded.state} on ${bonded.on?.join(', ')} at ${bonded.at?.time?.amount?.toFixed(1)} fs`,
+    bonded.state === 'paused' && bonded.on?.includes('bonded') && !!formed);
+  note(`the feed tells what was found: ${feedText().slice(-3).join(' | ')}`, feedText().some((text) => /^bond (B1–N1|N1–B1) formed at/.test(text)));
+  const whilePaused = json(await chemsim.run({ for: femtoseconds(5) }));
+  note(`a paused run is not run on by an agent without resume: "${whilePaused.error}"`, whilePaused.consequence === 'not_now' && /resume/.test(whilePaused.error));
+  const resumed = json(await chemsim.resume());
+  const after = json(await chemsim.run({ for: femtoseconds(5) }));
+  note(`resume, then run: ${resumed.state}, ${after.steps} steps`, resumed.state === 'ready' && after.steps === 10);
 
-  const j = json(await c.journal());
-  const by = j.program?.steps?.map((x) => `${x.by}:${x.do.op}`) ?? [];
-  note(`journal: ${by.join(' ')}`, by.includes('ai:rotate') && by.includes('ai:translate') && by.includes('ai:set') && by.some((x) => x.startsWith('user:')));
+  const paused = json(await chemsim.pause());
+  note(`pause(): running ${paused.running}`, paused.running === false && !state.md.running);
 
-  const saved = json(await c.save_world());
-  note(`save_world: ${saved.format}, ${saved.world?.atoms?.length} atoms`, saved.format === 'chemsim-scenario/1' && saved.world?.atoms?.length === 8);
+  const authors = (await journalEntries()).map((entry) => `${entry.by}:${entry.do.action}`);
+  note(`journal: ${authors.join(' ')}`,
+    authors.includes('ai:rotate') && authors.includes('ai:translate') && authors.includes('ai:set') && authors.some((entry) => entry.startsWith('user:')));
+  const saved = json(await chemsim.save_world());
+  note(`save_world: ${saved.scenario?.format}, ${saved.scenario?.world?.atoms?.length} atoms`,
+    saved.scenario?.format === 'chemsim-scenario/1' && saved.scenario?.world?.atoms?.length === 8);
+  const engineFrame = json(await chemsim.frame());
+  note(`frame: the engine's, complete (${engineFrame.ids?.length} atoms, charge ${engineFrame.charge}, calculator ${engineFrame.calculator?.name})`,
+    engineFrame.ids?.length === 8 && engineFrame.charge === 0 && engineFrame.calculator?.name === 'GFN2-xTB' && engineFrame.orbitals === undefined);
+  const axis = (await ask({ query: 'axis_direction', axis: lonePair })).answer;
+  note(`the query axis_direction: from ${short(axis?.from)}, two_sided ${axis?.two_sided}`, axis?.direction?.length === 3 && axis.two_sided === false);
 
-  // fast: the actions are not shown as movements
-  d.querySelector('#agent-pace [data-v="fast"]').click();
-  const f0 = s.frames, t1 = performance.now();
-  json(await c.intervene({ op: 'orient', what: 'nh3', axis: 'nh3.lp', toward: 'B1' }));
-  note(`fast: an action takes ${(performance.now() - t1).toFixed(0)} ms, ${s.frames - f0} frames`, performance.now() - t1 < 1000 && s.frames - f0 <= 3);
-  note('status tells the agent the pace', json(await c.status()).pace === 'fast');
-  const tooLong = json(await c.run({ for_fs: 3000, speed: 50, wait_s: 1 }));
-  note(`a run that has not stopped in wait_s answers still_running; wait() waits on`, tooLong.still_running === true && s.md.running);
-  const waited = json(await c.wait({ wait_s: 120 }));
-  note(`wait(): stopped (${waited.stopped?.why}) at ${waited.at?.time_fs?.toFixed(0)} fs`, waited.stopped?.why === 'for_fs' && !waited.running);
+  // ---- fast: the actions are not shown as movements
+  const fastFramesBefore = state.frames;
+  const fastStartedAt = performance.now();
+  await act(orient);
+  const fastTook = performance.now() - fastStartedAt;
+  note(`fast: an action takes ${fastTook.toFixed(0)} ms, ${state.frames - fastFramesBefore} frames`, fastTook < 1000 && state.frames - fastFramesBefore <= 3);
+  note('page() tells the agent the pace', json(await chemsim.page()).pace === 'fast');
+  const tooLong = json(await chemsim.run({ for: femtoseconds(3000) }, { speed: { unit: 'fs_per_s', amount: 50 }, wait_s: 1 }));
+  note('a run that has not stopped in wait_s answers still_running', tooLong.still_running === true && state.md.running);
+  const answeredMeanwhile = await ask({ query: 'temperature' });
+  note(`a question is answered while the run goes: ${answeredMeanwhile.answer?.amount?.toFixed(0)} K`, answeredMeanwhile.answer?.unit === 'K');
+  // The person pauses it: the agent is told, with what was run.
+  page.getElementById('md-run').click();
+  const interrupted = json(await chemsim.wait({ wait_s: 60 }));
+  note(`the person pauses the run: wait() answers with what was run (${interrupted.steps} steps) and says who stopped it: "${interrupted.page?.interrupted}"`,
+    interrupted.steps > 0 && /person/.test(interrupted.page?.interrupted ?? '') && !state.md.running);
+  note('nothing more to wait for', json(await chemsim.wait()).nothing_to_wait_for === true);
 
-  // ask first: what changes the world waits for the person
-  const ask = d.getElementById('agent-ask'), button = (v) => ask.querySelector(`button[data-v="${v}"]`);
-  const press = async (v) => { const ok = await until(() => !ask.hidden && button(v), 10000); if (ok) button(v).click(); return ok; };
-  const journalLength = async () => json(await c.journal()).program.steps.length;
-  d.getElementById('agent-ask-first').click();
-  note('status tells the agent it has to ask', json(await c.status()).ask_first === true);
-  const orient = { op: 'orient', what: 'nh3', axis: 'nh3.lp', toward: 'B1' };
-  let n0 = await journalLength(), pending = c.intervene(orient);
-  await until(() => !ask.hidden);
-  note(`the card says what the agent wants: "${ask.querySelector('.title').textContent}: ${ask.querySelector('li')?.textContent}"`, /turn nh3 so that nh3\.lp points at B1/.test(ask.textContent) && button('all')?.textContent === 'Allow' && !!button('refuse') && !button('step'));
+  // ---- ask first: what changes the world waits for the person
+  const card = page.getElementById('agent-ask');
+  const button = (value) => card.querySelector(`button[data-v="${value}"]`);
+  const press = async (value) => {
+    const shown = await until(() => !card.hidden && button(value), 10000);
+    if (shown) button(value).click();
+    return shown;
+  };
+  page.getElementById('agent-ask-first').click();
+  note('page() tells the agent it has to ask', json(await chemsim.page()).ask_first === true);
+  let entriesBefore = (await journalEntries()).length;
+  let pending = chemsim.act({ do: orient });
+  await until(() => !card.hidden);
+  note(`the card says what the agent wants: "${card.querySelector('.title').textContent}: ${card.querySelector('li')?.textContent}"`,
+    /turn nh3_1 so that the lone pair of nh3_1 points at B1/.test(card.textContent) && button('all')?.textContent === 'Allow' && !!button('refuse') && !button('step'));
   await press('refuse');
   const no = json(await pending);
-  note(`refused: "${no.error}", nothing journalled, the card gone`, no.refused === true && (await journalLength()) === n0 && ask.hidden);
-  pending = c.intervene(orient);
+  note(`refused: "${no.error}", nothing journalled, the card gone`, no.refused === true && (await journalEntries()).length === entriesBefore && card.hidden);
+  pending = chemsim.act({ do: orient });
   await press('all');
   const yes = json(await pending);
-  note(`allowed: done and journalled: ${JSON.stringify(yes).slice(0, 300)}`, yes.applied === 1 && (await journalLength()) === n0 + 1);
-  pending = c.intervene(orient, { wait_s: 0.5 });
-  const later = json(await pending);
-  note('not decided within wait_s: awaiting_approval', later.awaiting_approval === true && !ask.hidden);
-  const busy = json(await c.run({ for_fs: 10 }));
-  note(`another request meanwhile is told to wait: "${busy.error}"`, /wait\(\)/.test(busy.error ?? ''));
+  note(`allowed: done and journalled: ${short(yes)}`, Array.isArray(yes.resolved) && (await journalEntries()).length === entriesBefore + 1);
+  const later = json(await chemsim.act({ do: orient }, { wait_s: 0.5 }));
+  note('not decided within wait_s: awaiting_approval', later.awaiting_approval === true && !card.hidden);
+  const busy = json(await chemsim.run({ for: femtoseconds(10) }));
+  note(`another request meanwhile is told to wait: "${busy.error}"`, /wait\(\)/.test(busy.error ?? '') && busy.consequence === 'not_now');
   await press('all');
-  const decided = json(await c.wait());
-  note(`wait() gives the answer once allowed: ${JSON.stringify(decided).slice(0, 300)}`, decided.applied === 1);
-  n0 = await journalLength();
-  const s0 = json(await c.status()).at.step;
-  pending = c.batch([
-    { do: 'observe', query: ['distance', 'N1', 'B1'] },
-    { do: 'intervene', action: { op: 'place', what: 'bh3', anchor: 'B1', at: { from: 'N1', along: 'nh3.lp', distance_A: 2.8 } } },
-    { do: 'step', n: 2 },
-    { do: 'intervene', action: orient },
-  ], { name: 'Closer, then a look' });
-  await until(() => !ask.hidden);
-  note(`a named batch: "${ask.querySelector('.title').textContent}", ${ask.querySelectorAll('li').length} steps, the look marked`, /Closer, then a look/.test(ask.querySelector('.title').textContent) && ask.querySelectorAll('li').length === 4 && ask.querySelector('li').classList.contains('look') && button('all')?.textContent === 'Run all' && !!button('step'));
+  const decided = json(await chemsim.wait());
+  note(`wait() gives the answer once allowed: ${short(decided)}`, Array.isArray(decided.resolved));
+
+  entriesBefore = (await journalEntries()).length;
+  const stepBefore = json(await chemsim.frame()).at.step;
+  pending = chemsim.batch([
+    { method: 'query', arguments: { ask: { query: 'distance', from: 'N1', to: 'B1' } } },
+    { method: 'act', arguments: { do: { action: 'thermalize', temperature: kelvin(200), seed: 5 } } },
+    { method: 'run', arguments: { for: femtoseconds(1) } },
+    { method: 'act', arguments: { do: orient } },
+  ], { name: 'Warmer, then a look' });
+  await until(() => !card.hidden);
+  note(`a named batch: "${card.querySelector('.title').textContent}", ${card.querySelectorAll('li').length} steps, the question marked`,
+    /Warmer, then a look/.test(card.querySelector('.title').textContent) && card.querySelectorAll('li').length === 4
+      && card.querySelector('li').classList.contains('look') && button('all')?.textContent === 'Run all' && !!button('step'));
   await press('step');
-  await press('allow');           // the place
-  await press('allow');           // the steps
-  await press('stop');            // not the last turn
+  await press('allow'); // the velocities
+  await press('allow'); // the run
+  await press('stop'); // not the last turn
   const stepwise = json(await pending);
-  const st3 = json(await c.status());
-  note(`step by step: ${stepwise.answers.map((a) => (a.skipped ? 'skipped' : a.error ? 'error' : 'done')).join(', ')}; "${stepwise.error}"`,
-    stepwise.refused && !stepwise.answers[0].error && stepwise.answers[1].applied === 1 && !stepwise.answers[2].error && stepwise.answers[3].skipped && st3.at.step === s0 + 2 && (await journalLength()) === n0 + 1);
-  pending = c.batch([{ do: 'intervene', action: orient }, { do: 'run', for_fs: 5 }], { name: 'Whole' });
+  const stepAfter = json(await chemsim.frame()).at.step;
+  note(`step by step: ${stepwise.answers.map((answer) => (answer.skipped ? 'skipped' : answer.error ? 'refused' : 'done')).join(', ')}; "${stepwise.error}"`,
+    stepwise.refused && !stepwise.answers[0].error && Array.isArray(stepwise.answers[1].resolved) && stepwise.answers[2].steps === 2
+      && stepwise.answers[3].skipped && stepAfter === stepBefore + 2 && (await journalEntries()).length === entriesBefore + 1);
+  pending = chemsim.batch([{ method: 'act', arguments: { do: orient } }, { method: 'run', arguments: { for: femtoseconds(5) } }], { name: 'Whole' });
   await press('all');
   const whole = json(await pending);
-  note(`a batch allowed whole runs through: ${JSON.stringify(whole).slice(0, 300)}`, !whole.error && whole.answers[1].stopped?.why === 'for_fs');
-  d.getElementById('agent-ask-first').click();
-  const free = json(await c.intervene(orient));
-  note(`without ask first nothing waits: ${JSON.stringify(free).slice(0, 300)}`, free.applied === 1 && ask.hidden);
-  // add and remove: the page rebuilds its scene from the world
-  const lib = json(await c.molecules());
-  note(`molecules(): ${lib.molecules?.length} in the library, h2o among them`, lib.molecules?.some((m) => m.key === 'h2o' && m.formula));
-  const added = json(await c.intervene({ op: 'add', molecule: 'h2o' }));
-  const stA = json(await c.status());
-  await until(() => s.molecule.elements.length === 11);
-  note(`add h2o with nothing else given: ${added.results?.[0]?.report?.fragment}, ${stA.atoms?.join(' ')}; ${stA.composition}`,
-    added.applied === 1 && stA.atoms.length === 11 && stA.atoms.includes('O1') && stA.atoms.includes('H7') && stA.fragments.some((f) => f.name === 'h2o'));
-  note(`the page took the new scene: ${s.molecule.elements.length} atoms, ${s.molecule.parts.join(', ')}, ${d.querySelectorAll('#labels span').length} labels, one colour for three fragments`,
-    s.molecule.elements.length === 11 && s.molecule.parts.includes('h2o') && s.molecule.nFragments === 1 && s.md.extent > 0);
-  await until(() => s.result?.nao > 0 && s.molecule.positions.length === 33);
-  const ranA = json(await c.run({ for_fs: 5 }));
-  note(`a run goes on with the water: ${ranA.at?.time_fs?.toFixed(1)} fs, ${s.molecule.positions.length / 3} atoms drawn`, ranA.stopped?.why === 'for_fs' && s.molecule.positions.length === 33 && !ranA.error);
-  const far = json(await c.intervene({ op: 'add', molecule: 'h2', as: 'far', center_A: [25, 0, 0] }));
-  note(`added beyond the wall: the wall grows to ${far.results?.[0]?.wall_grown_A?.toFixed(1)} Å, the page too (${(s.md.wallRadius * 0.529177).toFixed(1)} Å)`,
-    far.applied === 1 && far.results[0].wall_grown_A > 25 && Math.abs(s.md.wallRadius * 0.529177210903 - far.results[0].wall_grown_A) < 1e-6);
-  const gone = json(await c.intervene([{ op: 'remove', what: 'far' }, { op: 'remove', what: 'h2o' }]));
-  await until(() => s.molecule.elements.length === 8);
-  note(`remove them again: ${json(await c.status()).composition}; the page has ${s.molecule.elements.length} atoms, two colours again`, gone.applied === 2 && s.molecule.elements.length === 8 && s.molecule.nFragments === 2 && !d.querySelector('.two-only').hidden);
-  const radical = json(await c.intervene({ op: 'remove', what: 'H1' }));
-  await until(() => s.molecule.elements.length === 7);
-  const stR = json(await c.status());
-  note(`remove one H: charge ${stR.charge}, unpaired ${stR.unpaired} (the page: ${s.unpaired})`, radical.applied === 1 && stR.unpaired % 2 === 1 && s.unpaired === stR.unpaired && s.molecule.elements.length === 7);
-  const reuse = json(await c.intervene({ op: 'add', molecule: { atoms: [{ element: 'H', position_A: [0, 0, 0] }] }, ids: ['H1'], center_A: [0, 0, 8] }));
-  note(`an id is never reused: "${reuse.error}"`, !!reuse.error && reuse.applied === 0);
-  const j2 = json(await c.journal()).program.steps.map((x) => `${x.by}:${x.do.op}`);
-  note(`journal: ${j2.slice(-6).join(' ')}`, j2.includes('ai:add') && j2.includes('ai:remove') && j2.includes('auto:set'));
-  // molecules from SMILES and from PubChem (PubChem played back: its answers as in tests/smiles.test.mjs)
-  d.querySelector('#agent-pace [data-v="fast"]').click();
+  note(`a batch allowed whole runs through: ${short(whole)}`, !whole.error && whole.answers[1].steps === 10 && whole.answers[1].method === 'run');
+  page.getElementById('agent-ask-first').click();
+  const free = await act(orient);
+  note('without ask first nothing waits', Array.isArray(free.resolved) && card.hidden);
+
+  // ---- molecules: built and relaxed by the page, added by the engine
+  const library = json(await chemsim.molecules());
+  note(`molecules(): ${library.molecules?.length} in the library, h2o among them`, library.molecules?.some((entry) => entry.key === 'h2o' && entry.formula));
+  const water = json(await chemsim.build('h2o'));
+  note(`build from the library: ${water.formula}, ${water.molecule?.elements?.length} atoms, as add takes it`,
+    water.molecule?.elements?.join('') === 'OHH' && water.molecule.positions?.unit === 'A' && water.molecule.charge === 0 && water.source === 'library');
+  const added = await act({ action: 'add', molecule: water.molecule, center: angstrom([0, 6, 0]) });
+  await until(() => state.molecule.elements.length === 11);
+  const worldWithWater = (await ask({ query: 'world' })).answer;
+  note(`add: the engine names the fragment ${added.report?.fragment} and the atoms ${added.report?.atoms?.join(' ')}`,
+    added.report?.fragment === 'h2o_1' && added.report.atoms.includes('O1') && added.report.atoms.includes('H7') && worldWithWater.atoms.length === 11);
+  note(`the page took the new scene: ${state.molecule.elements.length} atoms, ${state.molecule.parts.join(', ')}, ${page.querySelectorAll('#labels span').length} labels, one colour for three fragments`,
+    state.molecule.elements.length === 11 && state.molecule.parts.includes('h2o_1') && state.molecule.nFragments === 1 && state.md.extent > 0);
+  await until(() => state.result?.nao > 0 && state.molecule.positions.length === 33);
+  const withWater = json(await chemsim.run({ for: femtoseconds(5) }));
+  note(`a run goes on with the water: ${withWater.steps} steps, ${state.molecule.positions.length / 3} atoms drawn`, withWater.steps === 10 && state.molecule.positions.length === 33);
+
+  const hydrogen = json(await chemsim.build('h2'));
+  const far = await act({ action: 'add', molecule: hydrogen.molecule, as: 'far', center: angstrom([25, 0, 0]) });
+  const grownTo = far.page?.wall_grown_to;
+  note(`added beyond the wall: the wall grows to ${grownTo?.amount?.toFixed(1)} ${grownTo?.unit}, the page too (${state.md.wallRadius.toFixed(1)} bohr)`,
+    !far.error && grownTo?.unit === 'bohr' && grownTo.amount * BOHR_ANGSTROM > 25 && Math.abs(state.md.wallRadius - grownTo.amount) < 1e-9);
+  await act({ action: 'remove', what: 'far', charge: 0 });
+  const waterGone = await act({ action: 'remove', what: 'h2o_1', charge: 0 });
+  await until(() => state.molecule.elements.length === 8);
+  note(`remove them again: the page has ${state.molecule.elements.length} atoms, two colours again`,
+    !waterGone.error && state.molecule.elements.length === 8 && state.molecule.nFragments === 2 && !page.querySelector('.two-only').hidden);
+  const radical = await act({ action: 'remove', what: 'H1', charge: 0 });
+  await until(() => state.molecule.elements.length === 7);
+  note(`remove one H: the world has ${radical.report?.world_unpaired} unpaired electron (the page: ${state.unpaired})`,
+    radical.report?.world_unpaired === 1 && state.unpaired === 1 && state.molecule.elements.length === 7);
+  const authorsNow = (await journalEntries()).map((entry) => `${entry.by}:${entry.do.action}`);
+  note(`journal: ${authorsNow.slice(-6).join(' ')}`,
+    authorsNow.includes('ai:add_atoms') && authorsNow.includes('ai:remove_atoms') && authorsNow.includes('auto:set'));
+
+  // SMILES and PubChem. PubChem is played back: its answers as in tests/smiles.test.mjs.
   const record = await (await fetch('/tests/cases/pubchem-ethanol-3d.json')).json();
-  const pub = {
+  const pubchemAnswers = {
     'name/ethanol/property/Title,SMILES/JSON': [200, { PropertyTable: { Properties: [{ CID: 702, SMILES: 'CCO', Title: 'Ethanol' }] } }],
     'cid/702/record/JSON?record_type=3d': [200, record],
     'name/qwertyzzz/property/Title,SMILES/JSON': [404, { Fault: { Code: 'PUGREST.NotFound' } }],
   };
-  const pubAsked = [], realFetch = w.fetch;
-  w.fetch = async (url, o) => {
-    if (!String(url).startsWith('https://pubchem.ncbi.nlm.nih.gov/')) return realFetch(url, o);
+  const pubchemAsked = [];
+  const realFetch = appWindow.fetch;
+  appWindow.fetch = async (url, options) => {
+    if (!String(url).startsWith('https://pubchem.ncbi.nlm.nih.gov/')) return realFetch(url, options);
     const path = String(url).replace('https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/', '');
-    pubAsked.push(path);
-    const [status, body] = pub[path] ?? [500, {}];
+    pubchemAsked.push(path);
+    const [status, body] = pubchemAnswers[path] ?? [500, {}];
     return { status, ok: status === 200, json: async () => body };
   };
-  const options0 = d.getElementById('mol').options.length, saved0 = w.localStorage.length;
-  const acetic = json(await c.build({ smiles: 'CC(=O)O' }));
-  note(`build from SMILES: ${acetic.formula}, ${acetic.atoms?.length} atoms, relaxed in ${acetic.relaxed?.steps} steps`, acetic.formula === 'CH₃COOH' && acetic.atoms.length === 8 && acetic.relaxed?.converged && acetic.source?.smiles === 'CC(=O)O');
-  const eth = json(await c.build({ pubchem: 'ethanol' }));
-  note(`build from PubChem: ${eth.name} (CID ${eth.source?.pubchem_cid}, ${eth.source?.geometry}), ${eth.formula}, relaxed`, eth.name === 'Ethanol' && eth.source?.pubchem_cid === 702 && eth.formula === 'C₂H₅OH' && eth.relaxed?.converged);
-  const n1 = pubAsked.length, eth2 = json(await c.build({ pubchem: 'Ethanol' }));
-  note('asked again, PubChem is not asked again', pubAsked.length === n1 && eth2.name === 'Ethanol');
-  const co2 = json(await c.intervene({ op: 'add', molecule: { smiles: 'O=C=O' }, center_A: [0, 0, 7] }));
-  await until(() => s.molecule.elements.length === 10);
-  note(`add from SMILES: ${co2.results?.[0]?.built?.name} as ${co2.results?.[0]?.report?.fragment}, the page has ${s.molecule.elements.length} atoms`, co2.applied === 1 && co2.results[0].report?.fragment === 'co2' && co2.results[0].built?.relaxed?.converged && s.molecule.elements.length === 10);
-  const ethA = json(await c.intervene({ op: 'add', molecule: { pubchem: 'ethanol' }, as: 'etoh', center_A: [0, 0, -7] }));
-  note(`add from PubChem: ${ethA.results?.[0]?.built?.name}, fragment ${ethA.results?.[0]?.report?.fragment}`, ethA.applied === 1 && ethA.results[0].report?.fragment === 'etoh');
-  const none = json(await c.intervene({ op: 'add', molecule: { pubchem: 'qwertyzzz' } }));
-  note(`a compound PubChem does not know: "${none.error}"`, /knows no compound/.test(none.error ?? '') && none.applied === 0);
-  const badS = json(await c.intervene({ op: 'add', molecule: { smiles: 'C1CC(' } }));
-  note(`bad SMILES: "${badS.error}"`, !!badS.error && badS.applied === 0);
-  const badM = json(await c.intervene({ op: 'add', molecule: 'unobtainium' }));
-  note(`neither a key nor a form: "${badM.error}"`, /smiles/.test(badM.error ?? '') && badM.applied === 0);
-  note('nothing was saved under "My molecules"', d.getElementById('mol').options.length === options0 && w.localStorage.length === saved0);
-  w.fetch = realFetch;
-  json(await c.intervene([{ op: 'remove', what: 'etoh' }, { op: 'remove', what: 'piece of C1' }]));
+  const optionsBefore = page.getElementById('mol').options.length;
+  const storedBefore = appWindow.localStorage.length;
 
-  d.querySelector('#agent-pace [data-v="slow"]').click();
-  note('three paces, slow pressed now', d.querySelectorAll('#agent-pace button').length === 3 && d.querySelector('#agent-pace [data-v="slow"]').getAttribute('aria-pressed') === 'true' && json(await c.status()).pace === 'slow');
-  d.querySelector('#agent-pace [data-v="normal"]').click();
+  const acetic = json(await chemsim.build({ smiles: 'CC(=O)O' }, { wait_s: 120 }));
+  note(`build from SMILES: ${acetic.formula}, ${acetic.molecule?.elements?.length} atoms, relaxed in ${acetic.relaxed?.steps} steps`,
+    acetic.formula === 'CH₃COOH' && acetic.molecule.elements.length === 8 && acetic.relaxed?.converged && acetic.source?.smiles === 'CC(=O)O');
+  const ethanol = json(await chemsim.build({ pubchem: 'ethanol' }, { wait_s: 120 }));
+  note(`build from PubChem: ${ethanol.molecule?.name} (CID ${ethanol.source?.pubchem_cid}, ${ethanol.source?.geometry}), ${ethanol.formula}, relaxed`,
+    ethanol.molecule?.name === 'Ethanol' && ethanol.source?.pubchem_cid === 702 && ethanol.formula === 'C₂H₅OH' && ethanol.relaxed?.converged);
+  const askedBefore = pubchemAsked.length;
+  const ethanolAgain = json(await chemsim.build({ pubchem: 'Ethanol' }));
+  note('asked again, PubChem is not asked again', pubchemAsked.length === askedBefore && ethanolAgain.molecule?.name === 'Ethanol');
+  const ethanolAdded = await act({ action: 'add', molecule: ethanol.molecule, as: 'etoh', center: angstrom([0, 0, -7]) });
+  await until(() => state.molecule.elements.length === 16);
+  note(`the built molecule goes into an add as it is: fragment ${ethanolAdded.report?.fragment}, the page has ${state.molecule.elements.length} atoms`,
+    ethanolAdded.report?.fragment === 'etoh' && state.molecule.elements.length === 16);
+  const unknownCompound = json(await chemsim.build({ pubchem: 'qwertyzzz' }));
+  note(`a compound PubChem does not know: "${unknownCompound.error}"`, /knows no compound/.test(unknownCompound.error ?? ''));
+  const badSmiles = json(await chemsim.build({ smiles: 'C1CC(' }));
+  note(`bad SMILES: "${badSmiles.error}"`, !!badSmiles.error && badSmiles.consequence === 'mistake');
+  const noSuchKey = json(await chemsim.build('unobtainium'));
+  note(`neither a key nor a form: "${noSuchKey.error}"`, /smiles/.test(noSuchKey.error ?? ''));
+  note('nothing was saved under "My molecules"', page.getElementById('mol').options.length === optionsBefore && appWindow.localStorage.length === storedBefore);
+  appWindow.fetch = realFetch;
+  await act({ action: 'remove', what: 'etoh', charge: 0 });
 
-  // a whole experiment in one call: each request sees what the ones before it did
-  const b = json(await c.batch([
-    { do: 'intervene', actions: [{ op: 'thermalize', temperature_K: 100, seed: 3 }, { op: 'set', thermostat: { temperature_K: 100 } }] },
-    { do: 'step', n: 2 },
-    { do: 'observe', queries: [['distance', 'N1', 'B1'], ['composition']] },
-    { do: 'observe', query: ['temperature'] },
-    { do: 'status' },
+  // relax: a molecule off its minimum comes back at it, and the world is not touched
+  const stretched = structuredClone(water.molecule);
+  stretched.positions.amount = stretched.positions.amount.map((atom) => atom.map((part) => 1.1 * part));
+  const stepBeforeRelax = json(await chemsim.frame()).at.step;
+  const atRest = json(await chemsim.relax(stretched, { wait_s: 60 }));
+  const hydrogenOf = (molecule) => Math.hypot(...molecule.positions.amount[1].map((part, axis) => part - molecule.positions.amount[0][axis]));
+  note(`relax: converged in ${atRest.steps} steps, O–H ${hydrogenOf(stretched).toFixed(3)} → ${hydrogenOf(atRest.molecule).toFixed(3)} Å, ${atRest.energy?.amount?.toFixed(5)} ${atRest.energy?.unit}`,
+    atRest.converged === true && Math.abs(hydrogenOf(atRest.molecule) - hydrogenOf(water.molecule)) < 2e-3 && atRest.energy?.unit === 'Eh'
+      && json(await chemsim.frame()).at.step === stepBeforeRelax);
+  const notAMolecule = json(await chemsim.relax({ elements: ['Xx'], positions: angstrom([[0, 0, 0]]), charge: 0 }));
+  note(`relax of what is no molecule: "${notAMolecule.error}"`, notAMolecule.consequence === 'mistake');
+
+  page.querySelector('#agent-pace [data-v="slow"]').click();
+  note('three paces, slow pressed now',
+    page.querySelectorAll('#agent-pace button').length === 3 && page.querySelector('#agent-pace [data-v="slow"]').getAttribute('aria-pressed') === 'true'
+      && json(await chemsim.page()).pace === 'slow');
+  page.querySelector('#agent-pace [data-v="normal"]').click();
+
+  // ---- a whole experiment in one call: each request sees what the ones before it did
+  const experiment = json(await chemsim.batch([
+    { method: 'act', arguments: { do: { action: 'thermalize', temperature: kelvin(100), seed: 3 } } },
+    { method: 'act', arguments: { do: { action: 'set', thermostat: { temperature: kelvin(100) } } } },
+    { method: 'run', arguments: { for: femtoseconds(1) } },
+    { method: 'query', arguments: { ask: { query: 'composition' } } },
+    { method: 'query', arguments: { ask: { query: 'temperature' } } },
+    { method: 'page' },
   ]));
-  const steps = b.answers?.map((a) => a.do).join(', ');
-  note(`batch: ${steps}; step ${b.answers?.[4]?.at?.step}, ${b.answers?.[2]?.answers?.[1]?.answer}, T ${b.answers?.[3]?.answer?.toFixed?.(0)} K`,
-    !b.error && b.answers?.length === 5 && b.answers[1].at.step === b.answers[4].at.step && b.answers[2].answers.length === 2 && typeof b.answers[3].answer === 'number' && s.settings.temperature === 100);
-  const at0 = b.answers?.[4]?.at?.step;
-  const bad2 = json(await c.batch([{ do: 'observe', query: ['energy'] }, { do: 'intervene', action: { op: 'place', what: 'nowhere', at: { position_A: [0, 0, 0] } } }, { do: 'step', n: 5 }]));
-  const st2 = json(await c.status());
-  note(`a failure ends the batch: "${bad2.error}"; the step after it skipped`, !!bad2.error && !bad2.answers[0].error && bad2.answers[1].error && bad2.answers[2].skipped && st2.at.step === at0);
-  const on = json(await c.batch([{ do: 'frobnicate' }, { do: 'observe', query: ['energy'] }], { keep_going: true }));
-  note(`keep_going goes past an unknown request: "${on.answers?.[0]?.error}"`, on.answers?.[0]?.error && !on.answers?.[1]?.error && on.answers?.[1]?.answer);
-  note('batch of something other than a list is an error', !!json(await c.batch({ do: 'status' })).error);
+  note(`batch: ${experiment.answers?.map((answer) => answer.method).join(', ')}; ${experiment.answers?.[3]?.answer}, T ${experiment.answers?.[4]?.answer?.amount?.toFixed?.(0)} K`,
+    !experiment.error && experiment.answers?.length === 6 && experiment.answers[2].steps === 2 && typeof experiment.answers[3].answer === 'string'
+      && experiment.answers[4].answer.unit === 'K' && experiment.answers[5].pace === 'normal' && state.settings.temperature === 100);
+  const stepBeforeBad = json(await chemsim.frame()).at.step;
+  const badBatch = json(await chemsim.batch([
+    { method: 'query', arguments: { ask: { query: 'energy' } } },
+    { method: 'act', arguments: { do: { action: 'place', what: 'nowhere', at: angstrom([0, 0, 0]) } } },
+    { method: 'run', arguments: { for: femtoseconds(5) } },
+  ]));
+  note(`a refusal ends the batch: "${badBatch.error}"; the run after it skipped`,
+    !!badBatch.error && !badBatch.answers[0].error && !!badBatch.answers[1].error && badBatch.answers[2].skipped && json(await chemsim.frame()).at.step === stepBeforeBad);
+  const pastUnknown = json(await chemsim.batch([{ method: 'frobnicate' }, { method: 'query', arguments: { ask: { query: 'energy' } } }], { keep_going: true }));
+  note(`keep_going goes past an unknown request: "${pastUnknown.answers?.[0]?.error}"`, !!pastUnknown.answers?.[0]?.error && !!pastUnknown.answers?.[1]?.answer?.total);
+  note('batch of something other than a list is refused', !!json(await chemsim.batch({ method: 'page' })).error);
 
-  // the camera
+  // ---- the camera
   {
     const { project } = await import('/app/src/render/fog.js');
-    const ids = json(await c.status()).atoms, iN = ids.indexOf('N1'), iB = ids.indexOf('B1');
-    const pos = () => s.molecule.positions, at = (i) => [0, 1, 2].map((k) => pos()[3 * i + k]);
-    const v0 = json(await c.view());
-    note(`view(): yaw ${v0.yaw_deg?.toFixed(0)}°, ${v0.distance_A?.toFixed(1)} Å away, the agent may move it`, typeof v0.yaw_deg === 'number' && v0.agent_may_move === true && v0.moved_by_person === false);
-    const t0 = performance.now();
-    const side = json(await c.look({ at: 'mid N1 B1', side: ['N1', 'B1'], fit: ['nh3', 'bh3'] }));
-    const took = performance.now() - t0, nb = at(iB).map((v, k) => v - at(iN)[k]), nbl = Math.hypot(...nb), mid = at(iN).map((v, k) => (v + at(iB)[k]) / 2);
-    const tg = c.pageView.camera.target, off = Math.hypot(...tg.map((v, k) => v - mid[k]));
-    note(`look at mid N1 B1 from the side: ${(took / 1000).toFixed(1)} s of movement, direction·bond ${(side.direction.reduce((t, v, k) => t + v * nb[k], 0) / nbl).toExponential(1)}, aimed ${off.toExponential(1)} bohr off, following ${side.looking_at?.following}`,
-      took > 500 && Math.abs(side.direction.reduce((t, v, k) => t + v * nb[k], 0) / nbl) < 1e-6 && off < 1e-3 && side.looking_at?.following === 'mid N1 B1');
-    const cv = d.getElementById('view'), W = cv.clientWidth, H = cv.clientHeight;
-    const inside = Array.from({ length: pos().length / 3 }, (_, i) => project(at(i), c.pageView.camera, W, H)).every(([x, y]) => x > 0 && x < W && y > 0 && y < H);
-    note(`fit: every nucleus of nh3 and bh3 in the picture (${(side.visible_height_A).toFixed(1)} Å high)`, inside);
-    note('the panel says what the camera follows', !d.getElementById('agent-focus').hidden && d.getElementById('agent-focus-what').textContent === 'mid N1 B1');
-    d.querySelector('#agent-pace [data-v="fast"]').click();
-    json(await c.intervene({ op: 'push', what: 'nh3', toward: 'bh3', energy_kcal_mol: 3 }));
-    json(await c.run({ for_fs: 40, speed: 0 }));
+    const present = (await ask({ query: 'world' })).answer.atoms.map((atom) => atom.id);
+    const nitrogen = present.indexOf('N1');
+    const boron = present.indexOf('B1');
+    const positions = () => state.molecule.positions;
+    const atomAt = (place) => [0, 1, 2].map((axis) => positions()[3 * place + axis]);
+    const middle = () => atomAt(nitrogen).map((part, axis) => (part + atomAt(boron)[axis]) / 2);
+    const cameraTarget = () => chemsim.pageView.camera.target;
+    const off = (point) => Math.hypot(...cameraTarget().map((part, axis) => part - point[axis]));
+
+    const viewAtStart = json(await chemsim.view());
+    note(`view(): yaw ${viewAtStart.yaw?.amount?.toFixed(0)}°, ${viewAtStart.distance?.amount?.toFixed(1)} ${viewAtStart.distance?.unit} away, the agent may move it`,
+      viewAtStart.yaw?.unit === 'deg' && viewAtStart.distance?.unit === 'A' && viewAtStart.agent_may_move === true && viewAtStart.moved_by_person === false);
+
+    const lookStartedAt = performance.now();
+    const bond = { from: 'N1', to: 'B1' };
+    const fromTheSide = json(await chemsim.look({ at: { middle_of: ['N1', 'B1'] }, side: bond, fit: ['nh3_1', 'bh3_1'] }));
+    const lookTook = performance.now() - lookStartedAt;
+    const alongBond = atomAt(boron).map((part, axis) => part - atomAt(nitrogen)[axis]);
+    const bondLength = Math.hypot(...alongBond);
+    const directionAlongBond = fromTheSide.direction.reduce((sum, part, axis) => sum + part * alongBond[axis], 0) / bondLength;
+    note(`look at the middle of N1 and B1 from the side: ${(lookTook / 1000).toFixed(1)} s of movement, direction·bond ${directionAlongBond.toExponential(1)}, aimed ${off(middle()).toExponential(1)} bohr off, following ${fromTheSide.looking_at?.following}`,
+      lookTook > 500 && Math.abs(directionAlongBond) < 1e-6 && off(middle()) < 1e-3 && fromTheSide.looking_at?.following === 'the middle of N1 and B1');
+    const canvas = page.getElementById('view');
+    const width = canvas.clientWidth;
+    const height = canvas.clientHeight;
+    const projected = Array.from({ length: positions().length / 3 }, (_, place) => project(atomAt(place), chemsim.pageView.camera, width, height));
+    const allInside = projected.every(([x, y]) => x > 0 && x < width && y > 0 && y < height);
+    note(`fit: every nucleus of nh3_1 and bh3_1 in the picture (${fromTheSide.visible_height.amount.toFixed(1)} Å high)`, allInside);
+    note('the panel says what the camera follows',
+      !page.getElementById('agent-focus').hidden && page.getElementById('agent-focus-what').textContent === 'the middle of N1 and B1');
+
+    page.querySelector('#agent-pace [data-v="fast"]').click();
+    await act({ action: 'push', what: 'nh3_1', toward: 'bh3_1', energy: { unit: 'kcal_mol', amount: 3 } });
+    json(await chemsim.run({ for: femtoseconds(40) }, { speed: { unit: 'fs_per_s', amount: 0 } }));
     await sleep(800);
-    const mid2 = at(iN).map((v, k) => (v + at(iB)[k]) / 2), off2 = Math.hypot(...c.pageView.camera.target.map((v, k) => v - mid2[k]));
-    note(`while the run goes the view follows the middle of N1–B1: ${off2.toExponential(1)} bohr off after it`, off2 < 0.05);
-    const yp = json(await c.look({ yaw_deg: 30, pitch_deg: 10, distance_A: 12 }));
-    note(`yaw, pitch, distance: ${yp.yaw_deg?.toFixed(3)}°, ${yp.pitch_deg?.toFixed(3)}°, ${yp.distance_A?.toFixed(3)} Å`, Math.abs(yp.yaw_deg - 30) < 1e-6 && Math.abs(yp.pitch_deg - 10) < 1e-6 && Math.abs(yp.distance_A - 12) < 1e-6);
-    const along = json(await c.look({ at: 'N1', along: 'nh3.lp' }));
-    note(`along nh3.lp at N1: following ${along.looking_at?.following}`, !along.error && along.looking_at?.following === 'N1');
-    const bad = json(await c.look({ at: 'X9' }));
-    note(`an unknown atom: "${bad.error}"`, !!bad.error);
-    cv.dispatchEvent(new w.WheelEvent('wheel', { deltaY: 100, bubbles: true, cancelable: true }));
-    note('the person zooms: view() tells the agent', json(await c.view()).moved_by_person === true);
-    d.querySelector('#agent-pace [data-v="slow"]').click();
-    const t1 = performance.now(), going = c.look({ yaw_deg: 120 });
+    note(`while the run goes the view follows the middle of N1–B1: ${off(middle()).toExponential(1)} bohr off after it`, off(middle()) < 0.05);
+
+    const set = json(await chemsim.look({ yaw: { unit: 'deg', amount: 30 }, pitch: { unit: 'deg', amount: 10 }, distance: angstrom(12) }));
+    note(`yaw, pitch, distance: ${set.yaw?.amount?.toFixed(3)}°, ${set.pitch?.amount?.toFixed(3)}°, ${set.distance?.amount?.toFixed(3)} Å`,
+      Math.abs(set.yaw.amount - 30) < 1e-6 && Math.abs(set.pitch.amount - 10) < 1e-6 && Math.abs(set.distance.amount - 12) < 1e-6);
+    const alongLonePair = json(await chemsim.look({ at: 'N1', along: lonePair }));
+    const lonePairNow = (await ask({ query: 'axis_direction', axis: lonePair })).answer.direction;
+    const alongIt = alongLonePair.direction?.reduce((sum, part, axis) => sum + part * lonePairNow[axis], 0);
+    note(`along the lone pair of nh3_1 at N1: following ${alongLonePair.looking_at?.following}, direction·axis ${alongIt?.toFixed(6)}`,
+      !alongLonePair.error && alongLonePair.looking_at?.following === 'N1' && Math.abs(alongIt - 1) < 1e-6);
+    const unknown = json(await chemsim.look({ at: 'X9' }));
+    note(`an unknown atom is refused by the engine: "${unknown.error}"`, !!unknown.error && unknown.consequence === 'mistake');
+    const misspelled = json(await chemsim.look({ att: 'N1' }));
+    note(`a misspelled field is refused: "${misspelled.error}"`, /unknown field/.test(misspelled.error ?? ''));
+
+    canvas.dispatchEvent(new appWindow.WheelEvent('wheel', { deltaY: 100, bubbles: true, cancelable: true }));
+    note('the person zooms: view() tells the agent', json(await chemsim.view()).moved_by_person === true);
+    page.querySelector('#agent-pace [data-v="slow"]').click();
+    const turnStartedAt = performance.now();
+    const going = chemsim.look({ yaw: { unit: 'deg', amount: 120 } });
     await sleep(200);
-    cv.dispatchEvent(new w.WheelEvent('wheel', { deltaY: -50, bubbles: true, cancelable: true }));
+    canvas.dispatchEvent(new appWindow.WheelEvent('wheel', { deltaY: -50, bubbles: true, cancelable: true }));
     await going;
-    note(`the person's hand stops the agent's movement: answered in ${(performance.now() - t1).toFixed(0)} ms of ${(1.5 * 1500)}`, performance.now() - t1 < 1500);
-    d.querySelector('#agent-pace [data-v="normal"]').click();
-    d.getElementById('agent-camera').click();
-    const no = json(await c.look({ yaw_deg: 0 }));
-    note(`"Agent may move the camera" off: "${no.error}"`, !!no.error && json(await c.view()).agent_may_move === false);
-    d.getElementById('agent-camera').click();
-    d.getElementById('agent-release').click();
-    await until(() => Math.hypot(...c.pageView.camera.target) < 1e-3, 5000);
-    note('Release: the view glides back to the middle of the scene', d.getElementById('agent-focus').hidden && Math.hypot(...c.pageView.camera.target) < 1e-3);
+    note(`the person's hand stops the agent's movement: answered in ${(performance.now() - turnStartedAt).toFixed(0)} ms of ${1.5 * 1500}`, performance.now() - turnStartedAt < 1500);
+    page.querySelector('#agent-pace [data-v="normal"]').click();
+    page.getElementById('agent-camera').click();
+    const notAllowed = json(await chemsim.look({ yaw: { unit: 'deg', amount: 0 } }));
+    note(`"Agent may move the camera" off: "${notAllowed.error}"`, !!notAllowed.error && json(await chemsim.view()).agent_may_move === false);
+    page.getElementById('agent-camera').click();
+    page.getElementById('agent-release').click();
+    await until(() => Math.hypot(...cameraTarget()) < 1e-3, 5000);
+    note('Release: the view glides back to the middle of the scene', page.getElementById('agent-focus').hidden && Math.hypot(...cameraTarget()) < 1e-3);
   }
 
-  // the person changes the scene while an agent waits for its run
-  const waiting = c.run({ for_fs: 100000, speed: 5 });
-  await sleep(300);
-  d.getElementById('md-reset').click();
-  const cut = json(await waiting);
-  note(`a reset while the agent waits answers it: "${cut.error}"`, !!cut.error);
-  note('Reset puts the view back on the middle of the scene', (c.pageView.camera.target ?? [0, 0, 0]).every((v) => v === 0));
+  // ---- the same functions as tools of the browser (WebMCP)
+  {
+    const inThisBrowser = json(await chemsim.webmcp.registered);
+    note(`this browser ${inThisBrowser.registeredWith ? `takes tools through ${inThisBrowser.registeredWith}: ${inThisBrowser.tools.length} registered` : 'has no WebMCP: nothing was registered, and nothing broke'}`,
+      inThisBrowser.failed.length === 0 && (inThisBrowser.registeredWith === null ? inThisBrowser.tools.length === 0 : inThisBrowser.tools.length === 23));
+    // A stand-in for a browser that takes tools: it keeps what it is given.
+    const taken = [];
+    const standIn = { registerTool: async (tool, options) => { taken.push({ tool, options }); } };
+    const given = await chemsim.webmcp.registerWith(standIn);
+    const toolNamed = (name) => taken.find((one) => one.tool.name === name)?.tool;
+    note(`a browser that takes tools is given ${given.tools.length}: the thirteen of the engine and the ten of the page`,
+      given.tools.length === 23 && given.failed.length === 0 && ['query', 'act', 'run', 'describe', 'help', 'look', 'build', 'batch'].every(toolNamed));
+    note('each comes with a description and the schema of its arguments, in the fields of every draft of WebMCP',
+      taken.every(({ tool, options }) => tool.description.length > 10 && tool.inputSchema?.type === 'object' && typeof tool.execute === 'function'
+        && tool.naturalLanguageProperties?.inputSchema === tool.inputSchema && tool.naturalLanguageProperties.outputSchema && options.signal instanceof appWindow.AbortSignal));
+    note('the schema of an engine tool is the one its MCP server gives', toolNamed('run').inputSchema.required?.join() === 'for' && /pace the person can watch/.test(toolNamed('run').description));
+    const asked = JSON.parse(await toolNamed('query').execute({ ask: { query: 'composition' } }));
+    note(`a tool called by the browser answers JSON text, through the page: composition ${asked.answer}`, typeof asked.answer === 'string' && feedText().some((text) => /^composition → /.test(text)));
+    const seen = JSON.parse(await toolNamed('view').execute({}));
+    const builtByTool = JSON.parse(await toolNamed('build').execute({ what: 'h2' }));
+    note('the tools of the page work the same: view and build', seen.agent_may_move === true && builtByTool.molecule?.elements?.join('') === 'HH');
+    const refusedByTool = JSON.parse(await toolNamed('query').execute({ ask: { query: 'distance', from: 'X9', to: 'B1' } }));
+    note('a refusal comes back as an answer, not as an exception', refusedByTool.consequence === 'mistake');
+  }
 
-  await report('agent-check.png', c.snapshot());
-} catch (e) {
-  note(`exception: ${e.stack || e}`, false);
+  // ---- start: an agent loads a scenario of its own, and the page shows that world
+  page.querySelector('#agent-pace [data-v="fast"]').click();
+  const example = await (await fetch('/engine/core/examples/bh3-nh3.json')).json();
+  const loaded = json(await chemsim.start({ scenario: example }));
+  await until(() => state.molecule.elements.length === 8 && state.molecule.parts.includes('nh3'));
+  note(`start: the engine's example scenario is loaded (${loaded.world?.fragments?.map((fragment) => fragment.name).join(', ')}), and the page shows its ${state.molecule.elements.length} atoms`,
+    loaded.started === true && state.molecule.elements.length === 8 && state.molecule.parts.join(',') === 'nh3,bh3' && state.molecule.nFragments === 2);
+  const exampleRun = json(await chemsim.run({ for: femtoseconds(2) }, { speed: { unit: 'fs_per_s', amount: 0 } }));
+  note(`the loaded world runs in the page: ${exampleRun.steps} steps`, exampleRun.steps === 4 && Math.abs(state.md.time - 2) < 1e-9);
+  const refusedScenario = json(await chemsim.start({ scenario: { format: 'chemsim-scenario/1' } }));
+  note(`a scenario that is refused leaves the world as it was: "${refusedScenario.error}"`,
+    !!refusedScenario.error && json(await chemsim.frame()).at.step === 4);
+
+  // ---- the person changes the scene while an agent waits for its run
+  const waiting = chemsim.run({ for: femtoseconds(100000) }, { speed: { unit: 'fs_per_s', amount: 5 } });
+  await sleep(300);
+  page.getElementById('md-reset').click();
+  const cut = json(await waiting);
+  note(`a reset while the agent waits answers it: "${cut.error}"`, !!cut.error && cut.consequence === 'not_now');
+  note('Reset puts the view back on the middle of the scene', (chemsim.pageView.camera.target ?? [0, 0, 0]).every((part) => part === 0));
+
+  await report('agent-check.png', chemsim.snapshot());
+} catch (error) {
+  note(`exception: ${error.stack || error}`, false);
 }
 await report('done.json', JSON.stringify(out, null, 1));
 </script>

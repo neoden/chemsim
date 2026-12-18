@@ -254,51 +254,6 @@ fn pushed_together_the_two_bond_and_the_run_pauses_to_show_it() {
 }
 
 #[test]
-fn a_frame_gives_the_orbitals_and_looking_at_them_does_not_change_the_run() {
-    let mut looked_at = start(&example(), &[]);
-    let mut left_alone = start(&example(), &[]);
-
-    let frame = looked_at.frame_with_orbitals().unwrap();
-    let orbitals = frame.orbitals.unwrap();
-    // GFN2-xTB gives hydrogen one s function, nitrogen and boron an s and three p.
-    let function_count = 4 + 4 + 6;
-    assert_eq!(orbitals.energies.amount.len(), function_count);
-    assert!(orbitals
-        .coefficients
-        .iter()
-        .all(|orbital| orbital.len() == function_count));
-    let shells_of_nitrogen: Vec<usize> = orbitals
-        .shells
-        .iter()
-        .filter(|shell| shell.atom == 0)
-        .map(|shell| shell.angular_momentum)
-        .collect();
-    assert_eq!(shells_of_nitrogen, [0, 1]);
-
-    // Fourteen valence electrons, paired: seven orbitals with two each, lowest first.
-    let electrons: f64 = orbitals.occupations.iter().sum();
-    assert!((electrons - 14.0).abs() < 1e-6, "{electrons} electrons");
-    assert!(orbitals.occupations[6] > 1.99 && orbitals.occupations[7] < 0.01);
-    assert!((orbitals.occupations_up[6] - 1.0).abs() < 0.01);
-    let energies = &orbitals.energies.amount;
-    assert!(energies.windows(2).all(|pair| pair[0] <= pair[1]));
-
-    for _ in 0..20 {
-        looked_at.frame_with_orbitals().unwrap();
-        looked_at.next_boundary().unwrap();
-        left_alone.next_boundary().unwrap();
-    }
-    assert_eq!(
-        looked_at.world().positions(),
-        left_alone.world().positions()
-    );
-    assert_eq!(
-        looked_at.world().velocities(),
-        left_alone.world().velocities()
-    );
-}
-
-#[test]
 fn the_same_scenario_runs_the_same_twice_and_its_journal_replays_it() {
     let mut scenario = example();
     scenario["events"] = json!([

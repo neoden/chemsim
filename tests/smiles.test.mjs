@@ -2,8 +2,7 @@
 // (PubChem itself is not asked: its answers are a saved record and answers made up here.)
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { createXtbEngine } from '../engine/src/xtb.js';
-import { minimize, modelGuess } from '../app/src/relax.js';
+import { openCalculator } from '../tools/calculator.mjs';
 import * as E from '../app/src/editor.js';
 import { parseSMILES, fromSMILES, toSMILES, isSMILES } from '../app/src/smiles.js';
 import { fromRecord, findCompound } from '../app/src/pubchem.js';
@@ -11,7 +10,7 @@ import { composition } from '../app/src/scene.js';
 import { BOHR_ANGSTROM, NUMBERS } from '../engine/src/units.js';
 
 const root = new URL('../', import.meta.url);
-const xtb = await createXtbEngine(readFileSync(new URL('engine/xtb_wasm.wasm', root)));
+const xtb = await openCalculator();
 const library = JSON.parse(readFileSync(new URL('app/src/library.json', root))).molecules;
 let checks = 0;
 const ok = (cond, msg) => { assert.ok(cond, msg); checks++; console.log('  ok  ' + msg); };
@@ -22,13 +21,12 @@ const graph = (m) => m.bonds.map(([i, j]) => `${Math.min(i, j)}-${Math.max(i, j)
 const orders = (m) => m.bonds.filter(([i, j]) => m.elements[i] !== 'H' && m.elements[j] !== 'H').map((b) => b[2]).sort().join('');
 const closest = (m) => { let d = 9; for (let i = 0; i < m.elements.length; i++) for (let j = i + 1; j < m.elements.length; j++) d = Math.min(d, dist(m, i, j)); return d; };
 const worstBond = (m) => Math.max(...m.bonds.map(([i, j, o]) => Math.abs(dist(m, i, j) / BOHR_ANGSTROM / E.bondLength(m.elements[i], m.elements[j], o) - 1)));
+// The molecule relaxed as the page relaxes it: { converged, e (hartree), it (steps), mol }.
 function relax(m) {
-  const numbers = m.elements.map((el) => NUMBERS[el]), unpaired = (numbers.reduce((s, z) => s + z, 0) - m.charge) % 2;
-  const walk = minimize((x) => {
-    const r = xtb.compute({ numbers, positions: x, charge: m.charge, etemp: 300, forces: true, orbitals: false, unpaired });
-    return r.ok ? { e: r.energy, g: r.forces.map((f) => -f) } : { e: Infinity };
-  }, m.positions, { gtol: 5e-5, maxIter: 600, guess: (x) => modelGuess(numbers, x) });
-  for (;;) { const s = walk.next(); if (s.done) return { ...s.value, mol: { ...m, positions: Array.from(s.value.x) } }; }
+  const numbers = m.elements.map((el) => NUMBERS[el]);
+  const unpaired = (numbers.reduce((s, z) => s + z, 0) - m.charge) % 2;
+  const reached = xtb.relax({ numbers, positions: m.positions, charge: m.charge, unpaired });
+  return { converged: reached.converged, e: reached.energy, it: reached.steps, mol: { ...m, positions: Array.from(reached.positions) } };
 }
 const fromLibrary = (key) => { const m = library.find((x) => x.key === key); return E.withBonds(m.elements, m.xyz.map((v) => v / BOHR_ANGSTROM), m.charge ?? 0); };
 

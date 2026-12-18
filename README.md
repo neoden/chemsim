@@ -25,12 +25,10 @@ No dependencies besides Node. The WebAssembly module is committed, so Rust is on
 
 ## Layout
 
-- `engine/` — the simulation engine: scenarios, actions, dynamics and a journal that replays a run to the bit, with GFN2-xTB ([axtb](https://github.com/atomsforhumanity/axtb)) behind it. No DOM; it runs in a worker and in Node. See [engine/README.md](engine/README.md).
-- `app/` — the page: static ES modules, no bundler. `app/engine` links to `../engine`. The calculations run in two workers, one for the dynamics and one for the orbitals of the frames being drawn.
+- `engine/` — everything that computes, in Rust: the simulation engine (scenarios, events, queries, actions and a journal that replays a run to the bit), relaxation of molecules, and GFN2-xTB ([axtb](https://github.com/atomsforhumanity/axtb)) behind both. It builds to a command-line program, which is also an MCP server for agents, and to the WebAssembly module the page loads. See [engine/README.md](engine/README.md).
+- `app/` — the page: static ES modules, no bundler. `app/engine` links to `../engine`. No calculation is done in JavaScript: the module runs in two workers, one that holds the world and lets time pass in it, and one that computes what is drawn and relaxes molecules.
 - `tools/` — local server, library build, site build.
 - `tests/` — checks of the page, see [tests/README.md](tests/README.md).
-
-`engine/tests/boundary.test.mjs` checks that the engine never imports from the page or touches the DOM.
 
 ## Building
 
@@ -43,13 +41,13 @@ node tools/build-library.mjs           # re-optimize the molecule library into a
 
 `dist/` is plain static files with relative links and can be hosted anywhere, at the root or in a subfolder, with no special headers. GitHub Actions publishes it on every push to `master`.
 
-The module is built for `wasm32-wasip1` with the Rust version pinned in `engine/rust-toolchain.toml`: a different compiler can change the last bits of the arithmetic, and recorded runs would stop replaying exactly. `engine/xtb_wasm.json` records what the module was built from, and `engine/tests/module.test.mjs` fails if it no longer matches. After rebuilding, commit the module, `xtb_wasm.json`, `app/licenses/` and `app/source/`.
+The module is built for `wasm32-wasip1` with the Rust version pinned in `engine/rust-toolchain.toml`: a different compiler can change the last bits of the arithmetic, and recorded runs would stop replaying exactly. `engine/chemsim_page.json` records what the module was built from, and `engine/tests/module.test.mjs` fails if it no longer matches. After rebuilding, run `node tools/build-site.mjs` and commit the module, `chemsim_page.json`, `app/licenses/` and `app/source/`.
 
 To add a molecule to the library, add a line to the `molecules` list in `tools/build-library.mjs` and run it.
 
 ## Status
 
-The viewer, cutting plane, dynamics, interaction and editor are done. The dynamics now runs on the engine core (see [engine/docs/engine.md](engine/docs/engine.md)). The spring for pulling a single nucleus was removed in the move to the engine; the experiments that relied on it still mention it in their hints and need rewriting.
+The viewer, cutting plane, dynamics, interaction and editor are done. The page runs on the Rust engine (see [engine/docs/engine.md](engine/docs/engine.md)); the same engine serves agents over MCP (`chemsim mcp`, see [engine/core/README.md](engine/core/README.md)). The spring for pulling a single nucleus was removed in the move to the engine; the experiments that relied on it still mention it in their hints and need rewriting.
 
 ## Licence
 
@@ -60,6 +58,6 @@ The WebAssembly module statically links `axtb`, `axtb-d4` and `axtb-solvation`, 
 - the "About the model" window says that `axtb` is used and that it is LGPL;
 - `licenses/` contains the GPL and LGPL texts, axtb's `NOTICE`, and the licences of every Rust crate in the module (`faer`, `rayon` and their dependencies, under MIT, Apache-2.0 and similar);
 - `axtb` is unmodified, and the licences page links to the exact commit;
-- `source/` contains the wrapper source and instructions to rebuild the module with a modified `axtb`.
+- `source/` contains the source the module is built from (the engine, relaxation and the module's interface) and instructions to rebuild it with a modified `axtb`.
 
 The JavaScript and shaders talk to the module only through its interface and are not covered by the LGPL. If `axtb` is ever modified, the changes must be published under the LGPL.

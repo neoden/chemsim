@@ -1,6 +1,6 @@
 # Checks
 
-Everything the checks save goes to `tests/out/`. The engine's own checks are in `engine/tests/` (see `engine/README.md`).
+Everything the checks save goes to `tests/out/`. The engine's own checks are `cargo test` in `engine/` and the two in `engine/tests/` (see `engine/README.md`).
 
 ## Node
 
@@ -9,17 +9,9 @@ node tests/engines.test.mjs        # the calculator through the page's orbital c
 node tests/editor.test.mjs         # editor model: building by hydrogens, bonds, erasing, ring closure; relaxed energies match the library
 node tests/smiles.test.mjs         # SMILES in and out, geometries built from it, PubChem answers (played back, no network)
 node tests/esp.test.mjs            # potential: charge sites against the engine's multipoles, surface potential against the integrated density
-node engine/probe/compare.mjs      # WebAssembly against the native build: energy, forces, orbitals
 ```
 
-These run on `engine/tests/md-reference.js`, the page's earlier dynamics, and some of them still use the spring the page no longer has:
-
-```sh
-node tests/md.test.mjs             # energy conservation, water 10 ps at 300 K, BH3NH3 dissociation, the wall, the spring
-node tests/adduct.test.mjs         # BH3 + NH3 brought together by the spring form the adduct
-node tests/experiments-screen.mjs  # ~50 pairs brought together or heated, and what they yield
-node tests/md-dissociation.mjs     # at what temperature and after how long B–N breaks
-```
+The calculator in these is the page's module (`engine/chemsim_page.wasm`), through `tools/calculator.mjs`.
 
 ## Browser
 
@@ -30,7 +22,8 @@ node tests/run-browser.mjs render-check.html       # grid-sampled frames against
 node tests/run-browser.mjs cut-check.html          # the cut: field accuracy on flat cuts through atoms, the cut of the view and its controls
 node tests/run-browser.mjs esp-check.html          # potential: shader against CPU, colours, both scales, equipotentials
 node tests/run-browser.mjs md-check.html           # dynamics: start, pause, step, reset, speed, no orbital flicker, the wall
-node tests/run-browser.mjs agent-check.html        # the API for agents (window.chemsim): questions, actions, add and remove (SMILES, PubChem played back), the clock, batches, pace, approval, the camera
+node tests/run-browser.mjs agent-check.html        # the API for agents (window.chemsim): the engine's methods through the page, building and relaxing molecules (SMILES, PubChem played back), batches, pace, approval, the camera, loading a scenario
+node tests/run-browser.mjs webmcp-check.html --enable-features=WebMCP   # the page's tools as a browser with WebMCP holds them, and calls through the browser
 node tests/run-browser.mjs hands-check.html        # second molecule: moving, rotating, clock stops while held, BH3 + NH3 adduct
 node tests/run-browser.mjs editor-check.html       # editor by mouse: build, undo, relax, save, reload, delete, SMILES, PubChem
 node tests/run-browser.mjs large-check.html        # large molecules: build, draw, relax, run, cost per step
@@ -47,6 +40,7 @@ Flags for `run-browser.mjs`:
 - `--scale=1.875` — display scale.
 - `--log` — browser and GPU process log in `tests/out/browser.log`.
 - `--software` — software renderer (very slow).
+- `--enable-features=A,B` — Chromium features to switch on for the run.
 
 For a lost WebGL context:
 

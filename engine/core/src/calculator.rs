@@ -2,7 +2,7 @@
 //!
 //! The engine does not know how the electrons are solved. It hands a calculator the nuclei,
 //! the charge and the number of unpaired electrons, and takes back an energy, forces and
-//! atomic charges, and the orbitals when they are asked for.
+//! atomic charges, and the spin on each atom when it is asked for.
 //!
 //! Which calculator a world is computed with, and with what settings, the scenario says:
 //!
@@ -57,7 +57,7 @@ pub trait CalculatorKind: Send + Sync {
     /// refused by the name of the setting, `settings.name_of("scf_accuracy")`. A calculator
     /// that exists has settings it can compute with.
     ///
-    /// A session calls this three times at its start (see [`Calculators`]), and three times
+    /// A session calls this twice at its start (see [`Calculators`]), and twice
     /// again whenever a setting is changed in the run: the calculators are made anew, and
     /// begin from scratch.
     fn make(&self, settings: &Fields) -> Result<Box<dyn Calculator>>;
@@ -76,10 +76,10 @@ pub struct Request {
     /// Start from scratch rather than from what this calculator computed before, so that the
     /// answer does not depend on its history.
     pub fresh: bool,
-    /// Give the orbitals too. They are for pictures, and a run never asks: a calculator may
-    /// take another road to the same answer when it must give them, which costs more and
-    /// leaves other last digits in the forces.
-    pub orbitals: bool,
+    /// Say the spin on each atom too. A run never asks: a calculator may take another road
+    /// to the same answer when it must tell the spins, which costs more and leaves other
+    /// last digits in the forces.
+    pub spins: bool,
 }
 
 /// What a calculator found.
@@ -91,38 +91,10 @@ pub struct Computed {
     pub forces: Vec<Vec3>,
     /// The charges of the atoms (Mulliken).
     pub charges: Vec<f64>,
-    /// The orbitals, if the request asked for them.
-    pub orbitals: Option<Orbitals>,
-}
-
-/// The orbitals of a set of nuclei, with the functions they are built of.
-///
-/// The functions go atom by atom and shell by shell. A shell has one function for s, three
-/// for p (x, y, z) and five for d (xy, yz, z², xz, x²−y²).
-#[derive(Clone, Debug, PartialEq)]
-pub struct Orbitals {
-    /// The energy of each orbital in hartree, the lowest first.
-    pub energies: Vec<f64>,
-    /// The electrons in each orbital, both spins together: 0 to 2.
-    pub occupations: Vec<f64>,
-    /// Those of them with spin up: 0 to 1.
-    pub occupations_up: Vec<f64>,
-    /// `coefficients[orbital][function]`: how much of each function an orbital has.
-    pub coefficients: Vec<Vec<f64>>,
-    pub shells: Vec<Shell>,
-}
-
-/// A shell of functions on one atom: a sum of Gaussians with a common angular part.
-#[derive(Clone, Debug, PartialEq, serde::Serialize)]
-pub struct Shell {
-    /// Which atom it is on: its number among the nuclei of the request.
-    pub atom: usize,
-    /// 0 for s, 1 for p, 2 for d.
-    pub angular_momentum: usize,
-    /// The exponents of its Gaussians, in bohr⁻².
-    pub exponents: Vec<f64>,
-    /// How much of each Gaussian it has.
-    pub contractions: Vec<f64>,
+    /// The spin on each atom: how many more of its electrons have spin up than spin down
+    /// (Mulliken). They add up to the unpaired electrons of the whole. `None`: the request
+    /// did not ask, or the calculator cannot tell.
+    pub spins: Option<Vec<f64>>,
 }
 
 /// A calculation that gave no result.
@@ -139,17 +111,14 @@ pub trait Calculator: Send {
     fn compute(&mut self, request: &Request) -> std::result::Result<Computed, Failure>;
 }
 
-/// The three calculators a session keeps.
+/// The two calculators a session keeps.
 ///
 /// The run's calculator goes from step to step and starts each from the electrons of the
 /// step before. Questions and trial calculations go to the side calculator, each from scratch,
-/// so that asking never changes the run. The orbitals of frames come from the view
-/// calculator, which starts each from the frame before: what is drawn may depend on what was
-/// drawn before, and the run does not.
+/// so that asking never changes the run.
 pub struct Calculators {
     pub run: Box<dyn Calculator>,
     pub side: Box<dyn Calculator>,
-    pub view: Box<dyn Calculator>,
     /// The kind they are, to make them anew when a setting changes.
     kind: Arc<dyn CalculatorKind>,
 }
@@ -160,7 +129,7 @@ impl Calculators {
         self.kind.as_ref()
     }
 
-    /// Three calculators of one kind with the same settings.
+    /// Two calculators of one kind with the same settings.
     pub fn of_kind(
         kind: Arc<dyn CalculatorKind>,
         settings: &Settings,
@@ -170,12 +139,11 @@ impl Calculators {
         Ok(Calculators {
             run: kind.make(&settings)?,
             side: kind.make(&settings)?,
-            view: kind.make(&settings)?,
             kind,
         })
     }
 
-    /// The same three made anew with other settings. What the old ones remembered of the
+    /// The same two made anew with other settings. What the old ones remembered of the
     /// electrons is not carried over.
     pub fn made_anew(&self, settings: &Settings, path: &str) -> Result<Calculators> {
         Calculators::of_kind(Arc::clone(&self.kind), settings, path)
@@ -210,7 +178,7 @@ where
 
 #[cfg(test)]
 impl Calculators {
-    /// Three calculators made by the same function, for tests.
+    /// Two calculators made by the same function, for tests.
     pub(crate) fn from_factory<F>(make: F) -> Calculators
     where
         F: Fn() -> Box<dyn Calculator> + Send + Sync + 'static,

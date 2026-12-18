@@ -6,11 +6,13 @@ const report = (name, body) => fetch('/__report/' + name, { method: 'POST', body
 const out = { ok: true, stages: [] };
 try {
   const { FogRenderer } = await import('/app/src/render/fog.js');
-  const { createXtbEngine } = await import('/app/engine/src/xtb.js');
+  const { loadPageModule } = await import('/app/engine/src/page-module.js');
   const lib = await (await fetch('/app/src/library.json')).json();
   const m = lib.molecules[0], pos = Float64Array.from(m.xyz, (v) => v / 0.529177210903);
-  const xtb = await createXtbEngine(await (await fetch('/app/engine/xtb_wasm.wasm')).arrayBuffer());
-  const res = xtb.compute({ numbers: m.elements.map((e) => ({ H: 1, O: 8 })[e]), positions: pos, charge: 0, etemp: 300 });
+  const module = await loadPageModule(await (await fetch('/app/engine/chemsim_page.wasm')).arrayBuffer());
+  const water = { numbers: m.elements.map((e) => ({ H: 1, O: 8 })[e]), positions: pos, charge: 0, unpaired: null };
+  const gfn2 = { name: 'GFN2-xTB', settings: { scf_accuracy: 1, electronic_temperature: { unit: 'K', amount: 300 }, solvent: null } };
+  const res = module.electronicStructure(water, gfn2);
   const r = new FogRenderer(document.getElementById('c'), { bodyGrid: false });
   const gl = r.gl;
   out.gpu = r.rendererName();

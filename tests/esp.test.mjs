@@ -7,13 +7,13 @@
 //  3. it has the signs chemistry expects, also where the atomic multipoles alone get them wrong.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { createXtbEngine } from '../engine/src/xtb.js';
+import { openCalculator } from '../tools/calculator.mjs';
 import { shellValues } from '../app/src/orbitals.js';
 import { chargeSites, potential, potentialScale, ESP_DENSITY } from '../app/src/esp.js';
 import { BOHR_ANGSTROM, NUMBERS, VALENCE } from '../engine/src/units.js';
 
 const root = new URL('../', import.meta.url);
-const xtb = await createXtbEngine(readFileSync(new URL('engine/xtb_wasm.wasm', root)));
+const xtb = await openCalculator();
 const library = JSON.parse(readFileSync(new URL('app/src/library.json', root))).molecules;
 function solve(key) {
   const m = library.find((x) => x.key === key);

@@ -1,0 +1,21 @@
+# The page's module: what the page in the browser computes with, as one WebAssembly file.
+# It decides nothing itself. It puts what three libraries can do (the engine, relaxation,
+# axtb) behind a flat interface that JavaScript calls without a binding generator.
+[package]
+name = "chemsim-page"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[lib]
+# cdylib: the WebAssembly module. rlib: the same code for the tests, which run on the machine.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+chemsim-engine = { path = "../core" }
+chemsim-relax = { path = "../relax" }
+axtb = { path = "../third_party/axtb/crates/axtb" }
+serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
+
+# The profiles are the workspace's, in ../Cargo.toml.

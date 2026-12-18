@@ -142,6 +142,10 @@ aside { overflow-y: auto; }
 /* the colours of the potential in fog.js */
 .legend .scale i { width: 170px; height: 9px; border-radius: 5px; margin: 0; background: linear-gradient(90deg, #db2b26, #f2f0eb, #295ce6); }
 
+/* the line that tells a person, and an agent reading the page, that agents can work here */
+#agent-hint { margin: 0; font-size: 12.5px; line-height: 1.4; color: var(--muted); }
+#agent-hint code { color: var(--text); background: #1b1f2b; padding: 1px 5px; border-radius: 4px; white-space: nowrap; }
+#agent-controls > .check, #agent-controls > ol { margin-top: 7px; }
 /* what an agent does: a caption over the scene while it does it, and a feed of its steps */
 #agent-caption { position: absolute; left: 50%; top: 42px; transform: translateX(-50%); max-width: 70%; margin: 0; padding: 6px 14px; font-size: 14px; color: var(--text); background: rgba(27, 42, 68, .92); border: 1px solid #2f4a78; border-radius: 16px; pointer-events: none; text-align: center; }
 #agent-feed { list-style: none; margin: 0; padding: 0; max-height: 220px; overflow-y: auto; font-size: 12.5px; line-height: 1.35; display: flex; flex-direction: column; gap: 3px; }

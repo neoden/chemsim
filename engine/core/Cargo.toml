@@ -1,17 +1,11 @@
 # The engine core in Rust: the host of one simulated world. A library, with a command-line
 # program around it. It does not depend on a browser or on Node.
-#
-# It is a workspace of its own, so that adding it changes nothing in the workspace the
-# WebAssembly module is built from (engine/Cargo.toml and its lock file are part of what the
-# module's recorded hash covers).
 [package]
 name = "chemsim-engine"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
 publish = false
-
-[workspace]
 
 [features]
 default = ["axtb"]
@@ -30,12 +24,4 @@ name = "chemsim"
 path = "src/bin/chemsim.rs"
 required-features = ["axtb"]
 
-[profile.release]
-opt-level = 3
-lto = "thin"
-codegen-units = 1
-
-# In a debug build the engine's own code stays unoptimized and checked; the libraries it
-# rests on are optimized, or the quantum chemistry in the tests would take minutes.
-[profile.dev.package."*"]
-opt-level = 3
+# The profiles are the workspace's, in ../Cargo.toml.

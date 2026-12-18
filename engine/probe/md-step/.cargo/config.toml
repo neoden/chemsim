@@ -1,4 +1,0 @@
-# The same CPU level as axtb's own builds (third_party/axtb/.cargo/config.toml): AVX2 and FMA.
-# Without it the native side is 20-80 % slower and the comparison with wasm is unfair.
-[target.x86_64-unknown-linux-gnu]
-rustflags = ["-C", "target-cpu=x86-64-v3"]

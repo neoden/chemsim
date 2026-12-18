@@ -1,0 +1,17 @@
+# Relaxation: takes a molecule to the nearest minimum of its energy, step by step. A library
+# that knows a molecule and nothing of the engine, the page or MCP. It takes its forces from
+# axtb.
+[package]
+name = "chemsim-relax"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[dependencies]
+axtb = { path = "../third_party/axtb/crates/axtb" }
+
+[dev-dependencies]
+serde_json = { version = "1", features = ["float_roundtrip"] }
+
+# The profiles are the workspace's, in ../Cargo.toml.

@@ -1,8 +1,0 @@
-{
- "comment": "written by engine/build.sh: what engine/xtb_wasm.wasm was built from; checked by engine/tests/module.test.mjs",
- "rustc": "rustc 1.99.1 (58cf8f9c3 2026-10-13)",
- "module_sha256": "77df2fbf264ca815f80c699cc83b3cdb7da1a9d580121a4bd3fb896b0e6b7e58",
- "module_bytes": 1619907,
- "sources_sha256": "7b2695d55133fd6f62058f081ada94c7a3a183b715cf64bd45f242876f7e6f6a",
- "axtb_commit": "675f523e4eb3baf49ad0d90d5ccddf4de6b8677f"
-}

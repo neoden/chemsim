@@ -1028,9 +1028,8 @@ mod tests {
         );
         let empty = refused_when(json!({}));
         assert!(empty.contains("a condition is one of: { ask"), "{empty}");
-        let asks_the_run = refused_when(
-            json!({ "ask": { "query": "status" }, "field": "state", "is": "running" }),
-        );
+        let asks_the_run =
+            refused_when(json!({ "ask": { "query": "status" }, "field": "state", "is": "ready" }));
         assert!(
             asks_the_run.contains("a condition cannot ask for \"status\""),
             "{asks_the_run}"

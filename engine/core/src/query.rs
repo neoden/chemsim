@@ -27,8 +27,8 @@ use crate::quantity::{
     Angle, Energy, Force, Length, LengthUnit, Quantity, Temperature, Velocity, VelocityUnit,
 };
 use crate::select::{
-    atoms_of_point, axis, point, resolve, resolve_one, AxisSpec, PointSpec, Reading, Selector,
-    AXIS, POINT, SELECTOR,
+    atoms_of_point, axis, point, resolve, resolve_one, Axis, AxisSpec, PointSpec, Reading,
+    Selector, AXIS, POINT, SELECTOR,
 };
 use crate::shape::{AmountShape, Definition, Described, Field, Kind};
 use crate::units::{bohr_to_angstrom, electron_count, BOLTZMANN};
@@ -40,7 +40,9 @@ use crate::world::{Moment, World};
 const CONTACT_RULE: &str = "van der Waals radii: Bondi, Alvarez for the rest, 2.0 A where neither \
      has one; bonded pairs left out";
 const PARTS_RULE: &str = "charges of the parts: the Mulliken charges of the whole world, summed \
-     over each part and rounded; unpaired electrons: 0 or 1 by the parity of the electron count";
+     over each part and rounded; unpaired electrons: the spin the whole world has on the atoms \
+     of the part, to the nearest number its electron count allows (0 or 1 by the parity of the \
+     count where the world has no unpaired electrons or the calculator cannot tell the spins)";
 
 /// A question to the engine.
 #[derive(Clone, Debug, PartialEq)]
@@ -55,6 +57,8 @@ pub enum Query {
     Dihedral(PointSpec, PointSpec, PointSpec, PointSpec),
     /// The angle between an axis and the direction from its origin to a point.
     AxisAngle(AxisSpec, PointSpec),
+    /// Where an axis starts and which way it points.
+    AxisDirection(AxisSpec),
     /// Whether two atoms are bonded.
     Bond(Selector, Selector),
     /// The bonded pairs: all of them, or those that touch a selector.
@@ -100,6 +104,7 @@ impl Query {
             Query::Angle(..) => "angle",
             Query::Dihedral(..) => "dihedral",
             Query::AxisAngle(..) => "axis_angle",
+            Query::AxisDirection(_) => "axis_direction",
             Query::Bond(..) => "bond",
             Query::Bonds(_) => "bonds",
             Query::Composition => "composition",
@@ -145,6 +150,7 @@ impl Query {
                 axis.collect_names(&mut names);
                 toward.collect_names(&mut names);
             }
+            Query::AxisDirection(axis) => axis.collect_names(&mut names),
             Query::Bond(first, second) => {
                 first.collect_names(&mut names);
                 second.collect_names(&mut names);
@@ -440,6 +446,25 @@ pub const COLLISION: &[Field] = &[
     ),
 ];
 
+const AXIS_FOUND: &[Field] = &[
+    Field::required(
+        "from",
+        <Length<Vec3>>::KIND,
+        "the point the axis starts from",
+    ),
+    Field::required(
+        "direction",
+        Kind::ListOf(&Kind::Number, 3),
+        "which way it points: a vector of length one",
+    ),
+    Field::required(
+        "two_sided",
+        Kind::YesNo,
+        "true: the axis has no preferred end (the normal of a plane), and the opposite \
+         direction is as good",
+    ),
+];
+
 const PART: &[Field] = &[
     Field::required(
         "charge",
@@ -449,7 +474,8 @@ const PART: &[Field] = &[
     Field::required(
         "unpaired",
         Kind::Integer,
-        "the unpaired electrons it would leave with",
+        "the unpaired electrons it would leave with: the spin the world has on its atoms, to \
+         the nearest number its electron count allows",
     ),
 ];
 
@@ -624,6 +650,19 @@ pub const QUERIES: &[QueryKind] = &[
             Field::required("to", Kind::Defined(&POINT), "the point"),
         ],
         example: "{ \"axis\": { \"lone_pair_of\": \"nh3\" }, \"to\": \"B1\" }",
+    },
+    QueryKind {
+        name: "axis_direction",
+        about: "Where an axis starts and which way it points: the axis itself, as `orient` \
+                and `axis_angle` take it.",
+        answer: "the point it starts from (in A), its direction and whether its two ends \
+                 are equal",
+        answer_kind: Kind::Object(AXIS_FOUND),
+        fields: &[
+            named(&["axis_direction"]),
+            Field::required("axis", Kind::Defined(&AXIS), "the axis"),
+        ],
+        example: "{ \"axis\": { \"lone_pair_of\": \"nh3\" } }",
     },
     QueryKind {
         name: "bond",
@@ -890,6 +929,7 @@ impl Query {
                 Query::Dihedral(first, second, third, fourth)
             }
             "axis_angle" => Query::AxisAngle(fields.required("axis")?, fields.required("to")?),
+            "axis_direction" => Query::AxisDirection(fields.required("axis")?),
             "bond" => {
                 let [first, second] = fields.required_with("between", pair_of_atoms)?;
                 Query::Bond(first, second)
@@ -992,6 +1032,7 @@ pub enum Found {
     Collision(Collision),
     Charges(ByAtom<f64>),
     Part(PartState),
+    Axis(AxisFound),
     Energies(Energies),
     World(WorldDescription),
     Model(Box<crate::model::Model>),
@@ -1023,6 +1064,17 @@ impl<T: Serialize> Serialize for ByAtom<T> {
     ) -> std::result::Result<S::Ok, S::Error> {
         serializer.collect_map(self.0.iter().map(|(id, value)| (id, value)))
     }
+}
+
+/// An axis of the world, as the query `axis` answers it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct AxisFound {
+    /// The point the axis starts from.
+    pub from: Length<Vec3>,
+    /// Which way it points: a vector of length one.
+    pub direction: Vec3,
+    /// The axis has no preferred end: the opposite direction is as good.
+    pub two_sided: bool,
 }
 
 /// One piece of the world: atoms joined by bonds.
@@ -1148,7 +1200,10 @@ pub fn ask(
             ];
             Ok(Answer::in_degrees(dihedral_angle(points)))
         }
-        Query::AxisAngle(axis_spec, toward) => answer_axis(world, &reading, axis_spec, toward),
+        Query::AxisAngle(axis_spec, toward) => {
+            answer_axis_angle(world, &reading, axis_spec, toward)
+        }
+        Query::AxisDirection(axis_spec) => answer_axis(world, &reading, axis_spec),
         Query::Bond(first, second) => {
             let first = resolve_one(world, &reading, first)?;
             let second = resolve_one(world, &reading, second)?;
@@ -1221,6 +1276,7 @@ pub fn ask(
                 &computed_atoms,
                 world.charge,
                 Some(world.unpaired),
+                false,
             )?;
             // The calculation has the atoms that are in the world, in their order.
             let mut charges = Vec::new();
@@ -1310,7 +1366,20 @@ fn dihedral_angle(points: [Vec3; 4]) -> f64 {
     sine.atan2(cosine)
 }
 
-fn answer_axis(
+/// How an axis was found, for the axes the engine works out from a fragment.
+fn rule_of_axis(found: &Axis) -> Option<String> {
+    if let Some(centre) = &found.centre {
+        return Some(format!(
+            "lone pair: away from the bonds of {centre}, the most bonded atom of the fragment"
+        ));
+    }
+    if found.two_sided {
+        return Some("normal of the best plane through the fragment".to_string());
+    }
+    None
+}
+
+fn answer_axis_angle(
     world: &World,
     reading: &Reading,
     axis_spec: &AxisSpec,
@@ -1320,24 +1389,31 @@ fn answer_axis(
     let to_target = subtract(point(world, reading, toward)?, found.origin);
     let angle = angle_between(found.direction, to_target);
 
-    let rule = if let Some(centre) = &found.centre {
-        Some(format!(
-            "lone pair: away from the bonds of {centre}, the most bonded atom of the fragment"
-        ))
-    } else if found.two_sided {
-        Some("normal of the best plane through the fragment, the nearer end".to_string())
-    } else {
-        None
-    };
     // An axis without a preferred end is measured from whichever end is nearer.
-    let answer = if found.two_sided {
-        angle.min(std::f64::consts::PI - angle)
+    let (answer, rule) = if found.two_sided {
+        let nearer = angle.min(std::f64::consts::PI - angle);
+        let rule = rule_of_axis(&found).map(|rule| format!("{rule}, the nearer end"));
+        (nearer, rule)
     } else {
-        angle
+        (angle, rule_of_axis(&found))
     };
     Ok(Answer {
         rule,
         ..Answer::in_degrees(answer)
+    })
+}
+
+fn answer_axis(world: &World, reading: &Reading, axis_spec: &AxisSpec) -> Result<Answer> {
+    let found = axis(world, reading, axis_spec)?;
+    let rule = rule_of_axis(&found);
+    let answer = Found::Axis(AxisFound {
+        from: Length::bohr_as_angstrom(found.origin),
+        direction: found.direction,
+        two_sided: found.two_sided,
+    });
+    Ok(Answer {
+        rule,
+        ..Answer::plain(answer)
     })
 }
 
@@ -1496,6 +1572,7 @@ fn compute_on_the_side(
     atoms: &[usize],
     charge: i64,
     unpaired: Option<i64>,
+    want_spins: bool,
 ) -> Result<Computed> {
     let request = request_for(
         world,
@@ -1504,7 +1581,7 @@ fn compute_on_the_side(
             charge,
             unpaired,
             fresh: true,
-            orbitals: false,
+            spins: want_spins,
         },
     );
     side.compute(&request)
@@ -1550,8 +1627,23 @@ pub fn states_of_parts(
     parts: &[&[usize]],
 ) -> Result<(Vec<PartState>, Computed)> {
     let everyone = world.present_indices();
-    let whole_world =
-        compute_on_the_side(world, side, &everyone, world.charge, Some(world.unpaired))?;
+    // Where the unpaired electrons of the world sit is asked only if it has any: telling
+    // the spins costs the calculator more.
+    let want_spins = world.unpaired > 0;
+    let whole_world = compute_on_the_side(
+        world,
+        side,
+        &everyone,
+        world.charge,
+        Some(world.unpaired),
+        want_spins,
+    )?;
+    let spin_in_the_world = |part: &[usize]| -> Option<f64> {
+        let spins = whole_world.spins.as_ref()?;
+        let on_the_part = everyone.iter().zip(spins);
+        let on_the_part = on_the_part.filter(|(atom, _)| part.contains(atom));
+        Some(on_the_part.map(|(_, spin)| spin).sum())
+    };
     let charge_in_the_world = |part: &[usize]| -> i64 {
         let sum: f64 = everyone
             .iter()
@@ -1574,9 +1666,10 @@ pub fn states_of_parts(
     let mut states = Vec::new();
     for (part, charge) in parts.iter().zip(charges) {
         let elements: Vec<_> = part.iter().map(|&atom| world.atoms[atom].element).collect();
+        let electrons = electron_count(&elements, charge);
         states.push(PartState {
             charge,
-            unpaired: electron_count(&elements, charge).rem_euclid(2),
+            unpaired: unpaired_of_a_part(electrons, spin_in_the_world(part)),
         });
     }
     Ok((states, whole_world))
@@ -1603,7 +1696,7 @@ fn read_parts(
         // The parts on their own, without the rest of the world, with the charge they have
         // in it and the fewest unpaired electrons that charge allows.
         let charge_together: i64 = states.iter().map(|state| state.charge).sum();
-        compute_on_the_side(world, side, &atoms, charge_together, None)?
+        compute_on_the_side(world, side, &atoms, charge_together, None, false)?
     };
     Ok(PartsReading {
         together,
@@ -1613,6 +1706,25 @@ fn read_parts(
 }
 
 /// Rounds to the nearest whole number, a half going up.
+/// The unpaired electrons a part of the world has, from the spin the whole world has on its
+/// atoms: the number nearest to that spin among those its electron count allows (of the same
+/// parity as the count, and not more than the count). Which way the spin points does not
+/// matter. `spin` is `None` where it is not known: then the fewest the count allows.
+fn unpaired_of_a_part(electrons: i64, spin: Option<f64>) -> i64 {
+    let fewest = electrons.rem_euclid(2);
+    let Some(spin) = spin else {
+        return fewest;
+    };
+    let spin = spin.abs();
+    let mut unpaired = fewest;
+    while unpaired + 2 <= electrons
+        && (unpaired as f64 + 2.0 - spin).abs() < (unpaired as f64 - spin).abs()
+    {
+        unpaired += 2;
+    }
+    unpaired
+}
+
 fn round_half_up(value: f64) -> i64 {
     (value + 0.5).floor() as i64
 }
@@ -1650,6 +1762,7 @@ pub fn interaction(
         first,
         first_state.charge,
         Some(first_state.unpaired),
+        false,
     )?;
     let second_alone = compute_on_the_side(
         world,
@@ -1657,6 +1770,7 @@ pub fn interaction(
         second,
         second_state.charge,
         Some(second_state.unpaired),
+        false,
     )?;
 
     let total_force_on = |atoms: &[usize]| -> Vec3 {
@@ -1807,8 +1921,14 @@ fn answer_energy(
     let present = world.present_indices();
     if potential.is_none() && !present.is_empty() {
         // The world was changed since its energy was computed: compute it on the side.
-        let computed =
-            compute_on_the_side(world, side, &present, world.charge, Some(world.unpaired))?;
+        let computed = compute_on_the_side(
+            world,
+            side,
+            &present,
+            world.charge,
+            Some(world.unpaired),
+            false,
+        )?;
         let mut unused_forces = vec![ZERO; world.atom_count()];
         let wall_energy = add_wall(&world.model, &world.positions, &mut unused_forces, &present);
         potential = Some(computed.energy + wall_energy);
@@ -1958,6 +2078,109 @@ mod tests {
     }
 
     #[test]
+    fn an_axis_is_answered_with_where_it_starts_and_which_way_it_points() {
+        // Ammonia and borane lie along x, 3.2 Å apart; borane is planar, in the yz plane.
+        let mut world = ammonia_and_borane();
+        let length_of = |direction: &Value| -> f64 {
+            let squares = direction.as_array().unwrap().iter();
+            let squares = squares.map(|part| part.as_f64().unwrap().powi(2));
+            squares.sum::<f64>().sqrt()
+        };
+
+        let between = answer(
+            &mut world,
+            json!({ "query": "axis_direction", "axis": { "from": "N1", "to": "B1" } }),
+        );
+        let written = between.written();
+        assert_eq!(written["from"]["unit"], json!("A"));
+        let direction = &written["direction"];
+        assert!(
+            (direction[0].as_f64().unwrap() - 1.0).abs() < 1e-12,
+            "{direction}"
+        );
+        assert_eq!(written["two_sided"], json!(false));
+        assert!(between.rule.is_none());
+
+        // The lone pair starts at the nitrogen and points at the boron, nearly.
+        let nitrogen = answer(&mut world, json!({ "query": "position", "of": "N1" })).written();
+        let lone_pair = answer(
+            &mut world,
+            json!({ "query": "axis_direction", "axis": { "lone_pair_of": "nh3" } }),
+        );
+        let written = lone_pair.written();
+        assert_eq!(written["from"]["amount"], nitrogen["amount"]["N1"]);
+        assert!(written["direction"][0].as_f64().unwrap() > 0.999);
+        assert!((length_of(&written["direction"]) - 1.0).abs() < 1e-12);
+        assert_eq!(written["two_sided"], json!(false));
+        assert!(lone_pair.rule.unwrap().contains("lone pair"));
+
+        // The normal of borane is along x, and either end is as good.
+        let normal = answer(
+            &mut world,
+            json!({ "query": "axis_direction", "axis": { "normal_of": "bh3" } }),
+        );
+        let written = normal.written();
+        assert!(written["direction"][0].as_f64().unwrap().abs() > 0.999);
+        assert_eq!(written["two_sided"], json!(true));
+        assert_eq!(
+            normal.rule.unwrap(),
+            "normal of the best plane through the fragment"
+        );
+        // The angle to it still says which end it measured from.
+        let angle = answer(
+            &mut world,
+            json!({ "query": "axis_angle", "axis": { "normal_of": "bh3" }, "to": "N1" }),
+        );
+        assert!(angle.rule.unwrap().ends_with("the nearer end"));
+
+        // An axis the world does not have as it is is refused, not answered with a guess.
+        let of_one_atom =
+            json!({ "query": "axis_direction", "axis": { "from": "N1", "to": "N1" } });
+        let of_one_atom = Query::from_json(&of_one_atom).unwrap();
+        let refused = ask(&mut world, None, &mut calculators(), &of_one_atom).unwrap_err();
+        assert!(
+            refused.message.contains("from and to are the same point"),
+            "{}",
+            refused.message
+        );
+    }
+
+    #[test]
+    fn the_unpaired_electrons_of_a_part_are_the_nearest_its_electrons_allow() {
+        // (electrons of the part, spin the world has on it, unpaired electrons it has)
+        let cases = [
+            // The spin is not known: the fewest the count allows.
+            (8, None, 0),
+            (7, None, 1),
+            // No spin on it.
+            (8, Some(0.0), 0),
+            (8, Some(0.04), 0),
+            // An oxygen molecule in a world with other things: two, whichever way they point.
+            (12, Some(1.97), 2),
+            (12, Some(-1.97), 2),
+            // A radical: one, also when the spin is smeared over a neighbour.
+            (7, Some(0.93), 1),
+            (7, Some(0.4), 1),
+            (7, Some(0.0), 1),
+            // An odd count never gives an even number, nor an even count an odd one.
+            (7, Some(2.1), 3),
+            (8, Some(0.9), 0),
+            (8, Some(1.1), 2),
+            // Not more than there are electrons.
+            (1, Some(2.9), 1),
+            (2, Some(3.9), 2),
+            (0, Some(0.5), 0),
+        ];
+        for (electrons, spin, expected) in cases {
+            assert_eq!(
+                unpaired_of_a_part(electrons, spin),
+                expected,
+                "{electrons} electrons with spin {spin:?}"
+            );
+        }
+    }
+
+    #[test]
     fn contacts_come_most_overlapping_first() {
         let mut world = ammonia_and_borane();
         let contacts = answer(
@@ -1984,6 +2207,7 @@ mod tests {
             json!({ "query": "angle", "from": "H1", "at": "N1", "to": "H2" }),
             json!({ "query": "dihedral", "points": ["H1", "N1", "B1", "H4"] }),
             json!({ "query": "axis_angle", "axis": { "lone_pair_of": "nh3" }, "to": "B1" }),
+            json!({ "query": "axis_direction", "axis": { "lone_pair_of": "nh3" } }),
             json!({ "query": "bond", "between": ["N1", "H1"] }),
             json!({ "query": "bonds" }),
             json!({ "query": "bonds", "of": "N1" }),

@@ -8,19 +8,20 @@ around it. It needs neither a browser nor Node.
 writes itself (`chemsim reference`). This file says how to build and check it, how it is
 laid out, and how it differs from the JavaScript engine.
 
-It does what the JavaScript engine in `engine/src/` does. Where the two mean the same thing
-they give the same runs: on the example scenario without its `push` they ended within
-1e-11 Å of each other after 2000 fs, with the same bonds forming and breaking at the same
-times (measured when both still had a program; see below for what replaced it here). Its
-scenarios are written differently and some actions mean something else, see below. The page
-still runs on the JavaScript engine; this one is not wired into it yet.
+It replaced the engine the page had in JavaScript. The page runs on it through the
+WebAssembly module in `engine/page/`; over MCP it is the `chemsim` program here. Where the two
+engines meant the same thing they gave the same runs: on the example scenario without its
+`push` they ended within 1e-11 Å of each other after 2000 fs, with the same bonds forming and
+breaking at the same times (measured when both existed). Scenarios are written differently
+here and some actions mean something else: see "What differs from the JavaScript engine"
+below, kept for whoever has a scenario or a habit from before.
 
 ## Run a scenario
 
 ```sh
-cd engine/core
+cd engine
 cargo build --release
-./target/release/chemsim run examples/bh3-nh3.json distance=2.8 energy=5 \
+./target/release/chemsim run core/examples/bh3-nh3.json distance=2.8 energy=5 \
     --ask '{"query":"distance","from":"N1","to":"B1"}' --journal journal.json --save world.json
 ```
 
@@ -32,7 +33,7 @@ cargo build --release
 - `--ask` asks a query where the run stopped; it may be repeated.
 - `--journal` writes the history of the run as a scenario that replays it to the bit.
 - `--save` writes the final world as a scenario to start from.
-- `--frame` writes the last frame with its orbitals: what a viewer draws.
+- `--frame` writes the last frame: what a viewer draws.
 
 Without `--until` the command runs until an event of the scenario pauses the run, and stops
 there: nobody is there to look and act. The example pauses when the B–N bond has held for
@@ -47,7 +48,7 @@ claude mcp add chemsim -- "$PWD/target/release/chemsim" mcp
 `chemsim mcp` is a Model Context Protocol server on its standard input and output. The
 agent is shown thirteen tools, and little about each: `start`, `query`, `act`, `run`,
 `resume`, `retry`, `watch`, `stop_watching`, `journal`, `save_world`, `frame`, `describe`,
-`guide`. The world is asked about with `query` and acted on with `act`. Each takes one of
+`help`. The world is asked about with `query` and acted on with `act`. Each takes one of
 several kinds, written whole as a scenario writes it and handed over as one argument
 (`{ "ask": { "query": "distance", ... } }`, `{ "do": { "action": "push", ... } }`); the
 kinds are listed in the description of the tool, a line each. What a kind takes and answers the agent loads with `describe`, for the kinds it
@@ -79,6 +80,7 @@ the list of methods is called in the tests.
 ## Checks
 
 ```sh
+cd engine/core
 cargo test                        # everything: the engine on springs, then on GFN2-xTB
 cargo test --no-default-features  # the engine alone, without the quantum chemistry
 cargo +stable fmt --check         # the formatting
@@ -153,7 +155,7 @@ alike: scenarios, actions, queries, answers, reports, frames, saved worlds, jour
 
 | State | Meaning |
 |---|---|
-| `Running` | the next boundary can be taken |
+| `Ready` | nothing stops the run: the next boundary can be taken |
 | `Paused` | events that pause the run happened; `on` names them. `Session::resume` lets it go on |
 | `Stalled` | the calculator failed on a step; the world stands at its last boundary |
 | `Failed` | an action of a replayed journal does not fit the world, or an event asks what cannot be asked of it |
@@ -220,9 +222,16 @@ temperature, say).
   refused as an unknown field, not read as the other form.
 - **`add` and `remove` do not say the spin of the world.** Adding brings the fewest unpaired
   electrons the molecule can have (none, or one if its electrons are odd in number) on top
-  of those the world has, and removing takes that many away. The report says what the world
-  has then. Where two radicals should pair up, `set` with `world_unpaired` says so. So each
-  of the two actions speaks of the part only, never of the world after.
+  of those the world has. Removing takes away the `unpaired` the action says, or the fewest
+  the leaving atoms can have if it does not say; an oxygen molecule takes two, and the query
+  `part` tells that. The report says what the world has then. Where two radicals should pair
+  up, `set` with `world_unpaired` says so. So each of the two actions speaks of the part
+  only, never of the world after.
+- **`part` reads the spin of a part from the world.** The unpaired electrons it answers are
+  the spin the whole world has on the atoms of the part, to the nearest number the part's
+  electron count allows. `interaction` and `shake` take their parts the same way. Where the
+  world has no unpaired electrons this is none or one by the parity, as before, and costs
+  nothing more.
 - **The engine names atoms and fragments.** `add` has no `ids`: a new atom is called by the
   symbol of its element and the next number no atom of that element has had (`H7`). `as` may
   be left out: the fragment is then called as the molecule is, or by its formula in small
@@ -242,6 +251,9 @@ temperature, say).
 - **A molecule's own bonds are not events.** `add` reports the change of composition, not a
   "bond formed" for every bond the molecule came with.
 - **The query for the angle of an axis is `axis_angle`,** not `axis`: it answers an angle.
+  `axis_direction` answers the axis itself: where it starts, which way it points, and
+  whether its two ends are equal. A viewer turns its camera by it. `axis` alone is the name
+  of how an axis is written, and no query has it.
 - **A refusal says what to do about it.** It has a `consequence`: `mistake` (what was asked
   is wrong: change it), `not_now` (it cannot be done as the world is now: the atom has left,
   the placement would bond) or `engine_failed` (the same request may be answered the next
@@ -346,10 +358,9 @@ temperature, say).
   the charges of its atoms, and the fewest unpaired electrons that allows; the report says
   what it took. `"charges": [1, -1]` and `"unpaired": [0, 0]` say otherwise, one number for
   each molecule. A fragment no longer remembers the charge of the molecule it came as.
-- **A frame has its orbitals when it is asked for with them** (`Session::frame_with_orbitals`):
-  their energies, occupations, coefficients and the shells of functions they are built of,
-  with the p functions in the order x, y, z. As in the JavaScript engine they come from a
-  calculator of their own, so a run is the same to the bit whether or not anybody looked.
+- **A frame is complete, and has no orbitals.** It says the charge of the world, its
+  unpaired electrons and the calculator with its settings, beside the atoms. Orbitals are
+  for pictures: a viewer computes them from the frame itself, and the engine does not.
 - **What was computed is not part of the world.** The forces and the energy at the current
   positions are kept by the session beside the world, and let go of when an action changes
   the world in a way that changes them. The world itself holds only what is saved.
@@ -360,17 +371,3 @@ An event is checked when the run starts: its shape, and that the atoms and fragm
 asks about are in the world. What cannot be known then is whether they will still be there
 later. If an atom an event asks about leaves the world, the event cannot be told any more:
 it does not happen, and the boundary where that begins says so in its `errors`.
-
-## The documents of the format are not updated yet
-
-`engine/docs/scenario-format.md` and `scenario.schema.json` describe what the JavaScript
-engine reads, and the page runs on that engine. Everything under "What differs" is described
-only here until the page moves to this engine. `examples/bh3-nh3.json` in this directory is
-the example scenario in the form this engine reads; `engine/examples/` has it as the
-JavaScript engine reads it.
-
-## It is a workspace of its own
-
-`engine/Cargo.toml` and its lock file are part of what the recorded hash of the WebAssembly
-module covers (`engine/xtb_wasm.json`). So that adding this crate changes nothing there, it
-has its own `[workspace]` and its own `Cargo.lock`.

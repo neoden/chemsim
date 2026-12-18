@@ -39,32 +39,9 @@ const METHOD_NOT_FOUND: i64 = -32601;
 const INVALID_PARAMS: i64 = -32602;
 const UNSUPPORTED_VERSION: i64 = -32022;
 
-/// How long a client may keep the list of tools or a guide: they do not change while the
+/// How long a client may keep the list of tools or a topic of the help: they do not change while the
 /// server runs.
 const LISTS_KEEP_FOR_MS: u64 = 3_600_000;
-
-const INSTRUCTIONS: &str = "\
-chemsim runs quantum molecular dynamics of one small world of atoms. You ask about the \
-world, act on it, and let time pass, each with a tool.
-
-Begin with `start`, which loads a scenario: no world is loaded until then. Its answer says \
-what the world has and which parameters the scenario has.
-
-Ask about the world with `query` and act on it with `act`. Each has several kinds, which \
-its description lists, and takes one of them written whole: { \"ask\": { \"query\": \
-\"distance\", ... } }, { \"do\": { \"action\": \"push\", ... } }. Before you use a kind for \
-the first time, `describe` it: that gives its arguments, an example to send as it is, and \
-what it answers.
-
-Time passes only when you call `run`, which says for how long. To be told when something \
-happens, `watch` for it with \"pause\": true and `run`: the run comes back where it happened.
-
-Every amount is written with its unit: { \"unit\": \"A\", \"amount\": 3.2 }. A refusal says \
-what is wrong and has `consequence`: `mistake` (change the request), `not_now` (the world \
-is not in a state for it) or `engine_failed` (the calculator failed).
-
-`guide` gives a short text on how a run goes, how atoms are named, how amounts are written. \
-To write a scenario yourself, `describe` \"scenario\" first.";
 
 /// A JSON-RPC error: the code and what to say.
 struct ProtocolError {
@@ -189,7 +166,7 @@ impl Server {
             "server/discover" => Ok(json!({
                 "supportedVersions": [MODERN_VERSION],
                 "capabilities": capabilities(),
-                "instructions": INSTRUCTIONS,
+                "instructions": api::INTRODUCTION,
                 "ttlMs": LISTS_KEEP_FOR_MS,
                 "cacheScope": "public"
             })),
@@ -226,7 +203,7 @@ impl Server {
             "protocolVersion": version,
             "capabilities": capabilities(),
             "serverInfo": server_info(),
-            "instructions": INSTRUCTIONS
+            "instructions": api::INTRODUCTION
         })
     }
 
@@ -280,7 +257,10 @@ fn error_reply(id: &Value, error: &ProtocolError) -> Value {
 }
 
 /// The tools: those of the engine.
-fn tools() -> Vec<Value> {
+/// The tools of the engine as the protocol lists them: for each its name, its description
+/// and the JSON Schema of its arguments. A host that shows the tools to an agent some other
+/// way than this server (a page that registers them with a browser) lists them the same.
+pub fn tools() -> Vec<Value> {
     api::methods().iter().map(tool_of).collect()
 }
 
@@ -308,8 +288,8 @@ fn tool_of(method: &Method) -> Value {
     })
 }
 
-fn guide_uri(name: &str) -> String {
-    format!("chemsim://guide/{name}")
+fn help_uri(name: &str) -> String {
+    format!("chemsim://help/{name}")
 }
 
 const SCENARIO_SCHEMA_URI: &str = "chemsim://schema/scenario";
@@ -323,12 +303,12 @@ fn resources() -> Vec<Value> {
                         before writing one for `start`, or to read a journal or a saved world",
         "mimeType": "application/schema+json"
     })];
-    for guide in api::GUIDES {
+    for topic in api::HELP_TOPICS {
         resources.push(json!({
-            "uri": guide_uri(guide.name),
-            "name": guide.name,
-            "title": guide.title,
-            "description": guide.title,
+            "uri": help_uri(topic.name),
+            "name": topic.name,
+            "title": topic.title,
+            "description": topic.title,
             "mimeType": "text/plain"
         }));
     }
@@ -348,14 +328,14 @@ fn read_resource(params: &Value) -> std::result::Result<Value, ProtocolError> {
             "cacheScope": "public"
         }));
     }
-    let guide = api::GUIDES
+    let topic = api::HELP_TOPICS
         .iter()
-        .find(|guide| guide_uri(guide.name) == uri)
+        .find(|topic| help_uri(topic.name) == uri)
         .ok_or_else(|| ProtocolError::new(INVALID_PARAMS, format!("Unknown resource: {uri}")))?;
     let mut contents = Map::new();
     contents.insert("uri".into(), json!(uri));
     contents.insert("mimeType".into(), json!("text/plain"));
-    contents.insert("text".into(), json!(guide.text));
+    contents.insert("text".into(), json!(topic.text));
     Ok(json!({
         "contents": [contents],
         "ttlMs": LISTS_KEEP_FOR_MS,
@@ -641,16 +621,16 @@ mod tests {
     }
 
     #[test]
-    fn the_guides_and_the_schema_of_a_scenario_are_resources_too() {
+    fn the_topics_of_the_help_and_the_schema_of_a_scenario_are_resources_too() {
         let mut server = server();
         let listed = ask(&mut server, "resources/list", json!({}));
         let resources = listed["result"]["resources"].as_array().unwrap();
-        assert_eq!(resources.len(), api::GUIDES.len() + 1);
+        assert_eq!(resources.len(), api::HELP_TOPICS.len() + 1);
         assert_eq!(resources[0]["uri"], json!("chemsim://schema/scenario"));
-        assert_eq!(resources[1]["uri"], json!("chemsim://guide/run"));
+        assert_eq!(resources[1]["uri"], json!("chemsim://help/run"));
 
-        let guide = json!({ "uri": "chemsim://guide/run" });
-        let read = ask(&mut server, "resources/read", guide);
+        let topic = json!({ "uri": "chemsim://help/run" });
+        let read = ask(&mut server, "resources/read", topic);
         let text = read["result"]["contents"][0]["text"].as_str().unwrap();
         assert!(text.contains("A run is in one of four states"));
         let schema = json!({ "uri": "chemsim://schema/scenario" });
@@ -659,7 +639,7 @@ mod tests {
         let schema: Value = serde_json::from_str(text).unwrap();
         assert_eq!(schema["required"], json!(["format", "model"]));
 
-        let unknown = json!({ "uri": "chemsim://guide/x" });
+        let unknown = json!({ "uri": "chemsim://help/x" });
         let refused = ask(&mut server, "resources/read", unknown);
         assert_eq!(refused["error"]["code"], json!(INVALID_PARAMS));
     }

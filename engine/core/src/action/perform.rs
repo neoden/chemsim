@@ -438,7 +438,16 @@ impl Performing<'_> {
             .map(|&atom| self.world.atoms[atom].element)
             .collect();
         let world_charge = self.world.charge - action.charge;
-        let leaving_unpaired = fewest_unpaired(&elements, action.charge);
+        let leaving_unpaired = match action.unpaired {
+            Some(unpaired) => {
+                check_spin(&elements, action.charge, unpaired, "the atoms that leave")
+                    .map_err(|refused| Error::action(refused.message))?;
+                unpaired
+            }
+            None => fewest_unpaired(&elements, action.charge),
+        };
+        // The spins of what leaves and of what stays may point the same way or opposite
+        // ways: either way the world keeps the difference.
         let world_unpaired = (self.world.unpaired - leaving_unpaired).abs();
         self.emit(ResolvedAction::Remove {
             atoms: ids.clone(),
@@ -1262,6 +1271,66 @@ mod tests {
     }
 
     #[test]
+    fn a_turn_keeps_the_point_its_axis_starts_from_and_moves_the_other_atoms() {
+        // Two turns to aim two molecules at each other: the lone pair of ammonia at borane,
+        // then the normal of borane at the nitrogen. The second turns borane about its
+        // middle, which in a borane that is not quite symmetric is not the boron.
+        let lone_pair = json!({ "lone_pair_of": "nh3" });
+        let angle_to = |world: &mut World, target: &str| {
+            let query = json!({ "query": "axis_angle", "axis": lone_pair, "to": target });
+            measure(world, query)
+        };
+        let aim_borane = json!({
+            "action": "orient", "what": "bh3", "axis": { "normal_of": "bh3" }, "toward": "N1",
+            "may_bond": true
+        });
+        let aim_ammonia_at = |target: &str| {
+            json!({
+                "action": "orient", "what": "nh3", "axis": lone_pair, "toward": target,
+                "may_bond": true
+            })
+        };
+        // One hydrogen pulled out, as a vibration does: the middle of borane is then beside
+        // the boron. And borane tilted, so that the second turn has something to do.
+        let stretch = json!({
+            "action": "translate", "atoms": ["H4"],
+            "by": { "unit": "bohr", "amount": [0.0, 0.5, 0.2] }
+        });
+        let tilt = json!({
+            "action": "rotate", "atoms": ["B1", "H4", "H5", "H6"],
+            "center": { "unit": "bohr", "amount": [6.0, 0.3, 0.1] },
+            "axis": [0.0, 0.0, 1.0], "angle": { "unit": "deg", "amount": 25 }
+        });
+
+        // Aimed at the boron: the second turn moves the boron, and the aim is a little off.
+        let mut at_the_atom = ammonia_and_borane();
+        act(&mut at_the_atom, stretch.clone()).unwrap();
+        act(&mut at_the_atom, tilt.clone()).unwrap();
+        let nitrogen_before = at_the_atom.positions[0];
+        act(&mut at_the_atom, aim_ammonia_at("B1")).unwrap();
+        assert_eq!(
+            at_the_atom.positions[0], nitrogen_before,
+            "the lone pair starts at the nitrogen, which stays"
+        );
+        assert!(angle_to(&mut at_the_atom, "B1") < 1e-4);
+        let boron_before = at_the_atom.positions[4];
+        act(&mut at_the_atom, aim_borane.clone()).unwrap();
+        assert_ne!(at_the_atom.positions[4], boron_before, "the boron moved");
+        let off = angle_to(&mut at_the_atom, "B1");
+        assert!(off > 0.05 && off < 5.0, "{off} deg off the boron");
+
+        // Aimed at borane as a whole: its middle stays through the second turn, and so does
+        // the aim.
+        let mut at_the_whole = ammonia_and_borane();
+        act(&mut at_the_whole, stretch).unwrap();
+        act(&mut at_the_whole, tilt).unwrap();
+        act(&mut at_the_whole, aim_ammonia_at("bh3")).unwrap();
+        act(&mut at_the_whole, aim_borane).unwrap();
+        let off = angle_to(&mut at_the_whole, "bh3");
+        assert!(off < 1e-4, "{off} deg off the middle of borane");
+    }
+
+    #[test]
     fn orient_turns_an_axis_onto_a_point() {
         let mut world = ammonia_and_borane();
         let outcome = act(
@@ -1551,6 +1620,43 @@ mod tests {
             world.unpaired, 0,
             "what leaves takes its unpaired electron along"
         );
+    }
+
+    #[test]
+    fn what_leaves_takes_the_unpaired_electrons_the_action_says() {
+        // Ammonia and borane, each with an even number of electrons, and the world said to
+        // have two unpaired electrons.
+        let mut world = ammonia_and_borane();
+        act(&mut world, json!({ "action": "set", "world_unpaired": 2 })).unwrap();
+        let first_molecule = json!("bh3");
+
+        // Not said, a molecule with an even number of electrons takes none along.
+        let mut not_said = world.clone();
+        let removed = json!({ "action": "remove", "what": first_molecule, "charge": 0 });
+        act(&mut not_said, removed).unwrap();
+        assert_eq!(not_said.unpaired, 2);
+
+        // Said, it takes them, and the world keeps the rest.
+        let mut said = world.clone();
+        let removed =
+            json!({ "action": "remove", "what": first_molecule, "charge": 0, "unpaired": 2 });
+        let outcome = act(&mut said, removed).unwrap();
+        assert_eq!(said.unpaired, 0);
+        assert_eq!(report_of(&outcome)["world_unpaired"], json!(0));
+
+        // A number the leaving atoms cannot have is refused, and nothing changes.
+        for impossible in [1, 8, -1] {
+            let removed = json!({
+                "action": "remove", "what": first_molecule, "charge": 0, "unpaired": impossible
+            });
+            let refused = act(&mut world, removed).unwrap_err();
+            assert!(
+                refused.message.starts_with("remove: the atoms that leave"),
+                "{}",
+                refused.message
+            );
+            assert_eq!(world.unpaired, 2);
+        }
     }
 
     #[test]

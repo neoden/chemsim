@@ -19,8 +19,9 @@ use crate::world::{Moment, WorldSection};
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "state", rename_all = "lowercase")]
 pub enum RunState {
-    /// The next boundary can be taken.
-    Running,
+    /// The run can go on: the next boundary can be taken. It says nothing of whether time is
+    /// passing now: a run stands still between two calls and is ready all the same.
+    Ready,
     /// Events that pause the run have happened: it is paused on these, by their names. The
     /// world stands at the boundary they happened at, to be looked at and acted on; the run
     /// goes on when it is told to (`Session::resume`).
@@ -35,8 +36,8 @@ pub enum RunState {
 }
 
 impl RunState {
-    pub fn is_running(&self) -> bool {
-        matches!(self, RunState::Running)
+    pub fn is_ready(&self) -> bool {
+        matches!(self, RunState::Ready)
     }
 }
 
@@ -44,8 +45,8 @@ impl RunState {
 pub const STATE: &[Field] = &[
     Field::required(
         "state",
-        Kind::OneOf(&["running", "paused", "stalled", "failed"]),
-        "running: `run` lets it go on. paused: events that pause the run happened; `resume`, \
+        Kind::OneOf(&["ready", "paused", "stalled", "failed"]),
+        "ready: nothing stops the run, and `run` lets it go on. paused: events that pause the run happened; `resume`, \
          then `run`. stalled: the calculator failed on a step; `set` a setting of the \
          calculator, `retry`, then `run`. failed: the run cannot go on",
     ),
@@ -253,7 +254,7 @@ impl Run {
             happened: BTreeMap::new(),
             events: Vec::new(),
             journal,
-            state: RunState::Running,
+            state: RunState::Ready,
         }
     }
 
@@ -325,8 +326,8 @@ mod tests {
     #[test]
     fn the_state_of_a_run_says_why_it_stopped() {
         assert_eq!(
-            serde_json::to_value(RunState::Running).unwrap(),
-            json!({ "state": "running" })
+            serde_json::to_value(RunState::Ready).unwrap(),
+            json!({ "state": "ready" })
         );
         let stalled = RunState::Stalled {
             failure: "did not converge".into(),
@@ -335,7 +336,7 @@ mod tests {
             serde_json::to_value(&stalled).unwrap(),
             json!({ "state": "stalled", "failure": "did not converge" })
         );
-        assert!(!stalled.is_running());
+        assert!(!stalled.is_ready());
         let paused = RunState::Paused {
             on: vec!["bonded".into()],
         };
@@ -343,6 +344,6 @@ mod tests {
             serde_json::to_value(&paused).unwrap(),
             json!({ "state": "paused", "on": ["bonded"] })
         );
-        assert!(!paused.is_running());
+        assert!(!paused.is_ready());
     }
 }

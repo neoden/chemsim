@@ -34,7 +34,8 @@ says the boundary it was given at, `at: { step, time }`.
 
 A run is in one of four states (the query `status` says which):
 
-- `running`: `run` lets it go on.
+- `ready`: nothing stops it, and `run` lets it go on. This is also what a run that came
+  back because its time was up says: ready does not mean that time is passing.
 - `paused`, with `on`: events that pause the run have happened. The world stands where they
   happened. Look at it, act on it if you want, then `resume` and `run`.
 - `stalled`, with `failure`: the calculator failed on a step. The world stands at its last
@@ -127,7 +128,7 @@ Answers what there is to work with: the world, the state of the run, the paramet
 | `world.fragments.atoms` | required | list of: text | the ids of its atoms that are in the world |
 | `world.gone` | required | list of: text | the ids of the atoms that have left |
 | `status` | required | `{ state, on?, failure?, started, happened, waiting_for }` | the state of the run, as the query `status` answers |
-| `status.state` | required | `"running"` or `"paused"` or `"stalled"` or `"failed"` | running: `run` lets it go on. paused: events that pause the run happened; `resume`, then `run`. stalled: the calculator failed on a step; `set` a setting of the calculator, `retry`, then `run`. failed: the run cannot go on |
+| `status.state` | required | `"ready"` or `"paused"` or `"stalled"` or `"failed"` | ready: nothing stops the run, and `run` lets it go on. paused: events that pause the run happened; `resume`, then `run`. stalled: the calculator failed on a step; `set` a setting of the calculator, `retry`, then `run`. failed: the run cannot go on |
 | `status.on` |  | list of: text | with paused: the names of the events the run paused on |
 | `status.failure` |  | text | with stalled and failed: what went wrong |
 | `status.started` | required | [moment](#moment) | the boundary the run started at |
@@ -203,7 +204,7 @@ Answers where the world stands now, what was noticed on the way, and why the run
 | `applied.by` | required | text | who did it |
 | `applied.do` | required | [action](#action) | the action, resolved: with explicit atoms and amounts |
 | `errors` |  | list of: text | what could not be told on the way |
-| `state` | required | `"running"` or `"paused"` or `"stalled"` or `"failed"` | running: `run` lets it go on. paused: events that pause the run happened; `resume`, then `run`. stalled: the calculator failed on a step; `set` a setting of the calculator, `retry`, then `run`. failed: the run cannot go on |
+| `state` | required | `"ready"` or `"paused"` or `"stalled"` or `"failed"` | ready: nothing stops the run, and `run` lets it go on. paused: events that pause the run happened; `resume`, then `run`. stalled: the calculator failed on a step; `set` a setting of the calculator, `retry`, then `run`. failed: the run cannot go on |
 | `on` |  | list of: text | with paused: the names of the events the run paused on |
 | `failure` |  | text | with stalled and failed: what went wrong |
 
@@ -215,11 +216,11 @@ It takes no arguments.
 
 Example: `{}`
 
-Answers the state of the run: running:
+Answers the state of the run: ready:
 
 | Field | | Takes | Meaning |
 |---|---|---|---|
-| `state` | required | `"running"` or `"paused"` or `"stalled"` or `"failed"` | running: `run` lets it go on. paused: events that pause the run happened; `resume`, then `run`. stalled: the calculator failed on a step; `set` a setting of the calculator, `retry`, then `run`. failed: the run cannot go on |
+| `state` | required | `"ready"` or `"paused"` or `"stalled"` or `"failed"` | ready: nothing stops the run, and `run` lets it go on. paused: events that pause the run happened; `resume`, then `run`. stalled: the calculator failed on a step; `set` a setting of the calculator, `retry`, then `run`. failed: the run cannot go on |
 | `on` |  | list of: text | with paused: the names of the events the run paused on |
 | `failure` |  | text | with stalled and failed: what went wrong |
 | `at` | required | [moment](#moment) | the boundary the world stood at when this was answered |
@@ -232,11 +233,11 @@ It takes no arguments.
 
 Example: `{}`
 
-Answers the state of the run: running:
+Answers the state of the run: ready:
 
 | Field | | Takes | Meaning |
 |---|---|---|---|
-| `state` | required | `"running"` or `"paused"` or `"stalled"` or `"failed"` | running: `run` lets it go on. paused: events that pause the run happened; `resume`, then `run`. stalled: the calculator failed on a step; `set` a setting of the calculator, `retry`, then `run`. failed: the run cannot go on |
+| `state` | required | `"ready"` or `"paused"` or `"stalled"` or `"failed"` | ready: nothing stops the run, and `run` lets it go on. paused: events that pause the run happened; `resume`, then `run`. stalled: the calculator failed on a step; `set` a setting of the calculator, `retry`, then `run`. failed: the run cannot go on |
 | `on` |  | list of: text | with paused: the names of the events the run paused on |
 | `failure` |  | text | with stalled and failed: what went wrong |
 | `at` | required | [moment](#moment) | the boundary the world stood at when this was answered |
@@ -313,11 +314,9 @@ Answers the world, as a scenario with a `world` section:
 
 #### `frame`
 
-What a viewer draws: every atom the world has had, where each is, and which are in the world now.
+What a viewer draws: every atom the world has had, where each is, and which are in the world now. With the charge, the unpaired electrons and the calculator, so that a viewer can compute what it draws by itself.
 
-| Field | | Takes | Meaning |
-|---|---|---|---|
-| `orbitals` |  | `true` or `false` | true: with the orbitals at these positions, which costs a calculation |
+It takes no arguments.
 
 Example: `{}`
 
@@ -331,16 +330,11 @@ Answers the frame:
 | `present` | required | list of: `true` or `false` | which of them are in the world now |
 | `positions` | required | a length with `[x, y, z]` for each atom (`A`, `bohr`) | where each is, in the order of `ids` |
 | `potential_energy` | required | an energy (`kcal_mol`, `kJ_mol`, `eV`, `Eh`), or `null` | the energy at these positions; null: the world was changed since it was computed |
-| `orbitals` |  | `{ energies, occupations, occupations_up, coefficients, shells }` | the orbitals, in a frame that was asked for with them |
-| `orbitals.energies` | required | an energy with a list of numbers (`kcal_mol`, `kJ_mol`, `eV`, `Eh`) | the energy of each orbital, the lowest first |
-| `orbitals.occupations` | required | list of: number | the electrons in each orbital, both spins together: 0 to 2 |
-| `orbitals.occupations_up` | required | list of: number | those of them with spin up: 0 to 1 |
-| `orbitals.coefficients` | required | list of: list of: number | for each orbital, how much of each function it has; the functions go atom by atom and shell by shell: one for s, three for p (x, y, z), five for d |
-| `orbitals.shells` | required | list of: `{ atom, angular_momentum, exponents, contractions }` | the shells of functions |
-| `orbitals.shells.atom` | required | whole number, not negative | the number of the atom it is on, in the lists of the frame |
-| `orbitals.shells.angular_momentum` | required | whole number, not negative | 0 for s, 1 for p, 2 for d |
-| `orbitals.shells.exponents` | required | list of: number | the exponents of its Gaussians, in bohr^-2 |
-| `orbitals.shells.contractions` | required | list of: number | how much of each Gaussian it has |
+| `charge` | required | whole number | the charge of the whole world |
+| `unpaired` | required | whole number | its unpaired electrons |
+| `calculator` | required | `{ name, settings }` | the calculator the world is computed with, and its settings as they stand |
+| `calculator.name` | required | text | the name of a calculator the engine has; the query `calculator` lists them |
+| `calculator.settings` | required | as described | the settings of that calculator, all of them. Which there are depends on the calculator; write {} for one that has none |
 
 ### Find out how
 
@@ -350,7 +344,8 @@ Describes what is named: a kind of query, an action, a tool. For each: what it d
 
 | Field | | Takes | Meaning |
 |---|---|---|---|
-| `names` |  | list of: text | what to describe: kinds of query ("distance"), actions ("push"), tools ("run"), or a whole family by its name: "query", "action", "condition", "event", "selector", "scenario". Not written: the names there are |
+| `names` |  | list of: text | what to describe, a list of names (a name alone is taken as a list of one): kinds of query ("distance"), actions ("push"), tools ("run"), or a family by its name, which is then written out whole: "selector", "point", "axis", "condition", "event", "moment", "query", "action", "scenario". Not written: the names there are |
+| `reply` |  | `true` or `false` | true: with the JSON Schema of what each answers. Not written: how each is written, and what it answers in a sentence |
 
 Example: `{ "names": ["distance", "push"] }`
 
@@ -358,39 +353,42 @@ Answers the description and the schemas of what was named:
 
 | Field | | Takes | Meaning |
 |---|---|---|---|
-| `described` | required | list of: `{ name, is, about, written, example, answers, reply }` | what was asked about, in the order it was named |
+| `described` | required | list of: `{ name, is, about, written, example, answers, reply? }` | what was asked about, in the order it was named |
 | `described.name` | required | text | what it is called |
 | `described.is` | required | text | what it is: a kind of query, an action, or a tool |
 | `described.about` | required | text | what it does |
-| `described.written` | required | as described | the JSON Schema of how it is written: for a kind of query, the `ask` of the tool `query`; for an action, the `do` of the tool `act`; for a tool, its arguments. A `$ref` in it points into `$defs` of this reply |
-| `described.example` | required | as described | arguments that are right, to go by |
+| `described.written` | required | as described | the JSON Schema of how it is written: for a kind of query, the `ask` of the tool `query`; for an action, the `do` of the tool `act`; for a tool, its arguments. A `$ref` in it points into `$defs` of this reply; a family is named there and written out when `describe` is asked about it by its name |
+| `described.example` | required | as described | arguments of the right form, written for a world of ammonia (`nh3`, `N1`) and borane (`bh3`, `B1`). The names of your world are in the query `world` |
 | `described.answers` | required | text | what it answers, in a sentence |
-| `described.reply` | required | as described | the JSON Schema of what it answers |
+| `described.reply` |  | as described | the JSON Schema of what it answers, when `describe` was asked with `reply` |
 | `names` |  | `{ queries, actions, tools, families }` | when nothing was named: the names there are to ask about |
 | `names.queries` | required | list of: text | the kinds of query, for the tool `query` |
 | `names.actions` | required | list of: text | the actions, for the tool `act` |
 | `names.tools` | required | list of: text | the tools |
 | `names.families` | required | list of: text | the kinds of value that have a name, each of which is described whole |
 | `scenario` |  | as described | the JSON Schema of a scenario, when `scenario` was asked about |
-| `$defs` | required | by name: as described | the kinds the schemas refer to, each written once: a selector, a point, an event |
+| `$defs` | required | by name: as described | the kinds the schemas refer to, each once. The families (a selector, a point, an axis, an event) are only named, with where to find them, unless asked about by name |
 
-#### `guide`
+#### `help`
 
-Gives a short text that no schema says: how a run goes, how atoms are named, how amounts are written.
-
-| Field | | Takes | Meaning |
-|---|---|---|---|
-| `name` | required | `"run"` or `"names"` or `"quantities"` | which guide |
-
-Example: `{ "name": "run" }`
-
-Answers the guide:
+The help, to find your way: with nothing asked for, what this is and the topics there are; with a topic, its text: how a run goes, how atoms are named, how amounts are written. For how exactly something is written, `describe` it.
 
 | Field | | Takes | Meaning |
 |---|---|---|---|
-| `name` | required | text | the guide |
-| `title` | required | text | what it is about |
-| `text` | required | text | the guide itself |
+| `topic` |  | `"run"` or `"names"` or `"quantities"` | which topic to read. Not written: the introduction, and the topics there are |
+
+Example: `{ "topic": "run" }`
+
+Answers the introduction and the topics, or the text of a topic:
+
+| Field | | Takes | Meaning |
+|---|---|---|---|
+| `topic` |  | text | the topic that was asked for |
+| `title` |  | text | what the topic is about |
+| `text` | required | text | the text of the topic; with no topic asked for, the introduction |
+| `topics` |  | list of: `{ topic, title }` | with no topic asked for: the topics there are |
+| `topics.topic` | required | text | the name to ask `help` for |
+| `topics.title` | required | text | what it is about |
 
 ## The kinds of query
 
@@ -509,6 +507,26 @@ Answers the angle, in deg:
 | Field | | Takes | Meaning |
 |---|---|---|---|
 | `answer` | required | an angle (`deg`, `rad`) | the angle, in deg |
+
+### `axis_direction`
+
+Where an axis starts and which way it points: the axis itself, as `orient` and `axis_angle` take it.
+
+| Field | | Takes | Meaning |
+|---|---|---|---|
+| `query` | required | `"axis_direction"` | which question this is |
+| `axis` | required | [axis](#axis) | the axis |
+
+Example: `query { "ask": {"query":"axis_direction","axis":{"lone_pair_of":"nh3"}} }`
+
+Answers the point it starts from (in A), its direction and whether its two ends are equal:
+
+| Field | | Takes | Meaning |
+|---|---|---|---|
+| `answer` | required | `{ from, direction, two_sided }` | the point it starts from (in A), its direction and whether its two ends are equal |
+| `answer.from` | required | a length with `[x, y, z]` (`A`, `bohr`) | the point the axis starts from |
+| `answer.direction` | required | list of 3: number | which way it points: a vector of length one |
+| `answer.two_sided` | required | `true` or `false` | true: the axis has no preferred end (the normal of a plane), and the opposite direction is as good |
 
 ### `bond`
 
@@ -701,7 +719,7 @@ Answers what the part would leave with:
 |---|---|---|---|
 | `answer` | required | `{ charge, unpaired }` | what the part would leave with |
 | `answer.charge` | required | whole number | the charge the part would leave with |
-| `answer.unpaired` | required | whole number | the unpaired electrons it would leave with |
+| `answer.unpaired` | required | whole number | the unpaired electrons it would leave with: the spin the world has on its atoms, to the nearest number its electron count allows |
 
 ### `energy`
 
@@ -808,7 +826,7 @@ Answers the state of the run and its events:
 | Field | | Takes | Meaning |
 |---|---|---|---|
 | `answer` | required | `{ state, on?, failure?, started, happened, waiting_for }` | the state of the run and its events |
-| `answer.state` | required | `"running"` or `"paused"` or `"stalled"` or `"failed"` | running: `run` lets it go on. paused: events that pause the run happened; `resume`, then `run`. stalled: the calculator failed on a step; `set` a setting of the calculator, `retry`, then `run`. failed: the run cannot go on |
+| `answer.state` | required | `"ready"` or `"paused"` or `"stalled"` or `"failed"` | ready: nothing stops the run, and `run` lets it go on. paused: events that pause the run happened; `resume`, then `run`. stalled: the calculator failed on a step; `set` a setting of the calculator, `retry`, then `run`. failed: the run cannot go on |
 | `answer.on` |  | list of: text | with paused: the names of the events the run paused on |
 | `answer.failure` |  | text | with stalled and failed: what went wrong |
 | `answer.started` | required | [moment](#moment) | the boundary the run started at |
@@ -889,6 +907,7 @@ Takes atoms out of the world. They stay listed, as gone, and their ids are never
 | `action` | required | `"remove"` | which action this is |
 | `what` | required | [selector](#selector) | the atoms to take out; they stay listed, as gone, and keep their ids |
 | `charge` | required | whole number | the charge the atoms take with them: the charge of the world falls by this much. The engine cannot know it; the query `part` gives an estimate |
+| `unpaired` |  | whole number | the unpaired electrons the atoms take with them; not written: the fewest their electron count allows (none, or one if it is odd). Write it where more leave: an oxygen molecule takes two. The query `part` gives an estimate |
 
 Example: `act { "do": {"action":"remove","what":"bh3","charge":0} }`
 
@@ -941,12 +960,12 @@ Reports what placing the atoms left behind:
 
 ### `orient`
 
-Turns atoms about the point an axis starts from, so that the axis points at a target.
+Turns atoms about the point an axis starts from, so that the axis points at a target. That point stays where it is, and every other atom that is turned moves: a lone pair starts at its atom, the normal of a fragment at the middle of the fragment, { from, to } at `from`. So what was aimed earlier at one of the atoms turned now may be a little off afterwards. Aim at what the turn leaves in place (for a normal, the fragment as a whole and not one of its atoms), or do that aiming last.
 
 | Field | | Takes | Meaning |
 |---|---|---|---|
 | `action` | required | `"orient"` | which action this is |
-| `what` | required | [selector](#selector) | the atoms to turn, about the point the axis starts from |
+| `what` | required | [selector](#selector) | the atoms to turn, about the point the axis starts from: that point stays, the other atoms move |
 | `axis` | required | [axis](#axis) | the axis that is to point at the target |
 | `toward` | required | [point](#point) | the point the axis is turned to |
 | `roll` |  | `{ atom, toward }` | then turn about that line until an atom faces a point as well as it can |
@@ -1261,7 +1280,7 @@ A scenario names its calculator in `model.calculator.name` and gives it all its 
 
 ### GFN2-xTB
 
-GFN2-xTB: a semiempirical quantum-chemical method for the elements H to Rn. It gives energies, forces, atomic charges and orbitals.
+GFN2-xTB: a semiempirical quantum-chemical method for the elements H to Rn. It gives energies, forces, atomic charges and the spin on each atom.
 
 | Field | | Takes | Meaning |
 |---|---|---|---|
@@ -1323,7 +1342,7 @@ claude mcp add chemsim -- /path/to/chemsim mcp
 | `--for FS` | stops after this many femtoseconds of the world |
 | `--until EVENT` | goes on through the pauses before this event, and stops when it has happened |
 | `--ask` | asks a query where the run stopped, written whole: `{ "query": kind, ... }`; may be repeated |
-| `--journal`, `--save`, `--frame` | write the journal, the world, the last frame with orbitals |
+| `--journal`, `--save`, `--frame` | write the journal, the world, the last frame |
 
 Without `--until` the run stops at the first event that pauses it. The command refuses to
 start a run that nothing is sure to stop: such a scenario needs `--for`, or an event with

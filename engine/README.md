@@ -1,43 +1,57 @@
 # The chemsim engine
 
-The host of one simulated world: it takes a scenario or a saved world, steps it (Born–Oppenheimer dynamics on GFN2-xTB forces), answers questions about it, applies actions to it and keeps a journal of them, so that a run replays to the bit. No DOM: it runs in a browser worker and in Node, with nothing installed beyond Node.
+Everything of chemsim that computes, in Rust. One cargo workspace with three libraries and
+the two programs built from them.
 
-It knows nothing of the page in `../app/`, which is one of its clients; `tests/boundary.test.mjs` keeps it that way.
+| Library | What it does | What it knows about |
+|---|---|---|
+| `third_party/axtb` (a git submodule) | quantum chemistry: atoms → energy, forces, charges, orbitals (GFN2-xTB) | a molecule |
+| `core/` (`chemsim-engine`) | the experiment: world, scenario, run, events, queries, actions, journal | the world; takes forces from axtb |
+| `relax/` (`chemsim-relax`) | takes a molecule to the nearest minimum of its energy, step by step | a molecule; takes forces from axtb |
 
-- [`docs/engine.md`](docs/engine.md) — why it exists, its principles, how it is built, the API.
-- [`docs/scenario-format.md`](docs/scenario-format.md) and [`docs/scenario.schema.json`](docs/scenario.schema.json) — what it reads and writes.
-- [`docs/session.md`](docs/session.md) — the protocol between a host of a world and its clients (proposed).
+| Program | Built from | For |
+|---|---|---|
+| `chemsim` (`core/src/bin/`) | axtb and the engine | the command line, and an agent over MCP |
+| `chemsim_page.wasm` (`page/`) | axtb, the engine and relaxation | the page in the browser (`../app/`) |
+
+The engine is a framework for experiments on a simulated world, and it is meant to be useful
+on its own. Drawing orbitals and relaxing a geometry are not part of an experiment: they live
+beside the engine, and it does not depend on them.
+
+- [`docs/engine.md`](docs/engine.md) — why the engine exists, its principles, how the page uses it.
+- [`core/API.md`](core/API.md) — what a host can do with the engine, method by method, and the
+  format of what it reads and writes. The engine writes this document itself.
+- [`core/README.md`](core/README.md) — how the engine is built, checked and laid out.
 
 ## Layout
 
-- `src/` — the engine (`engine.js` and what it is made of), the tables of the elements (`units.js`) and the calculator (`xtb.js`, `xtb-binding.js`).
-- `xtb_wasm.wasm` — GFN2-xTB from [axtb](https://github.com/atomsforhumanity/axtb) compiled to WebAssembly, committed; `build.sh` rebuilds it from `xtb-wasm/` and `third_party/axtb` (a git submodule), the same file wherever it is built; `xtb_wasm.json` records from what, and `tests/module.test.mjs` checks that the record still holds.
-- `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml` — the cargo workspace around the wrapper and axtb, and the Rust version the module is built with.
-- `cli/scene.mjs` — runs a scenario or a study and prints what happened; `examples/` — scenarios. `cli/module-info.mjs` — what the module was built from.
-- `tests/` — the checks; `md-reference.js` is the earlier integrator of the page that the engine's is checked against.
-- `cases/`, `probe/` — stage-0 geometries and measurements (WebAssembly against native, the cost of a dynamics step).
+- `core/` — the engine and the `chemsim` program. `core/examples/` has a scenario.
+- `relax/` — relaxation. `relax/tests/reference.json` is what the page's earlier JavaScript
+  relaxation gave, which this one is held to.
+- `page/` — the page's module: the engine, relaxation and axtb behind a flat interface that
+  JavaScript calls without a binding generator (`page/src/interface.rs`).
+- `chemsim_page.wasm` — the module, committed. `build.sh` rebuilds it, the same file wherever
+  it is built; `chemsim_page.json` records what from, and `tests/module.test.mjs` checks that
+  the record still holds.
+- `src/page-module.js` — the JavaScript half of the module's interface: text and numbers in
+  and out of its memory, and the WASI calls it needs. `src/units.js` — the tables of the
+  elements the page uses.
+- `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml` — the workspace, and the Rust version the
+  module is built with.
+- `cli/module-info.mjs` — what the module was built from.
 
 ## Use
 
 ```sh
-node engine/cli/scene.mjs engine/examples/bh3-nh3.json                       # run a scenario
-node engine/cli/scene.mjs engine/examples/bh3-nh3.json --study "how often"   # a study: 12 runs, the share that bonded
-node engine/tests/core.test.mjs
-node engine/tests/schema.test.mjs        # needs python3 with jsonschema
-node engine/tests/boundary.test.mjs
-node engine/tests/module.test.mjs        # the module is the one built from the sources here
-engine/build.sh                          # rustup; the Rust version is pinned in rust-toolchain.toml
+cd engine
+cargo build --release                                   # the libraries and the chemsim program
+./target/release/chemsim run core/examples/bh3-nh3.json # run a scenario
+./target/release/chemsim mcp                            # serve the engine to an agent (see core/README.md)
+cargo test                                              # the engine, relaxation and the module's own code
+./build.sh                                              # rebuild chemsim_page.wasm (rustup; the Rust version is pinned)
+node tests/module.test.mjs                              # the module is the one built from the sources here
+node tests/page-module.test.mjs                         # the built file, called from JavaScript as the page calls it
 ```
 
-```js
-import { readFileSync } from 'node:fs';
-import { createEngine } from './engine/src/engine.js';
-import { createXtbEngine } from './engine/src/xtb.js';
-
-const wasm = readFileSync('engine/xtb_wasm.wasm');
-const engine = createEngine({ calculator: () => createXtbEngine(wasm) });
-const { world_state, run_state } = await engine.start(scenario);
-for await (const b of engine.iterate(world_state, run_state)) if (b.done) break;
-```
-
-The code is under the MIT license (`../LICENSE`); axtb inside the module is under the LGPL-3.0 (`../app/licenses/`).
+The code is under the MIT license (`../LICENSE`); axtb inside the module is under the
+LGPL-3.0 (`../app/licenses/`).
