@@ -138,7 +138,7 @@ export function createEditMode(app) {
       busy = { session: ++sessions, before: mol, moved: false, resolve };
       refreshBar();
       app.setStatus('Relaxing: the nuclei go downhill in energy…');
-      app.engine.relax('start', { session: busy.session, numbers: scene.numbers, positions: scene.positions, charge: mol.charge, etemp: state.settings.etemp, unpaired: state.unpaired });
+      app.engine.relax('start', { session: busy.session, numbers: scene.numbers, positions: scene.positions, charge: mol.charge, etemp: state.settings.etemp, solvent: state.settings.solvent, unpaired: state.unpaired });
     });
   }
   app.engine.onRelax = (f) => {

@@ -1,0 +1,139 @@
+<!doctype html><meta charset="utf-8"><title>solvent check</title>
+<style>body{margin:0;background:#222}iframe{border:0;display:block}</style>
+<iframe id="app" width="1400" height="900"></iframe>
+<script type="module">
+// The solvent in the browser: it is chosen in the settings of the run, the picture at rest and
+// the run are computed in it, an agent's change of it shows in the settings, and an experiment
+// starts in vacuum.
+const report = (name, body) => fetch('/__report/' + name, { method: 'POST', body });
+const frame = document.getElementById('app');
+const out = { ok: true, checks: [] };
+const note = (text, good) => {
+  out.checks.push(`${good ? 'ok   ' : 'WRONG'} ${text}`);
+  if (!good) out.ok = false;
+};
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function openApp(query) {
+  const loaded = new Promise((resolve) => frame.addEventListener('load', resolve, { once: true }));
+  frame.src = '/app/index.html?wobble=0&' + query;
+  await loaded;
+  const page = frame.contentWindow;
+  while (!page.chemsim) await sleep(20);
+  await page.chemsim.ready;
+  return page;
+}
+
+async function until(holds, ms = 30000) {
+  const startedAt = performance.now();
+  while (!holds()) {
+    if (performance.now() - startedAt > ms) return false;
+    await sleep(20);
+  }
+  return true;
+}
+
+try {
+  // ---- at rest: ammonium, an ion, which water steadies by 0.14 Eh and hexane by 0.07
+  {
+    const page = await openApp('mol=nh4%2B');
+    const chemsim = page.chemsim;
+    const state = chemsim.state;
+    const select = page.document.getElementById('md-solvent');
+    const summary = () => page.document.getElementById('info').textContent;
+    const choose = async (value) => {
+      const before = state.result;
+      select.value = value;
+      select.dispatchEvent(new Event('change'));
+      await until(() => state.result !== before && state.result !== null, 10000);
+    };
+
+    note(`the list has vacuum and the 25 solvents (${select.options.length} entries, the first "${select.options[0].text}")`,
+      select.options.length === 26 && select.options[0].text === 'Vacuum' && select.value === '');
+    note('a scene starts in vacuum, and the summary does not speak of a solvent',
+      state.settings.solvent === null && !summary().includes('Solvent'));
+    const inVacuum = state.result.energy;
+
+    await choose('water');
+    const inWater = state.result.energy;
+    note(`in water the ion is ${(inVacuum - inWater).toFixed(3)} Eh lower than in vacuum`,
+      state.settings.solvent === 'water' && inVacuum - inWater > 0.1);
+    note(`the summary says so: "…${summary().slice(-40)}"`, summary().includes('SolventWater'));
+
+    await choose('hexane');
+    const inHexane = state.result.energy;
+    note(`in hexane it is ${(inVacuum - inHexane).toFixed(3)} Eh lower: less than in water`,
+      inVacuum - inHexane > 0.05 && inHexane > inWater);
+
+    // The legend of the potential says what is drawn of a molecule in a solvent.
+    page.document.querySelector('#view-mode [data-v="esp"]').click();
+    await sleep(300);
+    const noteOfSolvent = page.document.getElementById('legend-esp-solvent');
+    note('the legend of the potential says that the solvent\'s own part is not drawn', noteOfSolvent.hidden === false);
+
+    await choose('');
+    note('back in vacuum the energy is the one it began with, and the note is gone',
+      Math.abs(state.result.energy - inVacuum) < 1e-9 && state.settings.solvent === null && noteOfSolvent.hidden === true
+      && !summary().includes('Solvent'));
+  }
+
+  // ---- in a run: the solvent is changed while it goes, by the person and by an agent
+  {
+    const page = await openApp('mol=nh4%2B&seed=3&speed=0&thermostat=0&solvent=water');
+    const chemsim = page.chemsim;
+    const state = chemsim.state;
+    const select = page.document.getElementById('md-solvent');
+    note('the address of the page can say the solvent', state.settings.solvent === 'water' && select.value === 'water');
+    const atRest = state.result.energy;
+
+    chemsim.md.run();
+    await until(() => state.md?.steps > 20);
+    chemsim.md.pause();
+    await until(() => !state.md.running);
+    const total = state.md.etot;
+    note(`the run starts from the energy of the picture in water (${state.md.epot.toFixed(4)} against ${atRest.toFixed(4)} Eh)`,
+      Math.abs(state.md.epot - atRest) < 5e-3);
+
+    select.value = 'hexane';
+    select.dispatchEvent(new Event('change'));
+    await until(() => Math.abs(state.md.etot - total) > 0.01, 10000);
+    note(`put into hexane in the run, the ion is ${(state.md.etot - total).toFixed(3)} Eh higher`,
+      state.settings.solvent === 'hexane' && state.md.etot - total > 0.05);
+    const drawn = state.result.energy;
+    note(`the picture is of the ion in hexane (${drawn.toFixed(4)} Eh drawn, ${state.md.epot.toFixed(4)} Eh in the run)`,
+      Math.abs(drawn - state.md.epot) < 1e-4);
+
+    const reply = await chemsim.act({ do: { action: 'set', calculator: { settings: { solvent: 'dmso' } } } });
+    await until(() => select.value === 'dmso', 5000);
+    note('an agent puts the world into DMSO, and the settings show it',
+      !reply.error && state.settings.solvent === 'dmso' && select.value === 'dmso');
+    note(`the summary too: "…${page.document.getElementById('info').textContent.slice(-30)}"`,
+      page.document.getElementById('info').textContent.includes('SolventDMSO'));
+
+    const refused = await chemsim.act({ do: { action: 'set', calculator: { settings: { solvent: 'h2o' } } } });
+    note(`a name the engine does not have is refused with the names it has: "${String(refused.error).slice(0, 70)}…"`,
+      String(refused.error).includes('calculator.settings.solvent: one of acetone') && state.settings.solvent === 'dmso');
+
+    const calculator = await chemsim.query({ ask: { query: 'calculator' } });
+    const names = calculator.answer?.may_be_set?.properties?.solvent?.anyOf?.[0]?.enum ?? [];
+    note(`the query "calculator" tells an agent the ${names.length} solvents`, names.length === 25 && names.includes('wet_octanol'));
+  }
+
+  // ---- an experiment is described for vacuum: it starts there whatever was chosen before
+  {
+    const page = await openApp('mol=h2o&solvent=water');
+    const state = page.chemsim.state;
+    const list = page.document.getElementById('experiment');
+    const before = state.result;
+    list.value = 'adduct';
+    list.dispatchEvent(new Event('change'));
+    await until(() => state.result !== before && state.result !== null && state.experiment?.key === 'adduct', 10000);
+    note('choosing an experiment puts the scene into vacuum', state.settings.solvent === null
+      && page.document.getElementById('md-solvent').value === '');
+  }
+} catch (error) {
+  out.ok = false;
+  out.error = String(error.stack || error);
+}
+await report('done.json', JSON.stringify(out, null, 1));
+</script>

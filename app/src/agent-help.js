@@ -107,7 +107,8 @@ export const PAGE_DESCRIPTIONS = {
       + 'library says the molecule has, where `add` would bring fewer (set world_unpaired after adding)',
   },
   relax: {
-    about: 'Takes a molecule to the nearest minimum of its energy. It does not touch the world.',
+    about: 'Takes a molecule to the nearest minimum of its energy in vacuum, whatever solvent the world is in. '
+      + 'It does not touch the world.',
     written: 'relax(molecule, { unpaired?, wait_s? }): molecule as the engine\'s `add` takes it, '
       + '{ charge, elements, positions: { unit, amount: [[x, y, z], ...] } }',
     example: "await chemsim.relax({ charge: 0, elements: ['H', 'H'], positions: { unit: 'A', amount: [[0, 0, 0], [0.9, 0, 0]] } })",

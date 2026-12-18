@@ -1285,7 +1285,7 @@ GFN2-xTB: a semiempirical quantum-chemical method for the elements H to Rn. It g
 |---|---|---|---|
 | `scf_accuracy` | required | number | a multiplier of the thresholds the electrons are solved to: 1 is the method's default, smaller is tighter. Positive |
 | `electronic_temperature` | required | a temperature (`K`) | the temperature the electrons are smeared at. Not negative. Raising it helps when the electrons do not converge |
-| `solvent` | required | text, or `null` | null: there are no solvents here, the world is in vacuum |
+| `solvent` | required | `"acetone"` or `"acetonitrile"` or `"aniline"` or `"benzaldehyde"` or `"benzene"` or `"carbon_disulfide"` or `"chloroform"` or `"dichloromethane"` or `"diethyl_ether"` or `"dioxane"` or `"dmf"` or `"dmso"` or `"ethanol"` or `"ethyl_acetate"` or `"furan"` or `"hexadecane"` or `"hexane"` or `"methanol"` or `"nitromethane"` or `"octanol"` or `"phenol"` or `"thf"` or `"toluene"` or `"water"` or `"wet_octanol"`, or `null` | the medium the molecules are in, or null: vacuum. A solvent is a continuous medium around the molecules, with no molecules of its own: it screens charges, which steadies ions, and it changes the energy, the forces, the charges of the atoms and the orbitals. It makes no hydrogen bonds and passes no protons on. It is the solvent at room temperature, whatever the thermostat is set to |
 
 ## Refusals
 

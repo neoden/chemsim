@@ -1,9 +1,10 @@
 // The panel of the dynamics: start, pause, a step, reset; the thermostat's temperature and the
-// speed; the settings (time step, coupling, electronic temperature, the wall, the unpaired
-// electrons); the plot of the energies. It shows the run and its settings and hands what the
+// speed; the settings (time step, coupling, electronic temperature, the solvent, the wall, the
+// unpaired electrons); the plot of the energies. It shows the run and its settings and hands what the
 // person changes to the page, which knows what that means for the run.
 import { drawEnergy } from '../chart.js';
 import { BOHR_ANGSTROM } from '../../engine/src/units.js';
+import { SOLVENTS, mediumLabel } from '../solvents.js';
 
 const speedFromSlider = (v) => (v >= 100 ? 0 : Math.round(2 * 10 ** (3 * v / 100))); // 2 … 2000 fs/s, then "max"
 const sliderFromSpeed = (fs) => (fs <= 0 ? 100 : Math.round(100 * Math.log10(fs / 2) / 3));
@@ -15,6 +16,12 @@ const sliderFromSpeed = (fs) => (fs <= 0 ? 100 : Math.round(100 * Math.log10(fs 
 // refresh() after the run or its settings change; chart(history) with every frame.
 export function createDynamicsPanel({ state, run }) {
   const $ = (id) => document.getElementById(id);
+  // the media a scene can be in: vacuum first, then the solvents
+  const VACUUM = '';
+  $('md-solvent').add(new Option(mediumLabel(null), VACUUM));
+  for (const solvent of SOLVENTS) {
+    $('md-solvent').add(new Option(solvent.label, solvent.name));
+  }
   function refresh() {
     const st = state.settings, md = state.md;
     $('md-run').textContent = md?.running ? '⏸ Pause' : '▶ Start';
@@ -27,6 +34,7 @@ export function createDynamicsPanel({ state, run }) {
     $('md-speed-out').textContent = st.speed > 0 ? `${st.speed} fs/s` : 'max';
     $('md-thermo').checked = st.thermostat;
     $('md-dt').value = st.dt; $('md-tau').value = st.tau; $('md-etemp').value = st.etemp;
+    $('md-solvent').value = st.solvent ?? VACUUM;
     $('md-wall').checked = st.wall;
     $('md-wall-r').disabled = !st.wall;
     if (state.molecule) $('md-wall-r').value = (run.wallRadiusNow() * BOHR_ANGSTROM).toFixed(1);
@@ -52,6 +60,10 @@ export function createDynamicsPanel({ state, run }) {
   for (const [id, key, lo, hi] of [['md-dt', 'dt', 0.05, 2], ['md-tau', 'tau', 5, 5000], ['md-etemp', 'etemp', 0, 30000]]) {
     $(id).addEventListener('change', (e) => run.set(key, Math.max(lo, Math.min(hi, +e.target.value || state.settings[key]))));
   }
+  $('md-solvent').addEventListener('change', (e) => {
+    const chosen = e.target.value;
+    run.set('solvent', chosen === VACUUM ? null : chosen);
+  });
   $('md-wall').addEventListener('change', (e) => run.wall(e.target.checked));
   $('md-wall-r').addEventListener('change', (e) => {
     const v = +e.target.value;

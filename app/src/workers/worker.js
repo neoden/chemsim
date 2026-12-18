@@ -12,8 +12,9 @@
 //
 // Messages in:
 //   { type: 'md', cmd: 'init', session, numbers, positions, charge, unpaired,
-//     params, etemp, speed, wall, seed }
-//        starts a world from the page's scene. positions: bohr, flat.
+//     params, etemp, solvent, speed, wall, seed }
+//        starts a world from the page's scene. positions: bohr, flat. etemp: the electronic
+//        temperature, K. solvent: the medium, as the engine names it, or null for vacuum.
 //        params: { dt (fs), thermostat (true or false), temperature (K), tau (fs) }.
 //        wall: { center, radius } in bohr, or null. speed: fs of the world per second, 0 for
 //        as fast as it goes.
@@ -22,7 +23,7 @@
 //        stop (run): { for_fs }: the run stops after this much time of the world.
 //        n (step): how many steps. byAgent: an agent asked, through the page (see below).
 //   { type: 'md', cmd: 'stop', session }                   the world is let go of
-//   { type: 'md', cmd: 'set', session, params?, etemp?, speed?, unpaired?, wall? }
+//   { type: 'md', cmd: 'set', session, params?, etemp?, solvent?, speed?, unpaired?, wall? }
 //   { type: 'md', cmd: 'shift', session, atoms, by }       a molecule moved by hand: by a vector, bohr
 //   { type: 'md', cmd: 'turn', session, atoms, turns }     and turned about its centroid: [[axis, angle in rad], ...]
 //   { type: 'md', cmd: 'drop', session, keep }             the atoms that are not in `keep` leave the world
@@ -166,7 +167,11 @@ function scenarioOf(message, noiseSeed) {
     model: {
       calculator: {
         name: 'GFN2-xTB',
-        settings: { scf_accuracy: DYNAMICS_SCF_ACCURACY, electronic_temperature: kelvin(message.etemp), solvent: null },
+        settings: {
+          scf_accuracy: DYNAMICS_SCF_ACCURACY,
+          electronic_temperature: kelvin(message.etemp),
+          solvent: message.solvent,
+        },
       },
       dynamics: {
         integrator: 'BAOAB',
@@ -506,9 +511,11 @@ function applySettings(message) {
       }
     }
   }
-  if (message.etemp !== undefined) {
-    change.calculator = { settings: { electronic_temperature: kelvin(message.etemp) } };
-  }
+  const calculatorSettings = {};
+  if (message.etemp !== undefined) calculatorSettings.electronic_temperature = kelvin(message.etemp);
+  if (message.solvent !== undefined) calculatorSettings.solvent = message.solvent;
+  const changesTheCalculator = Object.keys(calculatorSettings).length > 0;
+  if (changesTheCalculator) change.calculator = { settings: calculatorSettings };
   if (message.wall !== undefined) change.wall = wallOf(message.wall);
   if (message.unpaired !== undefined) change.world_unpaired = message.unpaired;
 

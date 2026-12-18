@@ -40,6 +40,7 @@ const state = {
     dt: +(params.get('dt') ?? 0.5), // fs
     tau: 100, // fs, coupling time of the thermostat
     etemp: 300, // K, electronic temperature
+    solvent: params.get('solvent') || null, // the medium the scene is in, as the engine names it (solvents.js); null: vacuum
     wall: true, // the soft wall around the scene during dynamics
     wallRadius: null, // its radius set by hand, angstrom; null: by the size of the scene, see wallFor in run.js
   },
@@ -173,7 +174,7 @@ async function recompute() {
   if (freshScene || scene.key !== state.molecule?.key) state.unpaired = state.experiment?.unpaired ?? scene.unpaired;
   freshScene = false;
   setStatus('Calculating…');
-  const res = await engine.compute({ numbers: scene.numbers, positions: scene.positions, charge: scene.charge, etemp: state.settings.etemp, unpaired: state.unpaired });
+  const res = await engine.compute({ numbers: scene.numbers, positions: scene.positions, charge: scene.charge, etemp: state.settings.etemp, solvent: state.settings.solvent, unpaired: state.unpaired });
   if (!res) return; // superseded by a newer request
   if (!res.ok) { setStatus(failure(res), true); return; }
   fixSigns(res);
@@ -232,7 +233,7 @@ async function recomputeMoved(positions) {
   state.molecule = { ...state.molecule, positions };
   dirty = true;
   const m = state.molecule;
-  const res = await engine.compute({ numbers: m.numbers, positions, charge: m.charge, etemp: state.settings.etemp, unpaired: state.unpaired });
+  const res = await engine.compute({ numbers: m.numbers, positions, charge: m.charge, etemp: state.settings.etemp, solvent: state.settings.solvent, unpaired: state.unpaired });
   if (!res) return;
   if (!res.ok) { setStatus(failure(res), true); return; }
   if (statusEl.classList.contains('error')) setStatus(sceneNote());
@@ -241,7 +242,7 @@ async function recomputeMoved(positions) {
 
 // the summary over the panels (ui/info.js), for the world as it is now
 const compositionNow = () => pretty(composition(state.molecule, fragmentsNow()));
-const buildInfo = () => info.show({ result: state.result, md: state.md, formula: compositionNow(), unpaired: state.unpaired });
+const buildInfo = () => info.show({ result: state.result, md: state.md, formula: compositionNow(), unpaired: state.unpaired, solvent: state.settings.solvent });
 const selectOrbital = (m) => setView({ orbital: m });
 
 // the camera distance that frames what is drawn
@@ -360,7 +361,7 @@ onView(null, () => { dirty = true; });
 // ---- controls
 const leaveExperiment = () => {
   // settings an experiment asked for do not outlive it
-  if (state.experiment) Object.assign(state.settings, { etemp: 300, temperature: 300 });
+  if (state.experiment) Object.assign(state.settings, { etemp: 300, temperature: 300, solvent: null });
   state.experiment = null;
   $('experiment').value = '';
 };
@@ -374,7 +375,7 @@ function startExperiment(key) {
   if (!e) { setStatus(sceneNote()); return; }
   state.mol = e.first; state.second = e.second || '';
   $('mol').value = state.mol; $('mol2').value = state.second;
-  Object.assign(state.settings, { temperature: e.temperature ?? 300, etemp: e.etemp ?? 300, speed: e.speed ?? 60, thermostat: true });
+  Object.assign(state.settings, { temperature: e.temperature ?? 300, etemp: e.etemp ?? 300, solvent: e.solvent ?? null, speed: e.speed ?? 60, thermostat: true });
   freshScene = true; // the scene's (or the experiment's) number of unpaired electrons is taken afresh
   params.delete('orb');
   run.stop();
@@ -410,8 +411,14 @@ const run = createRun({
   recomputeAt: (positions) => recomputeMoved(positions),
 });
 engine.onFrame = (f) => run.onFrame(f);
-// the panel of the dynamics (ui/dynamics.js) shows the run and its settings as they are now
-const refreshMd = () => dynamics.refresh();
+// the panel of the dynamics (ui/dynamics.js) shows the run and its settings as they are now;
+// the legends of the potential say so when the scene is in a solvent
+const refreshMd = () => {
+  dynamics.refresh();
+  const inSolvent = state.settings.solvent !== null;
+  $('legend-esp-solvent').hidden = !inSolvent;
+  $('legend-equi-solvent').hidden = !inSolvent;
+};
 
 // ---- the panels (ui/)
 const info = createInfo($('info'));
@@ -434,7 +441,7 @@ async function showEdited(scene, { result, follow } = {}) {
   dirty = true;
   let res = result;
   if (!res) {
-    res = await engine.compute({ numbers: scene.numbers, positions: scene.positions, charge: scene.charge, etemp: state.settings.etemp, unpaired: state.unpaired });
+    res = await engine.compute({ numbers: scene.numbers, positions: scene.positions, charge: scene.charge, etemp: state.settings.etemp, solvent: state.settings.solvent, unpaired: state.unpaired });
     if (!res || seq !== shows) return false; // a newer state is on its way
     if (!res.ok) {
       state.result = null;

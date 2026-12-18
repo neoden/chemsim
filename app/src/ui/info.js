@@ -1,13 +1,15 @@
 // The summary over the panels: the method and the energy at rest, or the time, temperature
-// and energies of a run; the gap, what is in the scene, the unpaired electrons.
+// and energies of a run; the gap, what is in the scene, the unpaired electrons, the solvent.
 import { frontier } from '../orbitals.js';
+import { mediumLabel } from '../solvents.js';
 import { HARTREE_EV } from '../../engine/src/units.js';
 import { fmt } from './format.js';
 
-// list: a <dl>. show({ result, md, formula, unpaired }): result, the orbitals (null when the
-// scene could not be computed); md, the run (null at rest); formula, what is in the scene.
+// list: a <dl>. show({ result, md, formula, unpaired, solvent }): result, the orbitals (null
+// when the scene could not be computed); md, the run (null at rest); formula, what is in the
+// scene; solvent, the medium it is in as the engine names it (null: vacuum, which is not shown).
 export function createInfo(list) {
-  function show({ result: r, md, formula, unpaired }) {
+  function show({ result: r, md, formula, unpaired, solvent }) {
     const { homo, lumo } = r ? frontier(r) : { homo: -1, lumo: -1 };
     const rows = !r ? [['Method', 'GFN2-xTB'], ['Total energy', '—']] : md ? [
       ['Time', `${md.time.toFixed(md.time < 100 ? 1 : 0)} fs`],
@@ -27,6 +29,7 @@ export function createInfo(list) {
     }
     rows.push(['Now in the scene', formula]);
     if (unpaired) rows.push(['Unpaired e⁻', String(unpaired)]);
+    if (solvent) rows.push(['Solvent', mediumLabel(solvent)]);
     list.textContent = '';
     for (const [k, v] of rows) {
       const dt = document.createElement('dt'), dd = document.createElement('dd');

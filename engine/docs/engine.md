@@ -70,6 +70,15 @@ from scratch where it does not hold, and says so with an event.
 and the calculator with its settings. A viewer can compute what it draws from a frame alone,
 without asking the world.
 
+**A world says what it is in.** The solvent is a setting of the calculator and is always
+written: one of the names the calculator has, or `null` for vacuum. It is a continuous
+medium around the molecules, with no molecules of its own: it screens charges, which is
+what steadies ions, and the electrons are solved in it. It makes no hydrogen bonds and
+passes no protons on; for that the molecules of the solvent are put into the world
+themselves. It is changed in a run as any setting is, with `set`, and a saved world and a
+journal carry it. Whatever is computed for a world (its run, its pictures, a relaxation in
+the page) is computed in its solvent.
+
 ## In the page
 
 The page loads one WebAssembly file, `engine/chemsim_page.wasm` (`engine/page/`), twice: a
@@ -97,7 +106,7 @@ journalled as `user`:
 | What the page does | How |
 |---|---|
 | thermal velocities at the start | the action `thermalize` |
-| thermostat, wall, time step, electronic temperature, spin | the action `set` |
+| thermostat, wall, time step, electronic temperature, solvent, spin | the action `set` |
 | a molecule moved or turned by hand | the resolved actions `translate`, `rotate` |
 | a fragment that flew 10 Å away from everything else | the query `part` for the charge and the unpaired electrons it takes along, then the action `remove` |
 | energies and temperature to show | the queries `energy`, `temperature` |

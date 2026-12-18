@@ -11,8 +11,41 @@
 //! leave room for that.
 
 use chemsim_relax::model_hessian::model_hessian;
-use chemsim_relax::{Molecule, Relaxation, Settings, State};
+use chemsim_relax::{Relaxation, Settings, State};
 use serde_json::Value;
+
+/// A molecule of the reference: what an axtb calculator is made of.
+#[derive(Clone)]
+struct Molecule {
+    atomic_numbers: Vec<usize>,
+    /// In bohr.
+    positions: Vec<[f64; 3]>,
+    charge: i64,
+    unpaired: Option<usize>,
+}
+
+/// The axtb calculator of a molecule as the reference was computed: GFN2-xTB in vacuum with
+/// axtb's own settings, on one thread.
+fn calculator_of(molecule: &Molecule, keep_orbitals: bool) -> Result<axtb::Calculator, String> {
+    let mut options = axtb::Options::default();
+    options.scf.threads = 1;
+    options.scf.keep_orbitals = keep_orbitals;
+    axtb::Calculator::new(
+        axtb::Method::Gfn2,
+        &molecule.atomic_numbers,
+        &molecule.positions,
+        molecule.charge as f64,
+        molecule.unpaired,
+        options,
+    )
+    .map_err(|error| error.to_string())
+}
+
+/// A relaxation of a molecule that can be computed, started.
+fn started(molecule: &Molecule, keep_orbitals: bool, settings: &Settings) -> Relaxation {
+    let calculator = calculator_of(molecule, keep_orbitals).expect("the molecule is computed");
+    Relaxation::start(calculator, &molecule.positions, settings)
+}
 
 struct Case {
     key: String,
@@ -85,12 +118,10 @@ fn the_model_hessian_is_the_one_relax_js_built() {
 #[test]
 fn the_relaxation_arrives_where_relax_js_did() {
     // As the reference was computed: with the orbitals kept.
-    let settings = Settings {
-        keep_orbitals: true,
-        ..Settings::default()
-    };
+    let keep_orbitals = true;
+    let settings = Settings::default();
     for case in cases() {
-        let mut relaxation = Relaxation::start(&case.molecule, &settings);
+        let mut relaxation = started(&case.molecule, keep_orbitals, &settings);
         let at_start = relaxation.energy();
         assert!(
             (at_start - case.energy_at_start).abs() < 1e-9,
@@ -131,7 +162,8 @@ fn the_minimum_is_the_same_whether_or_not_the_orbitals_are_kept() {
     // Without the orbitals axtb solves for the occupied ones alone: other last digits in
     // the forces, the same minimum.
     for case in cases() {
-        let mut relaxation = Relaxation::start(&case.molecule, &Settings::default());
+        let keep_orbitals = false;
+        let mut relaxation = started(&case.molecule, keep_orbitals, &Settings::default());
         assert!(relaxation.electrons().unwrap().orbitals.is_none());
         let outcome = relaxation.run_to_the_end();
         assert_eq!(outcome, State::Converged, "{}", case.key);
@@ -148,11 +180,8 @@ fn the_minimum_is_the_same_whether_or_not_the_orbitals_are_kept() {
 #[test]
 fn a_relaxation_can_be_stepped_and_read_between_the_steps() {
     let water = cases().remove(0);
-    let settings = Settings {
-        keep_orbitals: true,
-        ..Settings::default()
-    };
-    let mut relaxation = Relaxation::start(&water.molecule, &settings);
+    let keep_orbitals = true;
+    let mut relaxation = started(&water.molecule, keep_orbitals, &Settings::default());
     assert_eq!(relaxation.state(), &State::Going);
     assert_eq!(relaxation.steps(), 0);
     assert_eq!(relaxation.positions(), water.molecule.positions);
@@ -171,14 +200,15 @@ fn a_relaxation_can_be_stepped_and_read_between_the_steps() {
 
 #[test]
 fn a_molecule_that_cannot_be_computed_gives_a_relaxation_that_has_failed() {
-    // Two electrons cannot have three of them unpaired.
+    // Two electrons cannot have three of them unpaired. axtb makes a calculator of them and
+    // finds out when it computes.
     let impossible = Molecule {
         atomic_numbers: vec![1, 1],
         positions: vec![[0.0, 0.0, 0.0], [1.4, 0.0, 0.0]],
         charge: 0,
         unpaired: Some(3),
     };
-    let mut relaxation = Relaxation::start(&impossible, &Settings::default());
+    let mut relaxation = started(&impossible, false, &Settings::default());
     assert!(
         matches!(relaxation.state(), State::Failed(_)),
         "{:?}",
@@ -188,14 +218,35 @@ fn a_molecule_that_cannot_be_computed_gives_a_relaxation_that_has_failed() {
     assert_eq!(relaxation.steps(), 0);
     assert_eq!(relaxation.positions(), impossible.positions);
     assert!(relaxation.electrons().is_none());
+}
 
-    let lopsided = Molecule {
-        atomic_numbers: vec![1, 1, 1],
-        ..impossible
+#[test]
+fn a_molecule_no_calculator_could_be_made_of_reads_as_a_relaxation_that_has_failed() {
+    let positions = [[0.0, 0.0, 0.0], [1.4, 0.0, 0.0]];
+    let why = "no calculator has this element".to_string();
+    let mut relaxation = Relaxation::that_could_not_start(&positions, why.clone());
+    assert_eq!(relaxation.state(), &State::Failed(why.clone()));
+    assert_eq!(relaxation.step(), &State::Failed(why));
+    assert_eq!(relaxation.steps(), 0);
+    assert_eq!(relaxation.positions(), positions);
+    assert!(relaxation.energy().is_nan());
+    assert!(relaxation.electrons().is_none());
+}
+
+#[test]
+fn positions_that_are_not_of_the_calculators_molecule_are_refused() {
+    let hydrogen = Molecule {
+        atomic_numbers: vec![1, 1],
+        positions: vec![[0.0, 0.0, 0.0], [1.4, 0.0, 0.0]],
+        charge: 0,
+        unpaired: None,
     };
-    let relaxation = Relaxation::start(&lopsided, &Settings::default());
+    let calculator = calculator_of(&hydrogen, false).unwrap();
+    let three = [[0.0, 0.0, 0.0], [1.4, 0.0, 0.0], [2.8, 0.0, 0.0]];
+    let relaxation = Relaxation::start(calculator, &three, &Settings::default());
     assert_eq!(
         relaxation.state(),
-        &State::Failed("3 atomic numbers and 2 positions".to_string())
+        &State::Failed("a calculator of 2 atoms and 3 positions".to_string())
     );
+    assert_eq!(relaxation.positions(), three);
 }

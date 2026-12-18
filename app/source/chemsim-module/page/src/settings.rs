@@ -1,27 +1,20 @@
-//! The calculator of a frame, read for the electronic structure.
+//! The calculator of a frame, read for the electronic structure and for relaxation.
 //!
 //! A frame of the engine says what its world is computed with: `{ "name": "GFN2-xTB",
-//! "settings": { ... } }`. The page hands that over as it is, and this reads it: the same
-//! table of settings the engine reads a scenario by, and the same refusals.
+//! "settings": { ... } }`. The page hands that over as it is, and this reads it with the
+//! engine's own reader of those settings: the same table, the same refusals, and the same
+//! settings in the end, the solvent among them. What is computed here for a picture is
+//! computed as the run is.
 
-use chemsim_engine::axtb_calculator::Gfn2Xtb;
+use chemsim_engine::axtb_calculator::{AxtbSettings, Gfn2Xtb};
 use chemsim_engine::calculator::{CalculatorKind, Settings};
 use chemsim_engine::fields::Fields;
 use chemsim_engine::model::CalculatorChoice;
-use chemsim_engine::quantity::Temperature;
 use serde_json::Value;
-
-/// How the electrons are solved: what the settings of `GFN2-xTB` say.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ElectronSettings {
-    /// A multiplier of axtb's own thresholds: 1 is its default, smaller is tighter.
-    pub scf_accuracy: f64,
-    pub electronic_temperature_kelvin: f64,
-}
 
 /// Reads the calculator of a frame from its JSON text. A calculator this module cannot
 /// compute the electronic structure with is refused by its name.
-pub fn read_calculator(written: &str) -> Result<ElectronSettings, String> {
+pub fn read_calculator(written: &str) -> Result<AxtbSettings, String> {
     let value: Value = match serde_json::from_str(written) {
         Ok(value) => value,
         Err(error) => return Err(format!("calculator: not JSON: {error}")),
@@ -41,18 +34,7 @@ pub fn read_calculator(written: &str) -> Result<ElectronSettings, String> {
     }
     let settings =
         Fields::of_map(&settings, "calculator.settings", kind.settings()).map_err(refused)?;
-    // Making a calculator of the kind checks the settings as the engine does: an accuracy
-    // that is not positive, a temperature below zero, a solvent.
-    kind.make(&settings).map_err(refused)?;
-
-    let scf_accuracy: f64 = settings.required("scf_accuracy").map_err(refused)?;
-    let temperature: Temperature = settings
-        .required("electronic_temperature")
-        .map_err(refused)?;
-    Ok(ElectronSettings {
-        scf_accuracy,
-        electronic_temperature_kelvin: temperature.in_kelvin(),
-    })
+    AxtbSettings::read(&settings).map_err(refused)
 }
 
 #[cfg(test)]
@@ -75,8 +57,14 @@ mod tests {
     #[test]
     fn the_calculator_of_a_frame_is_read_as_the_engine_reads_it() {
         let read = read_calculator(&calculator(as_a_scenario_writes_it())).unwrap();
-        assert_eq!(read.scf_accuracy, 0.1);
+        assert_eq!(read.accuracy, 0.1);
         assert_eq!(read.electronic_temperature_kelvin, 300.0);
+        assert_eq!(read.solvent, None);
+
+        let mut in_water = as_a_scenario_writes_it();
+        in_water["solvent"] = json!("water");
+        let read = read_calculator(&calculator(in_water)).unwrap();
+        assert_eq!(read.solvent.map(|solvent| solvent.name()), Some("water"));
     }
 
     #[test]
@@ -111,6 +99,14 @@ mod tests {
         bare["electronic_temperature"] = json!(300);
         let refused = read_calculator(&calculator(bare)).unwrap_err();
         assert!(refused.contains("is written with its unit"), "{refused}");
+
+        let mut in_brine = as_a_scenario_writes_it();
+        in_brine["solvent"] = json!("brine");
+        let refused = read_calculator(&calculator(in_brine)).unwrap_err();
+        assert!(
+            refused.starts_with("calculator.settings.solvent: one of acetone, "),
+            "{refused}"
+        );
 
         assert!(read_calculator("{")
             .unwrap_err()

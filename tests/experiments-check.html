@@ -24,7 +24,7 @@ try {
     list.value = e.key; list.dispatchEvent(new w.Event('change'));
     const loaded = await until(() => s.experiment?.key === e.key && s.molecule?.key === (e.second ? `${e.first}+${e.second}` : e.first) && s.result && status.textContent.includes(e.expect) && s.unpaired === (e.unpaired ?? s.molecule.unpaired), 8000);
     const text = status.textContent;
-    if (!loaded || !text.includes(e.expect) || s.settings.etemp !== (e.etemp ?? 300) || s.settings.temperature !== (e.temperature ?? 300)) { out.problems.push(`${e.key}: did not load as described (${text.slice(0, 60)})`); continue; }
+    if (!loaded || !text.includes(e.expect) || s.settings.etemp !== (e.etemp ?? 300) || s.settings.temperature !== (e.temperature ?? 300) || s.settings.solvent !== (e.solvent ?? null)) { out.problems.push(`${e.key}: did not load as described (${text.slice(0, 60)})`); continue; }
     const before = c.composition();
     if (e.pull) { out.rows.push(`${e.title}: loads as ${before}; needs the hand`); continue; }
     // no hand needed: full speed, until the promised products appear

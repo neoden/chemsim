@@ -19,8 +19,9 @@
 
 use std::sync::Mutex;
 
-use chemsim_relax::{Molecule, State};
+use chemsim_relax::State;
 
+use crate::molecule::Molecule;
 use crate::{Module, RelaxationLimits};
 
 /// The module with the results it has left for the caller.

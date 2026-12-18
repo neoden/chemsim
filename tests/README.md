@@ -22,6 +22,7 @@ node tests/run-browser.mjs render-check.html       # grid-sampled frames against
 node tests/run-browser.mjs cut-check.html          # the cut: field accuracy on flat cuts through atoms, the cut of the view and its controls
 node tests/run-browser.mjs esp-check.html          # potential: shader against CPU, colours, both scales, equipotentials
 node tests/run-browser.mjs md-check.html           # dynamics: start, pause, step, reset, speed, no orbital flicker, the wall
+node tests/run-browser.mjs solvent-check.html      # the solvent: chosen at rest and in a run, by a person and by an agent; the picture is in it; experiments start in vacuum
 node tests/run-browser.mjs agent-check.html        # the API for agents (window.chemsim): the engine's methods through the page, building and relaxing molecules (SMILES, PubChem played back), batches, pace, approval, the camera, loading a scenario
 node tests/run-browser.mjs webmcp-check.html --enable-features=WebMCP   # the page's tools as a browser with WebMCP holds them, and calls through the browser
 node tests/run-browser.mjs hands-check.html        # second molecule: moving, rotating, clock stops while held, BH3 + NH3 adduct
@@ -67,3 +68,4 @@ The page reads these, which is how the checks set it up:
 | `edit` | `1` (editor on the scene), `new` (editor on a new molecule) |
 | `md=run` | start the dynamics |
 | `temp`, `thermostat=0`, `speed`, `dt`, `seed` | dynamics: K, thermostat off, fs/s (0 = max), fs, RNG seed |
+| `solvent` | the medium of the scene, as the engine names it: `water`, `hexane`, … (`app/src/solvents.js`); vacuum without it |

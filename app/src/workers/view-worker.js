@@ -15,20 +15,22 @@
 //    picture skips frames when the orbitals take longer than the steps, and the run does
 //    not wait.
 // 2. A molecule at rest, from the page: { type: 'compute', id, numbers, positions, charge,
-//    etemp, unpaired }. Answered with { id, ok, ... } (see unpackElectrons in
+//    etemp, solvent, unpaired }. Answered with { id, ok, ... } (see unpackElectrons in
 //    engine/src/page-module.js) and `ms`, the time it took. If several pile up, only the
 //    newest is computed.
 // 3. Relaxation:
-//    { type: 'relax', cmd: 'start', session, numbers, positions, charge, etemp, unpaired }
+//    { type: 'relax', cmd: 'start', session, numbers, positions, charge, etemp, solvent, unpaired }
 //        the editor's "Relax": the molecule goes downhill and is shown on its way, in
 //        { type: 'relax-frame', session, done, converged, error?, positions, energy, gmax,
 //        steps, result }.
 //    { type: 'relax', cmd: 'stop' }
-//    { type: 'relax-molecule', id, numbers, positions, charge, unpaired, etemp }
+//    { type: 'relax-molecule', id, numbers, positions, charge, unpaired, etemp, solvent }
 //        a molecule an agent builds, taken to its minimum without being shown; answered with
 //        { type: 'relaxed-molecule', id, positions, energy, converged, steps } or { id, error }.
 //
-// Positions are in bohr, flat (three numbers for each atom); energies in hartree.
+// Positions are in bohr, flat (three numbers for each atom); energies in hartree. etemp: the
+// electronic temperature, K. solvent: the medium the molecule is in, as the engine names it,
+// or null for vacuum.
 //
 // Every picture is computed from scratch: from the atoms, the charge, the spin and the
 // calculator of its frame, and from nothing that was computed before. Starting a frame from
@@ -59,11 +61,15 @@ async function loadedModule() {
 }
 
 // The calculator of a molecule at rest, as a frame of the engine would have it: axtb's
-// default accuracy, and the electronic temperature the page has set.
-function calculatorAtRest(electronicTemperature) {
+// default accuracy, and the electronic temperature and the solvent the page has set.
+function calculatorAtRest(request) {
   return {
     name: 'GFN2-xTB',
-    settings: { scf_accuracy: 1, electronic_temperature: kelvin(electronicTemperature), solvent: null },
+    settings: {
+      scf_accuracy: 1,
+      electronic_temperature: kelvin(request.etemp),
+      solvent: request.solvent ?? null,
+    },
   };
 }
 
@@ -141,7 +147,7 @@ async function computeAtRest() {
   const startedAt = performance.now();
   let result;
   try {
-    result = (await loadedModule()).electronicStructure(moleculeOf(request), calculatorAtRest(request.etemp), FROM_SCRATCH);
+    result = (await loadedModule()).electronicStructure(moleculeOf(request), calculatorAtRest(request), FROM_SCRATCH);
   } catch (error) {
     result = failed(error);
   }
@@ -220,7 +226,7 @@ async function relaxOnce() {
     let answer;
     if (!relaxationStarted) {
       const limits = { largestForce: RELAXED_FORCE, maxSteps: RELAXATION_STEPS, keepOrbitals: job.shown };
-      answer = module.startRelaxation(job.molecule, calculatorAtRest(job.etemp), limits);
+      answer = module.startRelaxation(job.molecule, job.calculator, limits);
       relaxationStarted = true;
       relaxationShownAt = 0;
     } else {
@@ -248,7 +254,7 @@ async function relaxOnce() {
 function startRelaxing(message) {
   // The editor has one relaxation: a new one takes the place of the one before.
   stopRelaxing();
-  relaxations.push({ shown: true, session: message.session, molecule: moleculeOf(message), etemp: message.etemp });
+  relaxations.push({ shown: true, session: message.session, molecule: moleculeOf(message), calculator: calculatorAtRest(message) });
   work();
 }
 
@@ -291,7 +297,7 @@ onmessage = ({ data: message }) => {
       else stopRelaxing();
       break;
     case 'relax-molecule':
-      relaxations.push({ shown: false, id: message.id, molecule: moleculeOf(message), etemp: message.etemp });
+      relaxations.push({ shown: false, id: message.id, molecule: moleculeOf(message), calculator: calculatorAtRest(message) });
       work();
       break;
     default:

@@ -6,7 +6,23 @@
 //! |---|---|
 //! | `scf_accuracy` | a multiplier of axtb's own thresholds: 1 is its default, smaller is tighter |
 //! | `electronic_temperature` | the temperature the electrons are smeared at, a quantity in `K` |
-//! | `solvent` | `null`: there are no solvents here, the world is in vacuum |
+//! | `solvent` | the medium the molecules are in, one of [`SOLVENTS`] by its name, or `null`: vacuum |
+//!
+//! # The solvent
+//!
+//! A solvent here is a continuous medium around the molecules (the ALPB model of xtb), with
+//! no molecules of its own. It screens charges, which is what steadies ions, and it has a
+//! price for the surface of what is dissolved. It adds to the energy and to the forces, and
+//! the electrons are solved in it: the charges of the atoms and the orbitals are those of the
+//! molecule in the medium. It makes no hydrogen bond and passes no proton on: for that the
+//! molecules of the solvent must be in the world themselves.
+//!
+//! # One place where settings become axtb's
+//!
+//! [`AxtbSettings::calculator_of`] makes the axtb calculator of a molecule. The engine's
+//! calculator is made by it, and so are the calculators of whoever draws the electrons or
+//! relaxes a molecule with the settings of a world (the page's module): a setting cannot
+//! reach one of them and miss another.
 //!
 //! axtb keeps one calculator per molecule (its atoms, charge and spin) and starts each
 //! calculation from the electrons of the one before. This wrapper makes a new axtb calculator
@@ -14,13 +30,15 @@
 //! the iterations sometimes do not settle from the previous geometry's electrons and do from
 //! a fresh start.
 
-use axtb::{Method, Options};
+use axtb::{Method, Options, ReferenceState, SolvationModel, SolvationSpec};
+use serde_json::Value;
 
 use crate::calculator::{Calculator, CalculatorKind, Computed, Failure, Request};
 use crate::error::{Error, Result};
 use crate::fields::Fields;
 use crate::quantity::Temperature;
-use crate::shape::{Described, Field, Kind};
+use crate::shape::{fits, Described, Field, Kind};
+use crate::vector::Vec3;
 
 /// The kind of calculator a scenario names `GFN2-xTB`.
 pub struct Gfn2Xtb;
@@ -45,12 +63,99 @@ impl CalculatorKind for Gfn2Xtb {
     }
 }
 
+/// A solvent GFN2-xTB has: a continuous medium around the molecules.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Solvent {
+    /// What a scenario calls it.
+    name: &'static str,
+    /// What axtb calls it.
+    in_axtb: &'static str,
+}
+
+/// The solvents GFN2-xTB has, by the names a scenario writes: one name for each, as a
+/// chemist writes it. (axtb takes xtb's names and their synonyms: `ch2cl2`, `h2o`, `nhexan`.
+/// A scenario does not, so that one medium is always written one way.)
+pub const SOLVENTS: &[Solvent] = &[
+    Solvent::called("acetone", "acetone"),
+    Solvent::called("acetonitrile", "acetonitrile"),
+    Solvent::called("aniline", "aniline"),
+    Solvent::called("benzaldehyde", "benzaldehyde"),
+    Solvent::called("benzene", "benzene"),
+    Solvent::called("carbon_disulfide", "cs2"),
+    Solvent::called("chloroform", "chcl3"),
+    Solvent::called("dichloromethane", "ch2cl2"),
+    Solvent::called("diethyl_ether", "ether"),
+    Solvent::called("dioxane", "dioxane"),
+    Solvent::called("dmf", "dmf"),
+    Solvent::called("dmso", "dmso"),
+    Solvent::called("ethanol", "ethanol"),
+    Solvent::called("ethyl_acetate", "ethylacetate"),
+    Solvent::called("furan", "furane"),
+    Solvent::called("hexadecane", "hexadecane"),
+    Solvent::called("hexane", "hexane"),
+    Solvent::called("methanol", "methanol"),
+    Solvent::called("nitromethane", "nitromethane"),
+    Solvent::called("octanol", "octanol"),
+    Solvent::called("phenol", "phenol"),
+    Solvent::called("thf", "thf"),
+    Solvent::called("toluene", "toluene"),
+    Solvent::called("water", "water"),
+    // Octanol that has taken up water, as it is when it lies under water: the other side of
+    // the octanol-water partition of a molecule.
+    Solvent::called("wet_octanol", "woctanol"),
+];
+
+/// The names of [`SOLVENTS`], in the same order: what the setting may be.
+const SOLVENT_NAMES: [&str; SOLVENTS.len()] = {
+    let mut names = [""; SOLVENTS.len()];
+    let mut index = 0;
+    while index < SOLVENTS.len() {
+        names[index] = SOLVENTS[index].name;
+        index += 1;
+    }
+    names
+};
+
+impl Solvent {
+    const fn called(name: &'static str, in_axtb: &'static str) -> Solvent {
+        Solvent { name, in_axtb }
+    }
+
+    /// The solvent a scenario calls this, if there is one.
+    pub fn named(name: &str) -> Option<Solvent> {
+        SOLVENTS.iter().copied().find(|solvent| solvent.name == name)
+    }
+
+    /// What a scenario calls it.
+    pub fn name(&self) -> &'static str {
+        self.name
+    }
+
+    /// How axtb is told of it. The model is ALPB, which has every solvent of [`SOLVENTS`]
+    /// (the other model of xtb, GBSA, has 14 of them). The energy is counted as xtb counts
+    /// it when it is not told otherwise (`gsolv`): the other ways shift it by a constant and
+    /// change no force.
+    fn in_axtb(&self) -> SolvationSpec {
+        SolvationSpec {
+            model: SolvationModel::Alpb,
+            solvent: self.in_axtb.to_string(),
+            state: ReferenceState::Gsolv,
+        }
+    }
+}
+
+impl Described for Solvent {
+    const KIND: Kind = Kind::OneOf(&SOLVENT_NAMES);
+}
+
 /// How GFN2-xTB is solved.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AxtbSettings {
     /// A multiplier of axtb's own thresholds: smaller is tighter.
     pub accuracy: f64,
     pub electronic_temperature_kelvin: f64,
+    /// The medium the molecules are in. `None`: vacuum.
+    pub solvent: Option<Solvent>,
 }
 
 impl AxtbSettings {
@@ -69,22 +174,20 @@ impl AxtbSettings {
         ),
         Field::required(
             "solvent",
-            Kind::OrNull(&Kind::Text),
-            "null: there are no solvents here, the world is in vacuum",
+            Kind::OrNull(&<Solvent>::KIND),
+            "the medium the molecules are in, or null: vacuum. A solvent is a continuous \
+             medium around the molecules, with no molecules of its own: it screens charges, \
+             which steadies ions, and it changes the energy, the forces, the charges of the \
+             atoms and the orbitals. It makes no hydrogen bonds and passes no protons on. It \
+             is the solvent at room temperature, whatever the thermostat is set to",
         ),
     ];
 
     /// Reads the settings from what a scenario writes.
-    fn read(fields: &Fields) -> Result<AxtbSettings> {
+    pub fn read(fields: &Fields) -> Result<AxtbSettings> {
         let accuracy: f64 = fields.required("scf_accuracy")?;
         let electronic_temperature: Temperature = fields.required("electronic_temperature")?;
-        let solvent = fields.written("solvent").cloned();
-        let Some(solvent) = solvent else {
-            return Err(Error::action(format!(
-                "missing field `{}`",
-                fields.name_of("solvent")
-            )));
-        };
+        let solvent = fields.required_with("solvent", solvent_written)?;
 
         if !(accuracy.is_finite() && accuracy > 0.0) {
             return Err(Error::action(format!(
@@ -99,17 +202,64 @@ impl AxtbSettings {
                 fields.name_of("electronic_temperature")
             )));
         }
-        if !solvent.is_null() {
-            return Err(Error::action(format!(
-                "{}: GFN2-xTB has no solvents here; write null, which is vacuum, not {solvent}",
-                fields.name_of("solvent")
-            )));
-        }
         Ok(AxtbSettings {
             accuracy,
             electronic_temperature_kelvin: kelvin,
+            solvent,
         })
     }
+
+    /// The axtb calculator of a molecule with these settings: its atoms, where they are (in
+    /// bohr), its charge and its unpaired electrons (`None`: the lowest their number allows).
+    ///
+    /// The one place where the settings of a world become axtb's. A calculator made here
+    /// has them all; what a single calculation asks for beyond them (to keep the orbitals)
+    /// is set on it afterwards, in `options.scf`.
+    pub fn calculator_of(
+        &self,
+        atomic_numbers: &[usize],
+        positions: &[Vec3],
+        charge: i64,
+        unpaired: Option<usize>,
+    ) -> std::result::Result<axtb::Calculator, axtb::Error> {
+        let mut options = Options::default();
+        // One thread: the same arithmetic in the same order on every machine.
+        options.scf.threads = 1;
+        // The medium is part of the method: axtb fixes it when the calculator is made.
+        options.solvation = self.solvent.map(|solvent| solvent.in_axtb());
+        let mut calculator = axtb::Calculator::new(
+            Method::Gfn2,
+            atomic_numbers,
+            positions,
+            charge as f64,
+            unpaired,
+            options,
+        )?;
+        // How the electrons are solved is set once the calculator is made, so that axtb
+        // sets the method up (its functions and integrals) at its own accuracy and these
+        // settings touch the iterations alone.
+        calculator.options.scf.etemp = self.electronic_temperature_kelvin;
+        calculator.options.scf.accuracy = self.accuracy;
+        Ok(calculator)
+    }
+}
+
+/// The solvent a scenario writes: one of the names, or `null` for vacuum. Anything else is
+/// refused with the names there are, and never taken for vacuum.
+fn solvent_written(written: &Value, name: &str) -> Result<Option<Solvent>> {
+    if written.is_null() {
+        return Ok(None);
+    }
+    let known = written.as_str().and_then(Solvent::named);
+    if let Some(solvent) = known {
+        return Ok(Some(solvent));
+    }
+    // Refused in the words any field of its kind is refused in.
+    let refused = match fits(written, &<Solvent>::KIND, name) {
+        Err(message) => message,
+        Ok(()) => format!("{name}: {written} is not a solvent the calculator has"),
+    };
+    Err(Error::action(refused))
 }
 
 /// What makes two requests the same molecule to axtb.
@@ -151,9 +301,6 @@ impl AxtbCalculator {
             .is_some_and(|(current, _)| *current == key);
         if !is_the_same_molecule {
             self.current = None;
-            let mut options = Options::default();
-            // One thread: the same arithmetic in the same order on every machine.
-            options.scf.threads = 1;
             let unpaired = match request.unpaired {
                 None => None,
                 Some(count) => Some(usize::try_from(count).map_err(|_| Failure {
@@ -161,18 +308,18 @@ impl AxtbCalculator {
                     converged: true,
                 })?),
             };
-            let calculator = axtb::Calculator::new(
-                Method::Gfn2,
-                &request.atomic_numbers,
-                &request.positions,
-                request.charge as f64,
-                unpaired,
-                options,
-            )
-            .map_err(|error| Failure {
-                message: error.to_string(),
-                converged: true,
-            })?;
+            let calculator = self
+                .settings
+                .calculator_of(
+                    &request.atomic_numbers,
+                    &request.positions,
+                    request.charge,
+                    unpaired,
+                )
+                .map_err(|error| Failure {
+                    message: error.to_string(),
+                    converged: true,
+                })?;
             self.current = Some((key, calculator));
         }
         let (_, calculator) = self
@@ -185,10 +332,7 @@ impl AxtbCalculator {
 
 impl Calculator for AxtbCalculator {
     fn compute(&mut self, request: &Request) -> std::result::Result<Computed, Failure> {
-        let settings = self.settings;
         let calculator = self.calculator_for(request)?;
-        calculator.options.scf.etemp = settings.electronic_temperature_kelvin;
-        calculator.options.scf.accuracy = settings.accuracy;
         // The orbitals are needed only to tell the spin on each atom. Asked to keep them, axtb
         // diagonalizes in full rather than for the occupied orbitals alone, which costs twice
         // the time and leaves other last bits in the forces: a run never asks.

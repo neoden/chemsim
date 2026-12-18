@@ -14,6 +14,10 @@
 //! 3. **Relaxation.** Start one for a molecule, take a step, read the geometry it has
 //!    reached ([`Module::start_relaxation`] and what follows it).
 //!
+//! The electronic structure and the relaxation are computed with the calculator of a frame
+//! of the engine, read by the engine's own reader ([`settings`]) and made into an axtb
+//! calculator by the engine's own function: in the same solvent as the run.
+//!
 //! The module has no way into the engine other than its door: what the page needs of a
 //! world, it asks for as any host does.
 //!
@@ -22,14 +26,16 @@
 
 pub mod electrons;
 pub mod interface;
+pub mod molecule;
 pub mod settings;
 
 use chemsim_engine::api::{refusal, Host};
 use chemsim_engine::{Engine, Error};
-use chemsim_relax::{Molecule, Relaxation, State};
+use chemsim_relax::{Relaxation, State};
 use serde_json::Value;
 
 use electrons::{as_numbers, Electrons, Failure};
+use molecule::Molecule;
 use settings::read_calculator;
 
 /// Everything the page computes with.
@@ -125,18 +131,27 @@ impl Module {
         limits: RelaxationLimits,
     ) -> State {
         self.relaxation = None;
-        let electrons = match read_calculator(calculator) {
-            Ok(electrons) => electrons,
+        let settings = match read_calculator(calculator) {
+            Ok(settings) => settings,
             Err(message) => return State::Failed(message),
         };
-        let settings = chemsim_relax::Settings {
+        let how_far = chemsim_relax::Settings {
             largest_force: limits.largest_force,
             max_steps: limits.max_steps,
-            electronic_temperature_kelvin: electrons.electronic_temperature_kelvin,
-            scf_accuracy: electrons.scf_accuracy,
-            keep_orbitals: limits.keep_orbitals,
         };
-        let relaxation = Relaxation::start(molecule, &settings);
+        let made = settings.calculator_of(
+            &molecule.atomic_numbers,
+            &molecule.positions,
+            molecule.charge,
+            molecule.unpaired,
+        );
+        let relaxation = match made {
+            Ok(mut calculator) => {
+                calculator.options.scf.keep_orbitals = limits.keep_orbitals;
+                Relaxation::start(calculator, &molecule.positions, &how_far)
+            }
+            Err(error) => Relaxation::that_could_not_start(&molecule.positions, error.to_string()),
+        };
         let state = relaxation.state().clone();
         self.relaxation = Some(relaxation);
         state
@@ -428,6 +443,66 @@ mod tests {
 
         module.stop_relaxation();
         assert!(module.relaxation_numbers().is_err());
+    }
+
+    #[test]
+    fn a_molecule_is_relaxed_in_the_solvent_of_its_calculator() {
+        let in_solvent = |solvent: Value| {
+            json!({
+                "name": "GFN2-xTB",
+                "settings": {
+                    "scf_accuracy": 1,
+                    "electronic_temperature": { "unit": "K", "amount": 300 },
+                    "solvent": solvent
+                }
+            })
+            .to_string()
+        };
+        let limits = RelaxationLimits {
+            largest_force: 5e-5,
+            max_steps: 600,
+            keep_orbitals: false,
+        };
+        let molecule = ammonia_and_borane();
+        let mut module = Module::new();
+
+        // Where it starts, the relaxation has the energy the picture of the molecule in
+        // that solvent has: the two are computed alike.
+        let mut energy_at_the_end = Vec::new();
+        for solvent in [Value::Null, json!("hexane"), json!("water")] {
+            let calculator = in_solvent(solvent.clone());
+            let drawn = module
+                .electronic_structure(&molecule, &calculator, true)
+                .unwrap();
+            let state = module.start_relaxation(&molecule, &calculator, limits);
+            assert_eq!(state, State::Going, "{solvent}");
+            let at_start = module.relaxation_numbers().unwrap()[1];
+            assert!(
+                (at_start - drawn[0]).abs() < 1e-8,
+                "in {solvent}: {at_start} Eh relaxed, {} Eh drawn",
+                drawn[0]
+            );
+            let mut state = State::Going;
+            while state == State::Going {
+                state = module.step_relaxation();
+            }
+            assert_eq!(state, State::Converged, "{solvent}");
+            energy_at_the_end.push(module.relaxation_numbers().unwrap()[1]);
+        }
+        // The adduct of borane and ammonia has its charges apart: a polar solvent steadies
+        // it more.
+        let [in_vacuum, in_hexane, in_water] = energy_at_the_end[..] else {
+            panic!("three solvents");
+        };
+        assert!(in_hexane < in_vacuum - 1e-3, "{in_vacuum} and {in_hexane}");
+        assert!(in_water < in_hexane - 1e-3, "{in_hexane} and {in_water}");
+
+        // A solvent that is none is a relaxation that has failed, with its reason.
+        let state = module.start_relaxation(&molecule, &in_solvent(json!("brine")), limits);
+        let State::Failed(message) = state else {
+            panic!("it started");
+        };
+        assert!(message.starts_with("calculator.settings.solvent: one of"), "{message}");
     }
 
     #[test]

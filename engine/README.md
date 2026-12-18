@@ -7,7 +7,7 @@ the two programs built from them.
 |---|---|---|
 | `third_party/axtb` (a git submodule) | quantum chemistry: atoms → energy, forces, charges, orbitals (GFN2-xTB) | a molecule |
 | `core/` (`chemsim-engine`) | the experiment: world, scenario, run, events, queries, actions, journal | the world; takes forces from axtb |
-| `relax/` (`chemsim-relax`) | takes a molecule to the nearest minimum of its energy, step by step | a molecule; takes forces from axtb |
+| `relax/` (`chemsim-relax`) | takes a molecule to the nearest minimum of its energy, step by step | the axtb calculator of a molecule, which it is given |
 
 | Program | Built from | For |
 |---|---|---|
@@ -17,6 +17,11 @@ the two programs built from them.
 The engine is a framework for experiments on a simulated world, and it is meant to be useful
 on its own. Drawing orbitals and relaxing a geometry are not part of an experiment: they live
 beside the engine, and it does not depend on them.
+
+The settings of the GFN2-xTB calculator (accuracy, electronic temperature, solvent) become an
+axtb calculator in one place, `AxtbSettings::calculator_of` in `core/src/axtb_calculator.rs`.
+The run, the pictures of the page and its relaxation all make their calculators there, so a
+setting reaches all three or none.
 
 - [`docs/engine.md`](docs/engine.md) — why the engine exists, its principles, how the page uses it.
 - [`core/API.md`](core/API.md) — what a host can do with the engine, method by method, and the

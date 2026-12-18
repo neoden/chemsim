@@ -1,8 +1,8 @@
 {
  "comment": "written by engine/build.sh: what engine/chemsim_page.wasm was built from; checked by engine/tests/module.test.mjs",
  "rustc": "rustc 1.99.1 (58cf8f9c3 2026-10-13)",
- "module_sha256": "79a78ba655f7095e0eca2ad6b9e4ec4c1719b38bd4cf8c862fea4a21b73a64a9",
- "module_bytes": 2799345,
- "sources_sha256": "aa7d89be97316f260d073ab4f0ec5ff568296dc486b5c472ff9ca10505bba682",
+ "module_sha256": "f5c48a1e0c1c5311bf8e77888638cfc80defde55db8e6d578fa49bec90a6a010",
+ "module_bytes": 2796807,
+ "sources_sha256": "f7ce214ba0c25c52e897106703ff99d5e8231b1bd6e3c6fc9a7a62e01fba527f",
  "axtb_commit": "675f523e4eb3baf49ad0d90d5ccddf4de6b8677f"
 }

@@ -1,16 +1,26 @@
 //! Relaxation: a molecule goes downhill to the nearest minimum of its energy.
 //!
-//! ```no_run
-//! use chemsim_relax::{Molecule, Relaxation, Settings};
+//! The energy is the one an axtb calculator gives. Whoever starts a relaxation makes the
+//! calculator: it says what the molecule is and how its electrons are solved.
 //!
-//! let water = Molecule {
-//!     atomic_numbers: vec![8, 1, 1],
-//!     // in bohr
-//!     positions: vec![[0.0, 0.0, 0.0], [1.9, 0.0, 0.0], [-0.5, 1.8, 0.0]],
-//!     charge: 0,
-//!     unpaired: None,
-//! };
-//! let mut relaxation = Relaxation::start(&water, &Settings::default());
+//! ```no_run
+//! use chemsim_relax::{Relaxation, Settings};
+//!
+//! // Water, in bohr.
+//! let atomic_numbers = [8, 1, 1];
+//! let positions = [[0.0, 0.0, 0.0], [1.9, 0.0, 0.0], [-0.5, 1.8, 0.0]];
+//! let charge = 0.0;
+//! let unpaired = None;
+//! let calculator = axtb::Calculator::new(
+//!     axtb::Method::Gfn2,
+//!     &atomic_numbers,
+//!     &positions,
+//!     charge,
+//!     unpaired,
+//!     axtb::Options::default(),
+//! )
+//! .unwrap();
+//! let mut relaxation = Relaxation::start(calculator, &positions, &Settings::default());
 //! let outcome = relaxation.run_to_the_end();
 //! println!("{outcome:?}: {} steps, {} Eh", relaxation.steps(), relaxation.energy());
 //! ```
@@ -21,7 +31,7 @@
 //!
 //! The pieces, from the top down:
 //!
-//! - [`relaxation`]: a molecule on the GFN2-xTB energy of axtb, relaxed. What a user calls.
+//! - [`relaxation`]: a molecule on the energy of an axtb calculator, relaxed. What a user calls.
 //! - [`walk`]: the walk downhill itself (BFGS), over any energy that gives its gradient.
 //! - [`model_hessian`]: a guess at the stiffness of a molecule from its geometry alone,
 //!   which the walk starts from.
@@ -32,5 +42,5 @@ pub mod model_hessian;
 pub mod relaxation;
 pub mod walk;
 
-pub use relaxation::{Molecule, Relaxation, Settings};
+pub use relaxation::{Relaxation, Settings};
 pub use walk::State;

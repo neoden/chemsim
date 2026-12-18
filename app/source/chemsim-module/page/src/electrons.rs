@@ -2,7 +2,10 @@
 //!
 //! This is what a viewer draws from: the orbitals with the functions they are built of, and
 //! the charges, dipoles and quadrupoles of the atoms. It needs no world: atoms, positions,
-//! charge, spin and settings in, numbers out.
+//! charge, spin and settings in, numbers out. The settings are those of the engine's
+//! calculator, and the axtb calculator is made by the engine's own function
+//! ([`AxtbSettings::calculator_of`]): a picture is of the molecule as the run computes it,
+//! in the same solvent.
 //!
 //! # The layout of the numbers
 //!
@@ -38,10 +41,10 @@
 //! **x, y, z**, five for d in the order xy, yz, z², xz, x²−y². (axtb itself has its p
 //! functions as y, z, x; they are put in order here.)
 
-use axtb::{Method, Options, SinglePoint};
-use chemsim_relax::Molecule;
+use axtb::SinglePoint;
+use chemsim_engine::axtb_calculator::AxtbSettings;
 
-use crate::settings::ElectronSettings;
+use crate::molecule::Molecule;
 
 /// How many numbers the header of the list has.
 pub const HEADER: usize = 6;
@@ -55,25 +58,27 @@ pub struct Failure {
     pub converged: bool,
 }
 
-/// What makes two molecules the same one to axtb.
+/// What an axtb calculator was made for: the molecule (its atoms, charge and spin, wherever
+/// the atoms are) and the settings. Asked for the same again, the calculator is used again.
 #[derive(Clone, PartialEq)]
-struct MoleculeKey {
+struct MadeFor {
     atomic_numbers: Vec<usize>,
     charge: i64,
     unpaired: Option<usize>,
+    settings: AxtbSettings,
 }
 
 /// Computes electronic structures, one after another.
 ///
 /// Asked to, it starts a calculation from the electrons of the one before when the molecule
-/// is the same, which is quicker. Then what is found depends on what was found before, and
-/// a wrong solution, once met, is carried on: GFN2-xTB has unphysical ones of lower energy.
-/// The page asks for every picture `fresh`, so that a picture is of its frame alone. A run
-/// never depends on any of this: it does not compute with it.
+/// and the settings are the same, which is quicker. Then what is found depends on what was
+/// found before, and a wrong solution, once met, is carried on: GFN2-xTB has unphysical ones
+/// of lower energy. The page asks for every picture `fresh`, so that a picture is of its
+/// frame alone. A run never depends on any of this: it does not compute with it.
 #[derive(Default)]
 pub struct Electrons {
-    /// The axtb calculator of the molecule computed last, with that molecule.
-    current: Option<(MoleculeKey, axtb::Calculator)>,
+    /// The axtb calculator of the molecule computed last, with what it was made for.
+    current: Option<(MadeFor, axtb::Calculator)>,
 }
 
 impl Electrons {
@@ -88,12 +93,10 @@ impl Electrons {
     pub fn compute(
         &mut self,
         molecule: &Molecule,
-        settings: &ElectronSettings,
+        settings: &AxtbSettings,
         fresh: bool,
     ) -> Result<SinglePoint, Failure> {
-        let calculator = self.calculator_for(molecule)?;
-        calculator.options.scf.etemp = settings.electronic_temperature_kelvin;
-        calculator.options.scf.accuracy = settings.scf_accuracy;
+        let calculator = self.calculator_for(molecule, settings)?;
         calculator.options.scf.keep_orbitals = true;
         if fresh {
             calculator.reset_guess();
@@ -120,37 +123,39 @@ impl Electrons {
         })
     }
 
-    /// The axtb calculator for this molecule: the one already there if the molecule is the
-    /// same as the last time, a new one otherwise.
-    fn calculator_for(&mut self, molecule: &Molecule) -> Result<&mut axtb::Calculator, Failure> {
-        let key = MoleculeKey {
+    /// The axtb calculator for this molecule with these settings: the one already there if
+    /// both are the same as the last time, a new one otherwise. The settings are part of
+    /// it: axtb fixes the solvent when a calculator is made, and a calculator made for one
+    /// solvent would go on computing in it.
+    fn calculator_for(
+        &mut self,
+        molecule: &Molecule,
+        settings: &AxtbSettings,
+    ) -> Result<&mut axtb::Calculator, Failure> {
+        let wanted = MadeFor {
             atomic_numbers: molecule.atomic_numbers.clone(),
             charge: molecule.charge,
             unpaired: molecule.unpaired,
+            settings: *settings,
         };
-        let is_the_same_molecule = self
+        let is_the_one_there = self
             .current
             .as_ref()
-            .is_some_and(|(current, _)| *current == key);
-        if !is_the_same_molecule {
+            .is_some_and(|(made_for, _)| *made_for == wanted);
+        if !is_the_one_there {
             self.current = None;
-            let mut options = Options::default();
-            // One thread: WebAssembly has one, and the arithmetic goes in the same order
-            // everywhere.
-            options.scf.threads = 1;
-            let calculator = axtb::Calculator::new(
-                Method::Gfn2,
-                &molecule.atomic_numbers,
-                &molecule.positions,
-                molecule.charge as f64,
-                molecule.unpaired,
-                options,
-            )
-            .map_err(|error| Failure {
-                message: error.to_string(),
-                converged: true,
-            })?;
-            self.current = Some((key, calculator));
+            let calculator = settings
+                .calculator_of(
+                    &molecule.atomic_numbers,
+                    &molecule.positions,
+                    molecule.charge,
+                    molecule.unpaired,
+                )
+                .map_err(|error| Failure {
+                    message: error.to_string(),
+                    converged: true,
+                })?;
+            self.current = Some((wanted, calculator));
         }
         let (_, calculator) = self
             .current
@@ -245,13 +250,22 @@ fn places_in_axtb(orbitals: &axtb::Orbitals) -> Result<Vec<usize>, String> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use chemsim_engine::axtb_calculator::Solvent;
 
     const ANGSTROM: f64 = 1.0 / 0.529177210903;
 
-    pub(crate) fn settings() -> ElectronSettings {
-        ElectronSettings {
-            scf_accuracy: 1.0,
+    pub(crate) fn settings() -> AxtbSettings {
+        AxtbSettings {
+            accuracy: 1.0,
             electronic_temperature_kelvin: 300.0,
+            solvent: None,
+        }
+    }
+
+    fn settings_in(solvent: &str) -> AxtbSettings {
+        AxtbSettings {
+            solvent: Solvent::named(solvent),
+            ..settings()
         }
     }
 
@@ -452,5 +466,87 @@ pub(crate) mod tests {
         assert_eq!(second.guess, "previous");
         assert_ne!(fresh.guess, "previous");
         assert!((second.energy - first.energy).abs() < 1e-8);
+    }
+
+    #[test]
+    fn the_electrons_are_those_of_the_molecule_in_its_solvent() {
+        // Ammonium, an ion: water lowers its energy by 0.14 Eh and its orbitals with it.
+        let ammonium = Molecule {
+            atomic_numbers: vec![7, 1, 1, 1, 1],
+            positions: [
+                [0.0, 0.0, 0.0],
+                [0.594403, 0.594403, 0.594403],
+                [0.594403, -0.594403, -0.594403],
+                [-0.594403, 0.594403, -0.594403],
+                [-0.594403, -0.594403, 0.594403],
+            ]
+            .iter()
+            .map(|atom| atom.map(|x| x * ANGSTROM))
+            .collect(),
+            charge: 1,
+            unpaired: None,
+        };
+        let mut electrons = Electrons::new();
+        let in_vacuum = electrons.compute(&ammonium, &settings(), true).unwrap();
+        let in_water = electrons
+            .compute(&ammonium, &settings_in("water"), true)
+            .unwrap();
+        assert!(in_water.energy < in_vacuum.energy - 0.1);
+        let highest_occupied = 3;
+        let level_in_water = in_water.orbital_energies[highest_occupied];
+        let level_in_vacuum = in_vacuum.orbital_energies[highest_occupied];
+        let raised_by = level_in_water - level_in_vacuum;
+        assert!(raised_by > 0.1, "{raised_by} Eh");
+    }
+
+    #[test]
+    fn a_molecule_asked_for_in_another_solvent_is_computed_in_that_one() {
+        // One calculator of electrons, the same molecule, the solvent changed back and
+        // forth, never from scratch: each answer is the one a new calculator gives.
+        let molecule = ammonia_and_borane();
+        let alone = |settings: &AxtbSettings| {
+            let found = Electrons::new().compute(&molecule, settings, true);
+            found.unwrap().energy
+        };
+        let in_vacuum = alone(&settings());
+        let in_water = alone(&settings_in("water"));
+        let in_hexane = alone(&settings_in("hexane"));
+        assert!(in_water < in_hexane && in_hexane < in_vacuum);
+
+        let mut electrons = Electrons::new();
+        let asked = [
+            (settings(), in_vacuum),
+            (settings_in("water"), in_water),
+            (settings_in("water"), in_water),
+            (settings_in("hexane"), in_hexane),
+            (settings(), in_vacuum),
+            (settings_in("water"), in_water),
+        ];
+        for (settings, expected) in asked {
+            let found = electrons.compute(&molecule, &settings, false).unwrap();
+            assert!(
+                (found.energy - expected).abs() < 1e-8,
+                "{:?}: {} Eh, alone {expected} Eh",
+                settings.solvent,
+                found.energy
+            );
+        }
+    }
+
+    #[test]
+    fn hotter_electrons_asked_for_are_the_ones_computed() {
+        // The other settings reach a calculator that is already there too.
+        let molecule = ammonia_and_borane();
+        let hot = AxtbSettings {
+            electronic_temperature_kelvin: 5000.0,
+            ..settings()
+        };
+        let mut electrons = Electrons::new();
+        let cold = electrons.compute(&molecule, &settings(), false).unwrap();
+        let cold_energy = cold.energy;
+        let hot_energy = electrons.compute(&molecule, &hot, false).unwrap().energy;
+        let alone = Electrons::new().compute(&molecule, &hot, true).unwrap().energy;
+        assert!((hot_energy - cold_energy).abs() > 1e-6);
+        assert!((hot_energy - alone).abs() < 1e-8);
     }
 }

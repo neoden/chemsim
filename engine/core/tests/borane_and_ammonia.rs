@@ -464,9 +464,10 @@ fn the_settings_of_gfn2_xtb_are_read_by_it_and_can_be_changed_in_the_run() {
         refusal(&with_settings(negative), &[]),
         "model: calculator.settings.scf_accuracy must be a positive number"
     );
-    let mut in_water = settings.clone();
-    in_water["solvent"] = json!("water");
-    assert!(refusal(&with_settings(in_water), &[]).contains("has no solvents here"));
+    let mut in_brine = settings.clone();
+    in_brine["solvent"] = json!("brine");
+    assert!(refusal(&with_settings(in_brine), &[])
+        .starts_with("model: calculator.settings.solvent: one of acetone, "));
     let mut bare_number = settings.clone();
     bare_number["electronic_temperature"] = json!(300);
     assert!(refusal(&with_settings(bare_number), &[]).starts_with(
@@ -501,7 +502,7 @@ fn the_settings_of_gfn2_xtb_are_read_by_it_and_can_be_changed_in_the_run() {
     assert_eq!(now["settings"]["electronic_temperature"], kelvin(5000));
     assert_eq!(now["settings"]["scf_accuracy"], json!(0.1));
 
-    let wrong = json!({ "action": "set", "calculator": { "settings": { "solvent": "water" } } });
+    let wrong = json!({ "action": "set", "calculator": { "settings": { "solvent": "brine" } } });
     let refused = intervene(&mut session, &wrong, "ai", false);
     assert!(
         refused["error"]

@@ -1,23 +1,11 @@
-//! A molecule relaxed on the GFN2-xTB energy of axtb.
+//! A molecule relaxed on the energy an axtb calculator gives it.
 
-use axtb::{Method, Options, SinglePoint};
+use axtb::SinglePoint;
 
 use crate::model_hessian::inverse_of_the_model;
 use crate::walk::{Guess, Limits, Point, State, Surface, Walk};
 
-/// A molecule to relax.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Molecule {
-    /// One for each atom.
-    pub atomic_numbers: Vec<usize>,
-    /// Where the atoms are, in bohr.
-    pub positions: Vec<[f64; 3]>,
-    pub charge: i64,
-    /// The number of unpaired electrons. `None`: the lowest the electron count allows.
-    pub unpaired: Option<usize>,
-}
-
-/// How a molecule is relaxed.
+/// How far a relaxation goes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Settings {
     /// The molecule is at its minimum when no component of the force on any atom is larger
@@ -25,15 +13,6 @@ pub struct Settings {
     pub largest_force: f64,
     /// The relaxation gives up after this many steps.
     pub max_steps: usize,
-    /// The temperature the electrons are smeared at, in kelvin.
-    pub electronic_temperature_kelvin: f64,
-    /// A multiplier of axtb's own thresholds for the electrons: 1 is its default, smaller is
-    /// tighter.
-    pub scf_accuracy: f64,
-    /// Keep the orbitals of the geometry reached, for whoever draws them
-    /// ([`Relaxation::electrons`]). It costs: axtb then solves for all the orbitals and not
-    /// for the occupied ones alone.
-    pub keep_orbitals: bool,
 }
 
 impl Default for Settings {
@@ -41,39 +20,13 @@ impl Default for Settings {
         Settings {
             largest_force: 2e-5,
             max_steps: 800,
-            electronic_temperature_kelvin: 300.0,
-            scf_accuracy: 1.0,
-            keep_orbitals: false,
         }
     }
 }
 
-/// The energy of a molecule as axtb computes it, for the walk to go down.
+/// The energy of a molecule as its axtb calculator computes it, for the walk to go down.
 struct EnergyOfMolecule {
     calculator: axtb::Calculator,
-}
-
-impl EnergyOfMolecule {
-    fn new(molecule: &Molecule, settings: &Settings) -> Result<EnergyOfMolecule, String> {
-        let mut options = Options::default();
-        // One thread: the same arithmetic in the same order on every machine.
-        options.scf.threads = 1;
-        options.scf.etemp = settings.electronic_temperature_kelvin;
-        options.scf.accuracy = settings.scf_accuracy;
-        options.scf.keep_orbitals = settings.keep_orbitals;
-        let calculator = axtb::Calculator::new(
-            Method::Gfn2,
-            &molecule.atomic_numbers,
-            &molecule.positions,
-            molecule.charge as f64,
-            molecule.unpaired,
-            options,
-        );
-        match calculator {
-            Ok(calculator) => Ok(EnergyOfMolecule { calculator }),
-            Err(error) => Err(error.to_string()),
-        }
-    }
 }
 
 impl Surface for EnergyOfMolecule {
@@ -118,43 +71,57 @@ pub struct Relaxation {
 }
 
 impl Relaxation {
-    /// Computes the molecule where it is. A molecule that cannot be computed there gives a
-    /// relaxation that has failed already; [`Relaxation::state`] says why.
-    pub fn start(molecule: &Molecule, settings: &Settings) -> Relaxation {
-        let failed = |message: String| Relaxation {
-            walk: None,
-            refused: State::Failed(message),
-            start: molecule.positions.clone(),
-        };
-
-        if molecule.atomic_numbers.len() != molecule.positions.len() {
-            return failed(format!(
-                "{} atomic numbers and {} positions",
-                molecule.atomic_numbers.len(),
-                molecule.positions.len()
-            ));
+    /// Starts relaxing the molecule a calculator is of, from where its atoms are (in bohr),
+    /// and computes it there. A molecule that cannot be computed there gives a relaxation
+    /// that has failed already; [`Relaxation::state`] says why.
+    ///
+    /// The calculator says what the molecule is (its atoms, charge and spin) and how its
+    /// electrons are solved, in what medium: the relaxation goes down the energy it gives,
+    /// whatever that is. To have the orbitals of each geometry kept for whoever draws them
+    /// ([`Relaxation::electrons`]), ask the calculator to: `options.scf.keep_orbitals`.
+    pub fn start(
+        calculator: axtb::Calculator,
+        positions: &[[f64; 3]],
+        settings: &Settings,
+    ) -> Relaxation {
+        let atomic_numbers = calculator.molecule().numbers.clone();
+        if atomic_numbers.len() != positions.len() {
+            let message = format!(
+                "a calculator of {} atoms and {} positions",
+                atomic_numbers.len(),
+                positions.len()
+            );
+            return Relaxation::that_could_not_start(positions, message);
         }
-        let energy = match EnergyOfMolecule::new(molecule, settings) {
-            Ok(energy) => energy,
-            Err(message) => return failed(message),
-        };
+        let energy = EnergyOfMolecule { calculator };
         let limits = Limits {
             largest_gradient: settings.largest_force,
             max_steps: settings.max_steps,
             ..Limits::default()
         };
-        let atomic_numbers = molecule.atomic_numbers.clone();
         let guess: Guess =
             Box::new(move |coordinates| inverse_of_the_model(&atomic_numbers, coordinates));
-        let coordinates: Vec<f64> = molecule.positions.iter().flatten().copied().collect();
+        let coordinates: Vec<f64> = positions.iter().flatten().copied().collect();
 
         match Walk::start(energy, &coordinates, limits, Some(guess)) {
             Ok(walk) => Relaxation {
                 walk: Some(walk),
                 refused: State::Going,
-                start: molecule.positions.clone(),
+                start: positions.to_vec(),
             },
-            Err(message) => failed(message),
+            Err(message) => Relaxation::that_could_not_start(positions, message),
+        }
+    }
+
+    /// The relaxation of a molecule that has failed before its first step, for whoever
+    /// could not make a calculator of the molecule at all: it reads as any other relaxation
+    /// that failed, with the atoms where they were and `why` as what [`Relaxation::state`]
+    /// says.
+    pub fn that_could_not_start(positions: &[[f64; 3]], why: String) -> Relaxation {
+        Relaxation {
+            walk: None,
+            refused: State::Failed(why),
+            start: positions.to_vec(),
         }
     }
 
@@ -215,7 +182,7 @@ impl Relaxation {
     }
 
     /// What axtb found where the atoms are now: the charges and multipoles of the atoms, and
-    /// the orbitals if the settings asked to keep them.
+    /// the orbitals if the calculator was asked to keep them.
     pub fn electrons(&self) -> Option<&SinglePoint> {
         let walk = self.walk.as_ref()?;
         Some(&walk.point().found)

@@ -4,6 +4,7 @@
 //   products: what the line "now in the scene" reads when it has worked (charges are not shown there)
 //   pull: what to take hold of and where to lead it; without it the molecules react on their own
 //   etemp: electronic temperature the experiment needs (K), default 300
+//   solvent: the medium the experiment is in, a name of solvents.js; default vacuum
 //   unpaired: number of unpaired electrons, if not the scene's own (see scene.js)
 //   speed: fs of simulation per second
 export const EXPERIMENTS = [

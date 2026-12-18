@@ -89,12 +89,14 @@
       <span><i style="background:#295ce6"></i>potential <b id="equi-pos"></b>: pushes it away</span>
       <span><i style="background:#8e949f"></i>surface of the electron cloud</span>
       <span>a surface is missing where the potential does not reach the value; it is not drawn inside the cloud, and is cut off far from the molecule</span>
+      <span id="legend-equi-solvent" hidden>the potential of the molecule as it is in the solvent; what the solvent itself adds around it is not drawn</span>
     </div>
     <div class="legend" id="legend-esp" hidden>
       <span class="scale"><b id="esp-min"></b><i></i><b id="esp-max"></b></span>
       <span>electrostatic potential on the surface of the electron cloud</span>
       <span>red: draws a positive charge in (electron-rich)</span>
       <span>blue: pushes it away (electron-poor)</span>
+      <span id="legend-esp-solvent" hidden>the potential of the molecule as it is in the solvent; what the solvent itself adds around it is not drawn</span>
     </div>
   </section>
   <aside>
@@ -120,6 +122,7 @@
         <label class="row"><span>Step</span><input type="number" id="md-dt" min="0.05" max="2" step="0.05" value="0.5"><em>fs</em></label>
         <label class="row" title="The time over which the thermostat pulls the temperature towards the set value"><span>Coupling</span><input type="number" id="md-tau" min="5" max="5000" step="5" value="100"><em>fs</em></label>
         <label class="row" title="Electronic temperature: smears the occupations near the Fermi level"><span>Electr. T</span><input type="number" id="md-etemp" min="0" max="30000" step="100" value="300"><em>K</em></label>
+        <label class="row" title="The medium the molecules are in. A solvent here is a continuous medium around them, with no molecules of its own: it screens charges, which steadies ions, and changes the energy, the forces and the electron cloud. It makes no hydrogen bonds and passes no protons on."><span>Solvent</span><select id="md-solvent"></select></label>
         <label class="check" title="An invisible sphere around the scene that pushes back any nucleus that gets beyond it, so that what comes apart stays in the picture. It takes no energy away. The dashed circle shows it. Without it a piece that comes off flies away for good: the view glides after what is left, and a piece that is 10 Å from everything else is taken out of the scene."><input type="checkbox" id="md-wall" checked>Wall</label>
         <label class="row" title="The radius of the wall. Left alone, it is 1.3 Å beyond the nucleus farthest from the centre when the run starts; it never goes inside the nuclei, and it grows if you carry a molecule past it."><span>Wall radius</span><input type="number" id="md-wall-r" min="1" max="30" step="0.5"><em>Å</em></label>
         <label class="row" title="How many electrons are left unpaired (spins pointing the same way). 0 means all paired; oxygen has 2; a radical has 1. The number must have the same parity as the number of electrons in the scene."><span>Unpaired e⁻</span><select id="unpaired"></select></label>
@@ -170,6 +173,7 @@
     <li>Dissociation at realistic temperatures is too rare to wait for. Heating to thousands of kelvin is a way to speed the event up.</li>
     <li>The electrostatic potential is that of the valence electrons and the atomic cores, with the electron cloud replaced by point charges, dipoles and quadrupoles on the nuclei and on the bonds. On the coloured surface that is within some 0.05 V of the potential of the cloud itself. The cloud comes from a minimal set of functions, so the numbers are approximate; where the surface is red and where it is blue can be trusted.</li>
     <li>The method is fitted to geometries, frequencies and intermolecular interactions. Reaction energies and barrier heights are approximate.</li>
+    <li>A solvent, when one is chosen in the settings of the dynamics, is a continuous medium around the molecules and has no molecules of its own. It screens charges, which steadies ions: a proton passes from an acid to a base where in vacuum it would not. It changes the energies, the forces and the electron cloud. Bare atomic ions it steadies too little: a salt such as NaF or NaCl stays a pair here, held by some 30 kcal/mol, though in real water it comes apart. It makes no hydrogen bonds with what is dissolved and passes no protons along; for that, molecules of the solvent have to be in the scene themselves. Its numbers are fitted to solvation energies at room temperature. Without a solvent everything is in vacuum.</li>
     <li>Light in a model like this can only be a classical wave. There is no spontaneous emission.</li>
   </ul>
   <h3>Licenses</h3>

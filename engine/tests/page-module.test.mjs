@@ -139,5 +139,45 @@ twin.call('user', 'run', { for: femtoseconds(5) });
 check(JSON.stringify(module.call('user', 'frame').positions) === JSON.stringify(twin.call('user', 'frame').positions),
   'the run goes the same way whether or not anything was drawn or relaxed beside it');
 
+// ---- 4. the solvent: a setting of the calculator, which the run, the picture and the
+// relaxation all take from the same place
+const { SOLVENTS } = await import('../../app/src/solvents.js');
+const calculatorNow = module.call('user', 'query', { ask: { query: 'calculator' } }).answer;
+const solventsOfTheEngine = calculatorNow.may_be_set.properties.solvent.anyOf[0].enum;
+const solventsOfThePage = SOLVENTS.map((solvent) => solvent.name);
+check(JSON.stringify(solventsOfThePage) === JSON.stringify(solventsOfTheEngine),
+  'the solvents the page offers are the ones the engine has, by the same names',
+  `${solventsOfThePage} against ${solventsOfTheEngine}`);
+
+const inSolvent = (solvent) => ({ ...gfn2, settings: { ...gfn2.settings, solvent } });
+const inVacuum = module.electronicStructure(molecule, inSolvent(null), true);
+const inHexane = module.electronicStructure(molecule, inSolvent('hexane'), true);
+const inWater = module.electronicStructure(molecule, inSolvent('water'), true);
+check(inWater.ok && inHexane.ok && inWater.energy < inHexane.energy && inHexane.energy < inVacuum.energy,
+  'the picture of a molecule is computed in its solvent', `${inVacuum.energy}, ${inHexane.energy}, ${inWater.energy}`);
+const inVacuumAgain = module.electronicStructure(molecule, inSolvent(null));
+check(Math.abs(inVacuumAgain.energy - inVacuum.energy) < 1e-8,
+  'a picture asked for in vacuum after one in water is of the molecule in vacuum', `${inVacuumAgain.energy} against ${inVacuum.energy}`);
+const inBrine = module.electronicStructure(molecule, inSolvent('brine'));
+check(inBrine.ok === false && inBrine.error.startsWith('calculator.settings.solvent: one of acetone, '),
+  'a solvent the engine does not have is refused with the names it has', JSON.stringify(inBrine));
+
+const relaxedInWater = module.startRelaxation(molecule, inSolvent('water'), { largestForce: 5e-5, maxSteps: 600, keepOrbitals: false });
+check(relaxedInWater.state === 'going' && Math.abs(module.readRelaxation().energy - inWater.energy) < 1e-8,
+  'a relaxation in water starts at the energy the picture in water has', `${module.readRelaxation()?.energy} against ${inWater.energy}`);
+module.stopRelaxation();
+
+// The run is put into water, and its frames say so: a viewer draws them in water.
+const intoWater = module.call('user', 'act', { do: { action: 'set', calculator: { settings: { solvent: 'water' } } } });
+// A step, so that the frame has the energy of the world in water.
+module.call('user', 'run', { for: femtoseconds(timeStep) });
+const frameInWater = module.call('user', 'frame');
+check(!intoWater.error && frameInWater.calculator.settings.solvent === 'water',
+  'a run is put into a solvent, and its frames say which', JSON.stringify(intoWater).slice(0, 200));
+const moleculeInWater = { ...molecule, positions: present.flatMap((index) => frameInWater.positions.amount[index]) };
+const drawnInWater = module.electronicStructure(moleculeInWater, frameInWater.calculator, true);
+check(drawnInWater.ok && Math.abs(drawnInWater.energy - frameInWater.potential_energy.amount) < 1e-6,
+  'the picture of a frame in water has the energy of the frame', `${drawnInWater.energy} against ${JSON.stringify(frameInWater.potential_energy)}`);
+
 console.log(failed ? `\n${failed} of ${checked} checks failed` : `\n${checked} checks passed`);
 process.exit(failed ? 1 : 0);

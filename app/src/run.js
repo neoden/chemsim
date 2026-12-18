@@ -120,7 +120,7 @@ export function createRun(page) {
     };
     engine.md('init', {
       session: state.md.session, numbers: m.numbers, positions: p, charge: m.charge, unpaired: state.unpaired,
-      etemp: state.settings.etemp, params: mdParams(), speed: state.settings.speed, wall: wallSent(),
+      etemp: state.settings.etemp, solvent: state.settings.solvent, params: mdParams(), speed: state.settings.speed, wall: wallSent(),
       seed: page.seed ?? (Math.random() * 2 ** 31) | 0,
     });
   }
@@ -208,9 +208,12 @@ export function createRun(page) {
       state.settings[key] = v;
       page.runChanged();
       if (key === 'speed') { if (state.md) engine.md('set', { session: state.md.session, speed: v }); return; }
-      if (key !== 'etemp') return sendParams();
-      // the electronic temperature also changes the static picture
-      if (state.md) engine.md('set', { session: state.md.session, etemp: v }); else page.recompute();
+      if (key !== 'etemp' && key !== 'solvent') return sendParams();
+      // the electronic temperature and the solvent are the calculator's: they also change the
+      // static picture
+      if (state.md) engine.md('set', { session: state.md.session, [key]: v });
+      else page.recompute();
+      if (key === 'solvent') page.info();
     },
     wall(on) {
       state.settings.wall = on;

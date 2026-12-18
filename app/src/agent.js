@@ -202,6 +202,7 @@ export function createAgent(page) {
     }
     const electronicTemperature = model.calculator.settings.electronic_temperature;
     if (electronicTemperature) settings.etemp = inKelvin(electronicTemperature);
+    settings.solvent = model.calculator.settings.solvent ?? null;
     settings.wall = !!model.wall;
     if (model.wall && md) {
       md.wallRadius = inBohr(model.wall.radius);
@@ -469,6 +470,8 @@ export function createAgent(page) {
       charge,
       unpaired: options.unpaired ?? null,
       etemp: 300,
+      // A molecule to build with is relaxed on its own, in vacuum, whatever the world is in.
+      solvent: null,
     });
     if (answer.error) return refusal(`relax: ${answer.error}`, 'engine_failed');
     return {
