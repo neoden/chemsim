@@ -18,6 +18,9 @@ export const EXPERIMENTS = [
     pull: 'Press “Start”, grab the hydrogen of the HF molecule and bring it to the oxygen of NaOH.', expect: 'The proton moves to the oxygen: sodium fluoride and water, which stay stuck together. The energy drops by about 2.4 eV.' },
   { key: 'hf-oh', products: 'F + H₂O', group: 'Acids and bases', title: 'HF + hydroxide → water and fluoride', first: 'hf', second: 'oh-', speed: 60,
     pull: 'Press “Start”, grab the oxygen of OH⁻ and bring it to the hydrogen of HF.', expect: 'Water and the F⁻ ion. The energy drops by about 3.3 eV.' },
+  { key: 'nh3-hcl', products: 'NH₃ + HCl', group: 'Acids and bases', title: 'Ammonia + hydrogen chloride: the solvent moves the proton', first: 'nh3', second: 'hcl', speed: 500,
+    todo: 'Press “Start” and wait until the two molecules stick together. Then, under “Settings”, change “Solvent” from Vacuum to Water, and back.',
+    expect: 'In vacuum the two hold each other by a hydrogen bond, N···H–Cl, and the proton stays with the chlorine. In water it goes over to the nitrogen at once: the ions NH₄⁺ and Cl⁻, side by side. Back in vacuum it returns; in hexane it hangs between the two. The water here is a medium without molecules: it steadies the ions, and they stay a pair.' },
   { key: 'cyanide', products: 'H₂O + HCN', group: 'Acids and bases', title: 'Cyanide + acid → hydrogen cyanide', first: 'h3o+', second: 'cn-', etemp: 1500, speed: 200,
     todo: 'Press “Start” and wait.', expect: 'Cyanide takes the proton: HCN and water. This is why cyanides must never be acidified.' },
 

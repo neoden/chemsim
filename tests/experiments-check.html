@@ -59,6 +59,38 @@ try {
     d.getElementById('md-run').click();
     await c.md.reset();
   }
+  // the solvent by hand: ammonia and hydrogen chloride hold each other in vacuum with the proton
+  // on the chlorine; put into water, the proton goes over to the nitrogen; back in vacuum it returns
+  {
+    list.value = 'nh3-hcl'; list.dispatchEvent(new w.Event('change'));
+    await until(() => s.experiment?.key === 'nh3-hcl' && s.molecule?.key === 'nh3+hcl' && s.result, 5000);
+    const solvent = d.getElementById('md-solvent');
+    const into = (value) => { solvent.value = value; solvent.dispatchEvent(new w.Event('change')); };
+    // angstrom between the nitrogen and the chlorine
+    const apart = () => {
+      const m = s.molecule, p = m.positions, n = m.elements.indexOf('N'), cl = m.elements.indexOf('Cl');
+      return Math.hypot(p[3 * n] - p[3 * cl], p[3 * n + 1] - p[3 * cl + 1], p[3 * n + 2] - p[3 * cl + 2]) * 0.529177210903;
+    };
+    d.getElementById('md-speed').value = 100; d.getElementById('md-speed').dispatchEvent(new w.Event('input'));
+    d.getElementById('md-run').click();
+    const met = await until(() => s.md && apart() < 3.3, 25000);
+    const time = s.md ? s.md.time : 0;
+    await sleep(1500);
+    const inVacuum = c.composition();
+    into('water');
+    const moved = await until(() => c.composition() === 'NH₄ + Cl', 15000);
+    await sleep(1500);
+    const inWater = c.composition();
+    into('');
+    const returned = await until(() => c.composition() === 'NH₃ + HCl', 15000);
+    await sleep(1500);
+    const back = c.composition();
+    if (!met || inVacuum !== 'NH₃ + HCl' || !moved || inWater !== 'NH₄ + Cl' || !returned || back !== 'NH₃ + HCl' || status.classList.contains('error'))
+      out.problems.push(`solvent by hand: met ${met}; in vacuum the scene read ${inVacuum}, in water ${inWater}, back in vacuum ${back}; ${status.textContent.slice(0, 60)}`);
+    else out.rows.push(`solvent by hand: the two met after ${(time / 1000).toFixed(2)} ps as ${inVacuum}; in water -> ${inWater}; back in vacuum -> ${back}`);
+    d.getElementById('md-run').click();
+    await c.md.reset();
+  }
   // choosing a molecule by hand leaves the experiment and its special settings
   list.value = 'neutral'; list.dispatchEvent(new w.Event('change'));
   await until(() => s.experiment?.key === 'neutral', 5000);
