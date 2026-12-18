@@ -146,7 +146,7 @@ function registration(name, description, inputSchema, readOnly, call) {
 }
 
 // Everything window.chemsim has, as tools. engineTools: the list the engine gives.
-export function toolsOfThePage(api, engineTools) {
+function toolsOfThePage(api, engineTools) {
   const tools = [];
   for (const tool of engineTools) {
     const description = tool.description + (IN_THE_PAGE[tool.name] ?? '');

@@ -1,7 +1,6 @@
 // Ready-made experiments: two molecules, settings, what to do and what comes out.
-// Every entry was run in tests/experiments-screen.mjs (two runs each, the pull done by the
-// same spring as the mouse) and gave the stated products both times; `energy` is the change
-// of the potential energy seen there, in eV.
+// tests/experiments-check.html loads every entry, and runs those that need no hand to the
+// products they state.
 //   products: what the line "now in the scene" reads when it has worked (charges are not shown there)
 //   pull: what to take hold of and where to lead it; without it the molecules react on their own
 //   etemp: electronic temperature the experiment needs (K), default 300
@@ -67,6 +66,3 @@ export const EXPERIMENTS = [
   { key: 'naf-water', products: 'NaF·H₂O', group: 'Salts', title: 'Salt + water', first: 'naf', second: 'h2o', speed: 60,
     pull: 'Press “Start”, grab the oxygen of water and bring it to the sodium.', expect: 'Water sticks to the sodium ion through its oxygen: the first step of dissolving. The energy drops by 0.5–0.6 eV; a single water molecule does not break the salt apart.' },
 ];
-
-// Things one might expect to react but which do not here, and why (shown nowhere yet).
-export const NOT_REACTING = ['h2o + co2', 'nh3 + co2', 'h2 + f2', 'h2 + o3 at room temperature'];

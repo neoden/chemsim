@@ -2,8 +2,8 @@
 <style>body{margin:0;background:#222}iframe{border:0;display:block}</style>
 <iframe id="app" width="1400" height="900"></iframe>
 <script type="module">
-// Every molecule of the library opens with both methods, is drawn, and (GFN2-xTB) runs a
-// few steps of dynamics; ions included.
+// Every molecule of the library opens, is drawn, and runs a few steps of dynamics; ions
+// included.
 const report = (name, body) => fetch('/__report/' + name, { method: 'POST', body });
 const frame = document.getElementById('app');
 const out = { ok: true, rows: [], problems: [] };

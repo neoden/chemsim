@@ -33,7 +33,7 @@ function tablePlace(z) {
   return [6, z - 68];
 }
 const STORE = 'chemsim.molecules';
-export const MY_GROUP = 'My molecules';
+const MY_GROUP = 'My molecules';
 
 // the user's molecules: library entries (see tools/build-library.mjs) kept in localStorage
 export function savedMolecules() {

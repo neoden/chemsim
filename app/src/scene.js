@@ -1,7 +1,7 @@
 // A scene is one or two molecules of the library put side by side: elements and positions
 // (bohr, centred on the centroid). It keeps no record of which atom came with which
 // molecule: what fragments it is in is read from where its atoms are (fragments(), below).
-import { NUMBERS, VALENCE, COVALENT } from '../engine/src/units.js';
+import { NUMBERS, VALENCE, COVALENT, BOHR_ANGSTROM } from '../engine/src/units.js';
 
 // bohr between the facing atoms of two molecules when the second is added. Measured for
 // BH3 + NH3 at 300 K: from 6 bohr they bind on their own within 0.1–3 ps, from 8 bohr they
@@ -62,8 +62,6 @@ export function looseScene(elements, positions, charge = 0) {
   };
 }
 
-const BOHR_IN_ANGSTROM = 0.529177210903;
-
 // Whether two atoms of a scene count as bonded: closer than 1.3 times the sum of their
 // covalent radii, and never less than 1.05 A (a vibrating H2 stretches past 0.81 A, which
 // the radii alone would call broken). This is the engine's rule for a geometry it judges
@@ -73,7 +71,7 @@ function areBonded(scene, first, second) {
   const dx = p[3 * first] - p[3 * second];
   const dy = p[3 * first + 1] - p[3 * second + 1];
   const dz = p[3 * first + 2] - p[3 * second + 2];
-  const separation = Math.hypot(dx, dy, dz) * BOHR_IN_ANGSTROM;
+  const separation = Math.hypot(dx, dy, dz) * BOHR_ANGSTROM;
   const radii = COVALENT[NUMBERS[scene.elements[first]]] + COVALENT[NUMBERS[scene.elements[second]]];
   return separation < Math.max(1.05, 1.3 * radii);
 }

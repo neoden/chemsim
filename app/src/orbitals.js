@@ -32,7 +32,6 @@ export function firstShown(result) {
 // The contraction coefficients of a shell carry the normalization of its x^l function, and
 // these factors make the other functions of the shell normalized too.
 const S3 = Math.sqrt(3);
-export const AO_LABELS = [['s'], ['px', 'py', 'pz'], ['dxy', 'dyz', 'dz²', 'dxz', 'dx²−y²']];
 // Cartesian monomials x^i y^j z^k of a shell, and the functions above as their combinations
 export const CART = [[[0, 0, 0]], [[1, 0, 0], [0, 1, 0], [0, 0, 1]], [[2, 0, 0], [1, 1, 0], [1, 0, 1], [0, 2, 0], [0, 1, 1], [0, 0, 2]]];
 export const COMBO = [[[1]], [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
@@ -51,15 +50,6 @@ export function shellValues(sh, x, y, z, out, at = 0) {
     out[at + 3] = S3 * R * x * z; out[at + 4] = 0.5 * S3 * R * (x * x - y * y);
   }
   return 2 * sh.l + 1;
-}
-
-// Human-readable makeup of orbital m: the largest AO coefficients.
-export function describe(result, elements, m, threshold = 0.25) {
-  const labels = [];
-  for (const sh of result.shells)
-    for (const t of AO_LABELS[sh.l]) labels.push(`${elements[sh.atom]}${sh.atom}${t}`);
-  const c = result.coeff.subarray(m * result.nao, (m + 1) * result.nao);
-  return Array.from(c, (v, i) => [v, labels[i]]).filter(([v]) => Math.abs(v) > threshold);
 }
 
 // Overlap matrix of the basis functions (nao x nao, row-major) from the shells and the atom

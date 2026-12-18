@@ -4,7 +4,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { openCalculator } from './calculator.mjs';
 import { BOHR_ANGSTROM, NUMBERS } from '../engine/src/units.js';
-import { pieces } from '../app/src/scene.js';
+import { fragments } from '../app/src/scene.js';
 
 const root = new URL('../', import.meta.url);
 const calculator = await openCalculator();
@@ -16,7 +16,6 @@ const R = Math.PI / 180, cos = (a) => Math.cos(a * R), sin = (a) => Math.sin(a *
 const current = JSON.parse(readFileSync(new URL('app/src/library.json', root))).molecules;
 const kept = (key) => { const m = current.find((x) => x.key === key); return m.elements.map((el, i) => [el, ...m.xyz.slice(3 * i, 3 * i + 3)]); };
 const ring = (n, r, el, phase = 0) => Array.from({ length: n }, (_, i) => [typeof el === 'function' ? el(i) : el, r * cos(phase + 360 * i / n), r * sin(phase + 360 * i / n), 0]);
-const T = 1.09 / Math.sqrt(3);
 const tetra = (centre, r, h = 'H') => { const t = r / Math.sqrt(3); return [[centre, 0, 0, 0], [h, t, t, t], [h, t, -t, -t], [h, -t, t, -t], [h, -t, -t, t]]; };
 
 // Internal coordinates to Cartesian. Rows: [el], [el, a, r], [el, a, r, b, angle],
@@ -224,7 +223,7 @@ for (const m of molecules) {
   const xyz = Array.from(x, (v, i) => +((v - c[i % 3]) * BOHR_ANGSTROM).toFixed(6));
   out.push({ key: m.key, name: m.name, group: m.group, charge: m.charge || 0, unpaired: m.unpaired, elements, xyz, optimized: !m.fixed, energy: info.e, note: m.note });
   // sanity: one piece (unless meant otherwise), and how far the optimizer moved the guess
-  const parts = pieces({ elements, positions: x }).count;
+  const parts = fragments({ elements, positions: x }).count;
   let moved = 0;
   for (let i = 0; i < x.length; i += 3) moved = Math.max(moved, Math.hypot(x[i] - x0[i], x[i + 1] - x0[i + 1], x[i + 2] - x0[i + 2]) * BOHR_ANGSTROM);
   const bonds = [];

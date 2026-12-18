@@ -173,7 +173,7 @@ async function recompute() {
   if (freshScene || scene.key !== state.molecule?.key) state.unpaired = state.experiment?.unpaired ?? scene.unpaired;
   freshScene = false;
   setStatus('Calculating…');
-  const res = await engine.compute({ numbers: scene.numbers, positions: scene.positions, charge: scene.charge, etemp: state.settings.etemp, unpaired: state.unpaired, forces: false });
+  const res = await engine.compute({ numbers: scene.numbers, positions: scene.positions, charge: scene.charge, etemp: state.settings.etemp, unpaired: state.unpaired });
   if (!res) return; // superseded by a newer request
   if (!res.ok) { setStatus(failure(res), true); return; }
   fixSigns(res);
@@ -232,7 +232,7 @@ async function recomputeMoved(positions) {
   state.molecule = { ...state.molecule, positions };
   dirty = true;
   const m = state.molecule;
-  const res = await engine.compute({ numbers: m.numbers, positions, charge: m.charge, etemp: state.settings.etemp, unpaired: state.unpaired, forces: false });
+  const res = await engine.compute({ numbers: m.numbers, positions, charge: m.charge, etemp: state.settings.etemp, unpaired: state.unpaired });
   if (!res) return;
   if (!res.ok) { setStatus(failure(res), true); return; }
   if (statusEl.classList.contains('error')) setStatus(sceneNote());
@@ -434,7 +434,7 @@ async function showEdited(scene, { result, follow } = {}) {
   dirty = true;
   let res = result;
   if (!res) {
-    res = await engine.compute({ numbers: scene.numbers, positions: scene.positions, charge: scene.charge, etemp: state.settings.etemp, unpaired: state.unpaired, forces: false });
+    res = await engine.compute({ numbers: scene.numbers, positions: scene.positions, charge: scene.charge, etemp: state.settings.etemp, unpaired: state.unpaired });
     if (!res || seq !== shows) return false; // a newer state is on its way
     if (!res.ok) {
       state.result = null;

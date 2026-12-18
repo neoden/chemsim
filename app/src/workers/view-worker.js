@@ -91,8 +91,6 @@ let pendingFrame = null;
 // What a frame carries that the page must not miss when a newer frame replaces it: the atoms
 // left out of the run, and a new set of atoms. It is handed on to the newer frame, so that
 // it arrives together with the orbitals of the atoms it speaks of.
-const HANDED_ON = ['kept', 'charge', 'unpaired', 'scene', 'restarted'];
-
 function takeFrame(message) {
   if (!message.request) {
     // Nothing to compute, and older frames are stale now.

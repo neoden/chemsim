@@ -6,7 +6,7 @@ export const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 export const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
 export const scale = (a, k) => [a[0] * k, a[1] * k, a[2] * k];
 export const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-export const norm = (a) => Math.hypot(a[0], a[1], a[2]);
+const norm = (a) => Math.hypot(a[0], a[1], a[2]);
 export const unit = (a) => scale(a, 1 / norm(a));
 
 // component of v perpendicular to unit vector n, normalized; null if v is parallel to n
@@ -52,6 +52,6 @@ export function planeAcrossBond(a, b, cam) {
   return { origin: scale(add(a, b), 0.5), normal, e1: inPlane(normal, cam.rt, cam.up) };
 }
 
-export const planeOffset = (p) => dot(p.normal, p.origin); // signed distance from the molecule centre
+const planeOffset = (p) => dot(p.normal, p.origin); // signed distance from the molecule centre
 export const planeCentre = (p) => scale(p.normal, planeOffset(p)); // point of the plane nearest to the centre
 export const planeUp = (p) => cross(p.normal, p.e1);

@@ -18,7 +18,7 @@ const library = JSON.parse(readFileSync(new URL('app/src/library.json', root))).
 function solve(key) {
   const m = library.find((x) => x.key === key);
   const numbers = m.elements.map((el) => NUMBERS[el]), positions = Float64Array.from(m.xyz, (v) => v / BOHR_ANGSTROM);
-  const result = xtb.compute({ numbers, positions, charge: m.charge, etemp: 300, forces: false, unpaired: m.unpaired });
+  const result = xtb.compute({ numbers, positions, charge: m.charge, etemp: 300, unpaired: m.unpaired });
   assert.ok(result.ok, `${key}: ${result.error}`);
   return { m, numbers, positions, result, sites: chargeSites(numbers, positions, result) };
 }

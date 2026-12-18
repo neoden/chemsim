@@ -13,7 +13,7 @@ const UNIT_SAID = {
 };
 
 // A number as short as it can be read: 1234, 12.3, 0.0012.
-export function rounded(value) {
+function rounded(value) {
   if (typeof value !== 'number') return String(value);
   if (Math.abs(value) >= 100) return value.toFixed(0);
   if (Math.abs(value) >= 1) return value.toFixed(2);

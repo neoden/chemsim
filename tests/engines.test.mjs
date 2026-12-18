@@ -5,8 +5,8 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { openCalculator } from '../tools/calculator.mjs';
-import { fixSigns, frontier, describe, shellValues, overlapMatrix } from '../app/src/orbitals.js';
-import { BOHR_ANGSTROM, HARTREE_EV, NUMBERS } from '../engine/src/units.js';
+import { fixSigns, frontier, shellValues, overlapMatrix, followOrbitals } from '../app/src/orbitals.js';
+import { BOHR_ANGSTROM, HARTREE_EV, NUMBERS, SYMBOLS, VALENCE, COVALENT } from '../engine/src/units.js';
 
 const root = new URL('../', import.meta.url);
 const xtb = await openCalculator();
@@ -15,8 +15,8 @@ const mol = (key) => {
   const m = library.find((x) => x.key === key);
   return { ...m, numbers: m.elements.map((el) => NUMBERS[el]), positions: Float64Array.from(m.xyz, (v) => v / BOHR_ANGSTROM) };
 };
-const run = (engine, m) => {
-  const r = engine.compute({ numbers: m.numbers, positions: m.positions, charge: 0, etemp: 300, forces: true });
+const run = (m) => {
+  const r = xtb.compute({ numbers: m.numbers, positions: m.positions, charge: 0, etemp: 300 });
   assert.ok(r.ok, r.error);
   fixSigns(r);
   return r;
@@ -41,17 +41,31 @@ function electrons(m, r, h = 0.14, L = 8) {
   }
   return total * h ** 3;
 }
-for (const [name, engine] of [['xtb', xtb]]) {
-  const m = mol('h2o'), ne = electrons(m, run(engine, m));
-  ok(Math.abs(ne - 8) < 2e-3, `${name}, water: ${ne.toFixed(4)} electrons (expected 8)`);
+{
+  const m = mol('h2o'), ne = electrons(m, run(m));
+  ok(Math.abs(ne - 8) < 2e-3, `water: ${ne.toFixed(4)} electrons (expected 8)`);
   // sulfur brings a d shell
-  const s = mol('h2s'), nd = electrons(s, run(engine, s));
-  ok(Math.abs(nd - 8) < 2e-3, `${name}, hydrogen sulfide (s, p and d functions): ${nd.toFixed(4)} electrons (expected 8)`);
+  const s = mol('h2s'), nd = electrons(s, run(s));
+  ok(Math.abs(nd - 8) < 2e-3, `hydrogen sulfide (s, p and d functions): ${nd.toFixed(4)} electrons (expected 8)`);
 }
 
 console.log('character of the xTB frontier orbitals');
 const eV = (r, m) => (r.eps[m] * HARTREE_EV).toFixed(2);
-const show = (r, m, k) => describe(r, m.elements, k, 0.2).map(([c, l]) => `${l}:${c.toFixed(2)}`).join(' ');
+// The makeup of orbital k for a message: its largest coefficients, each with the function it
+// belongs to (the atom and one of the functions of its shell, in the order of the interface).
+const FUNCTION_NAMES = [['s'], ['px', 'py', 'pz'], ['dxy', 'dyz', 'dz²', 'dxz', 'dx²−y²']];
+function show(r, m, k) {
+  const names = [];
+  for (const shell of r.shells) {
+    for (const name of FUNCTION_NAMES[shell.l]) names.push(`${m.elements[shell.atom]}${shell.atom}${name}`);
+  }
+  const written = [];
+  for (let index = 0; index < r.nao; index++) {
+    const coefficient = r.coeff[k * r.nao + index];
+    if (Math.abs(coefficient) > 0.2) written.push(`${names[index]}:${coefficient.toFixed(2)}`);
+  }
+  return written.join(' ');
+}
 // unit normal of the plane through atoms i, j, k
 function normal(p, i, j, k) {
   const a = [0, 1, 2].map((d) => p[3 * j + d] - p[3 * i + d]), b = [0, 1, 2].map((d) => p[3 * k + d] - p[3 * i + d]);
@@ -73,15 +87,15 @@ function piAnalysis(r, k, axis) {
   return { along, rest };
 }
 {
-  const m = mol('h2o'), r = run(xtb, m), { homo } = frontier(r), a = piAnalysis(r, homo, normal(m.positions, 0, 1, 2));
+  const m = mol('h2o'), r = run(m), { homo } = frontier(r), a = piAnalysis(r, homo, normal(m.positions, 0, 1, 2));
   ok(Math.abs(a.along[0]) > 0.99 && a.rest < 1e-6, `water HOMO (${eV(r, homo)} eV) is the oxygen p orbital perpendicular to the molecular plane: ${show(r, m, homo)}`);
 }
 {
-  const m = mol('bh3'), r = run(xtb, m), { lumo } = frontier(r), a = piAnalysis(r, lumo, normal(m.positions, 1, 2, 3));
+  const m = mol('bh3'), r = run(m), { lumo } = frontier(r), a = piAnalysis(r, lumo, normal(m.positions, 1, 2, 3));
   ok(Math.abs(a.along[0]) > 0.99 && a.rest < 1e-6 && r.occ[lumo] < 1e-6, `borane LUMO (${eV(r, lumo)} eV) is the empty boron p orbital perpendicular to the plane: ${show(r, m, lumo)}`);
 }
 {
-  const m = mol('c2h4'), r = run(xtb, m), { homo, lumo } = frontier(r), axis = normal(m.positions, 0, 2, 3);
+  const m = mol('c2h4'), r = run(m), { homo, lumo } = frontier(r), axis = normal(m.positions, 0, 2, 3);
   const h = piAnalysis(r, homo, axis), l = piAnalysis(r, lumo, axis);
   ok(h.rest < 1e-6 && h.along[0] * h.along[1] > 0.2, `ethylene HOMO (${eV(r, homo)} eV) is pi, both carbon p in phase: ${show(r, m, homo)}`);
   ok(l.rest < 1e-6 && l.along[0] * l.along[1] < -0.2, `ethylene LUMO (${eV(r, lumo)} eV) is pi*, carbon p in antiphase: ${show(r, m, lumo)}`);
@@ -101,13 +115,13 @@ function dWeight(r, k, atom) {
 {
   // a d metal: the five lowest empty orbitals of TiCl4 are the titanium d orbitals, split
   // by the tetrahedron into a pair (e) below a triple (t2)
-  const m = mol('ticl4'), r = run(xtb, m), { lumo } = frontier(r);
+  const m = mol('ticl4'), r = run(m), { lumo } = frontier(r);
   const w = [0, 1, 2, 3, 4].map((i) => dWeight(r, lumo + i, 0)), e = (i) => r.eps[lumo + i] * HARTREE_EV;
   ok(Math.min(...w) > 0.5, `the five lowest empty orbitals of TiCl4 are mostly titanium d: weights ${w.map((v) => v.toFixed(2)).join(' ')}`);
   ok(e(1) - e(0) < 0.02 && e(4) - e(2) < 0.02 && e(2) - e(1) > 0.3, `they split into e below t2: ${[0, 1, 2, 3, 4].map((i) => e(i).toFixed(2)).join(' ')} eV`);
 }
 for (const key of ['sf6', 'ticl4', 'feco5']) {
-  const m = mol(key), r = run(xtb, m), S = overlapMatrix(r.shells, m.positions), n = r.nao;
+  const m = mol(key), r = run(m), S = overlapMatrix(r.shells, m.positions), n = r.nao;
   let err = 0;
   for (let i = 0; i < r.nmo; i++) for (let j = 0; j <= i; j++) {
     let t = 0;
@@ -118,23 +132,22 @@ for (const key of ['sf6', 'ticl4', 'feco5']) {
 }
 console.log(`${checks} checks passed`);
 
-// ---- appended for stage 3: overlap matrix and orbital continuity
+// ---- overlap matrix and orbital continuity
 {
-  const { followOrbitals } = await import('../app/src/orbitals.js');
   console.log('overlap matrix and orbital continuity');
-  for (const [name, engine] of [['xtb', xtb]]) {
-    const m = mol('bh3nh3'), r = run(engine, m), S = overlapMatrix(r.shells, m.positions), n = r.nao;
+  {
+    const m = mol('bh3nh3'), r = run(m), S = overlapMatrix(r.shells, m.positions), n = r.nao;
     let err = 0;
     for (let i = 0; i < r.nmo; i++) for (let j = 0; j < r.nmo; j++) {
       let t = 0;
       for (let a = 0; a < n; a++) for (let b = 0; b < n; b++) t += r.coeff[i * n + a] * S[a * n + b] * r.coeff[j * n + b];
       err = Math.max(err, Math.abs(t - (i === j ? 1 : 0)));
     }
-    ok(err < 1e-8, `${name}: orbitals are orthonormal in the analytic overlap matrix (max deviation ${err.toExponential(1)})`);
+    ok(err < 1e-8, `borane with ammonia: orbitals are orthonormal in the analytic overlap matrix (max deviation ${err.toExponential(1)})`);
   }
   // water with one O-H stretched a little: orbitals of the new geometry, with scrambled
   // signs, must come back aligned with the old ones
-  const m = mol('h2o'), a = run(xtb, m), moved = { ...m, positions: Float64Array.from(m.positions) };
+  const m = mol('h2o'), a = run(m), moved = { ...m, positions: Float64Array.from(m.positions) };
   moved.positions[3] += 0.05; moved.positions[7] -= 0.03;
   const b = xtb.compute({ numbers: m.numbers, positions: moved.positions, charge: 0, etemp: 300 });
   for (let j = 0; j < b.nmo; j += 2) for (let i = 0; i < b.nao; i++) b.coeff[j * b.nao + i] *= -1;
@@ -151,13 +164,12 @@ console.log(`${checks} checks passed`);
   // every element of the table, H to Rn: the engine takes the atom with the number of valence
   // electrons the table gives it and refuses the other parity; its orbitals are orthonormal
   // under the overlap matrix the page computes from the shells
-  const { SYMBOLS, VALENCE, MASS_AMU, COVALENT } = await import('../engine/src/units.js');
   const wrong = [];
   let count = 0, worstNorm = 0;
   for (let z = 1; z in SYMBOLS; z++, count++) {
-    const v = VALENCE[z], atom = (unpaired, orbitals) => xtb.compute({ numbers: [z], positions: [0, 0, 0], charge: 0, etemp: 300, forces: false, orbitals, unpaired });
-    const r = atom(v % 2, true);
-    if (!r.ok || Math.abs(Array.from(r.occ).reduce((a, b) => a + b, 0) - v) > 1e-6 || atom((v + 1) % 2, false).ok || !(MASS_AMU[z] > 0) || !(COVALENT[z] > 0)) { wrong.push(SYMBOLS[z]); continue; }
+    const v = VALENCE[z], atom = (unpaired) => xtb.compute({ numbers: [z], positions: [0, 0, 0], charge: 0, etemp: 300, unpaired });
+    const r = atom(v % 2);
+    if (!r.ok || Math.abs(Array.from(r.occ).reduce((a, b) => a + b, 0) - v) > 1e-6 || atom((v + 1) % 2).ok || !(COVALENT[z] > 0)) { wrong.push(SYMBOLS[z]); continue; }
     const S = overlapMatrix(r.shells, new Float64Array(3)), n = r.nao;
     for (let i = 0; i < r.nmo; i++) {
       let s = 0;

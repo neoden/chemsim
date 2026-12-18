@@ -2,7 +2,7 @@
 
 ## Elements and electrons
 
-All 86 elements GFN2-xTB has parameters for, H to Rn. The basis has s, p and d functions, and all three are drawn. There are no f functions: the 4f electrons of the lanthanides count as core, so each lanthanide is a metal with three valence electrons. Masses, radii and valence counts are in `engine/src/units.js`.
+All 86 elements GFN2-xTB has parameters for, H to Rn. The basis has s, p and d functions, and all three are drawn. There are no f functions: the 4f electrons of the lanthanides count as core, so each lanthanide is a metal with three valence electrons. The radii and valence counts the page uses are in `engine/src/units.js`; the masses are the engine's.
 
 The number of unpaired electrons (two for O₂, one for a radical) comes with the scene and can be changed under Settings in the dynamics panel. It only decides how electrons fill the orbitals: GFN2-xTB has no energy difference between up and down spin. The engine refuses an unpaired count of the wrong parity.
 
