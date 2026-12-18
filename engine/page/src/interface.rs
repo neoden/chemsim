@@ -7,9 +7,9 @@
 //!   numbers as 64-bit floats), calls a function with the address and the length, and gives
 //!   the room back with [`chemsim_free`].
 //! - **Out.** A function leaves its result in the module: text in the *answer*
-//!   ([`answer_ptr`], [`answer_len`]), numbers in the *numbers* ([`numbers_ptr`],
-//!   [`numbers_len`]), and what went wrong in the *error* ([`error_ptr`], [`error_len`]).
-//!   Each stays until the next function that writes it.
+//!   ([`answer_ptr`]; the function that wrote it returns its length), numbers in the
+//!   *numbers* ([`numbers_ptr`], [`numbers_len`]), and what went wrong in the *error*
+//!   ([`error_ptr`], [`error_len`]). Each stays until the next function that writes it.
 //!
 //! There is one module with one world, one calculator of electronic structure and one
 //! relaxation. A page that needs two of something loads the file twice.
@@ -188,11 +188,6 @@ pub extern "C" fn engine_tools() -> usize {
 #[no_mangle]
 pub extern "C" fn answer_ptr() -> *const u8 {
     with_loaded(|loaded| loaded.answer.as_ptr())
-}
-
-#[no_mangle]
-pub extern "C" fn answer_len() -> usize {
-    with_loaded(|loaded| loaded.answer.len())
 }
 
 // ---- 2. electronic structure

@@ -13,9 +13,6 @@ pub const BOHR_IN_ANGSTROM: f64 = 0.529177210903;
 /// Atomic units of time in one femtosecond.
 pub const ATOMIC_TIME_PER_FEMTOSECOND: f64 = 41.341373335;
 
-/// Atomic units of time in one picosecond.
-pub const ATOMIC_TIME_PER_PICOSECOND: f64 = ATOMIC_TIME_PER_FEMTOSECOND * 1000.0;
-
 /// The Boltzmann constant in hartree per kelvin.
 pub const BOLTZMANN: f64 = 3.166811563e-6;
 
