@@ -25,6 +25,7 @@ use std::sync::Arc;
 
 use serde_json::{Map, Value};
 
+use crate::calculations::SideCalculations;
 use crate::error::Result;
 use crate::fields::Fields;
 use crate::shape::Field;
@@ -117,10 +118,11 @@ pub trait Calculator: Send {
 /// step before. Only a step leads from one calculation to the next: after an action that
 /// changes the energy of the world (atoms moved, added or removed, another charge, calculator
 /// or wall), the run computes the world from scratch. Questions and trial calculations go to
-/// the side calculator, each from scratch, so that asking never changes the run.
+/// the side calculator, each from scratch, so that asking never changes the run. What it has
+/// computed for the world as it stands is kept beside it (see [`SideCalculations`]).
 pub struct Calculators {
     pub run: Box<dyn Calculator>,
-    pub side: Box<dyn Calculator>,
+    pub side: SideCalculations,
     /// The kind they are, to make them anew when a setting changes.
     kind: Arc<dyn CalculatorKind>,
 }
@@ -140,13 +142,13 @@ impl Calculators {
         let settings = Fields::of_map(settings, path, kind.settings())?;
         Ok(Calculators {
             run: kind.make(&settings)?,
-            side: kind.make(&settings)?,
+            side: SideCalculations::with(kind.make(&settings)?),
             kind,
         })
     }
 
     /// The same two made anew with other settings. What the old ones remembered of the
-    /// electrons is not carried over.
+    /// electrons is not carried over, and neither is what the side one had computed.
     pub fn made_anew(&self, settings: &Settings, path: &str) -> Result<Calculators> {
         Calculators::of_kind(Arc::clone(&self.kind), settings, path)
     }

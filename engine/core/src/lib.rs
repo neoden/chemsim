@@ -34,7 +34,8 @@
 //! - [`integrate`]: one time step of the nuclei, the thermostat, the wall, temperature.
 //! - [`calculator`]: what gives energies and forces. A scenario names a kind of calculator
 //!   and gives it its settings; the kinds are registered with the engine. `axtb_calculator`
-//!   is the kind `GFN2-xTB`.
+//!   is the kind `GFN2-xTB`. [`calculations`] keeps what was computed to answer a question
+//!   for as long as it holds.
 //! - [`world`], [`model`]: the world itself, and how it is computed.
 //! - [`units`], [`vector`], [`random`], [`error`]: constants and the table of the elements,
 //!   vectors and rotations, the stream of random numbers, refusals.
@@ -48,6 +49,7 @@ pub mod api;
 #[cfg(feature = "axtb")]
 pub mod axtb_calculator;
 pub mod bonds;
+pub mod calculations;
 pub mod calculator;
 pub mod error;
 pub mod events;

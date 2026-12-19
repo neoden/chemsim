@@ -151,3 +151,26 @@ fn asking_about_the_parts_does_not_change_the_run() {
     assert_eq!(asked.world().positions(), left_alone.world().positions());
     assert_eq!(asked.world().velocities(), left_alone.world().velocities());
 }
+
+#[test]
+fn an_answer_about_a_radical_from_what_is_kept_is_the_answer_that_would_be_computed() {
+    // A world with unpaired electrons is computed with its spins, which is another
+    // calculation than the one without them: both kinds are kept, each for its own question.
+    let oxygen = json!({ "fragment_of": "O1" });
+    let water = json!({ "fragment_of": "O3" });
+    let questions = [
+        json!({ "query": "part", "of": oxygen }),
+        json!({ "query": "charges", "of": "O1" }),
+        json!({ "query": "interaction", "of": oxygen, "with": water }),
+        json!({ "query": "part", "of": water }),
+        json!({ "query": "interaction", "of": water, "with": oxygen }),
+        json!({ "query": "charges", "of": "O1" }),
+        json!({ "query": "part", "of": oxygen }),
+    ];
+    let mut asked_all_along = start(&oxygen_and_water(2));
+    for question in questions {
+        let answered = ask(&mut asked_all_along, question.clone());
+        let computed = ask(&mut start(&oxygen_and_water(2)), question.clone());
+        assert_eq!(answered, computed, "{question}");
+    }
+}

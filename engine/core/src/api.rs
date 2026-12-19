@@ -376,7 +376,7 @@ const REPORT: Field = Field::optional(
     "report",
     Kind::YesNo,
     "false: do not work out what the action left behind. Not written, the answer has a \
-     report; for an action that moves atoms into place it costs four calculations",
+     report; for an action that moves atoms into place it costs up to four calculations",
 );
 
 const RUN: &[Field] = &[Field::required(

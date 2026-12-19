@@ -169,7 +169,7 @@ Does something to the world as it stands, at once. It goes into the journal. Wha
 | Field | | Takes | Meaning |
 |---|---|---|---|
 | `do` | required | [action](#action) | the action, written whole: { "action": name, ...the fields of that action }. `describe` says what an action takes. It is written the same way in the setup of a scenario |
-| `report` |  | `true` or `false` | false: do not work out what the action left behind. Not written, the answer has a report; for an action that moves atoms into place it costs four calculations |
+| `report` |  | `true` or `false` | false: do not work out what the action left behind. Not written, the answer has a report; for an action that moves atoms into place it costs up to four calculations |
 
 Example: `{ "do": { "action": "push", "what": { "fragment_of": "N1" }, "toward": { "fragment_of": "B1" }, "energy": { "unit": "kcal_mol", "amount": 3 } } }`
 
@@ -640,7 +640,7 @@ Answers the pairs, the most overlapping first:
 
 ### `interaction`
 
-How two sets of atoms interact: the energy of the two together less that of each alone, and the force between them. It costs four calculations.
+How two sets of atoms interact: the energy of the two together less that of each alone, and the force between them. It costs up to four calculations: one made already for atoms that have not moved since is not made again.
 
 | Field | | Takes | Meaning |
 |---|---|---|---|
@@ -1057,7 +1057,7 @@ Shakes molecules, each on its own, at a temperature for a while, and lays each b
 | `duration` | required | a time (`fs`, `ps`) | how long each molecule is shaken; zero: nothing happens |
 | `seed` | required | whole number, not negative | the same seed gives the same shaking |
 | `tau` |  | a time (`fs`, `ps`) | how quickly the thermostat acts while shaking; not written: as the model's |
-| `charges` |  | list of: whole number | the charge of each molecule on its own, in the order of `molecules`; not written: the charge each has in the world, which costs one calculation |
+| `charges` |  | list of: whole number | the charge of each molecule on its own, in the order of `molecules`; not written: the charge each has in the world, which costs up to one calculation |
 | `unpaired` |  | list of: whole number | the unpaired electrons of each molecule on its own; not written: the fewest its electrons allow |
 
 Example: `act { "do": {"action":"shake","molecules":[{"fragment_of":"N1"},{"fragment_of":"B1"}],"temperature":{"unit":"K","amount":300},"duration":{"unit":"fs","amount":20},"seed":1} }`

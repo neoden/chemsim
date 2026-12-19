@@ -266,8 +266,9 @@ struct Performing<'a> {
     world: &'a mut World,
     calculators: &'a mut Calculators,
     resolved: Vec<ResolvedAction>,
-    /// Work out what placing left behind. It costs four calculations: the whole world, for
-    /// the charges of the two parts, then the two together and each alone.
+    /// Work out what placing left behind. It needs four calculations: the whole world, for
+    /// the charges of the two parts, then the two together and each alone. The part that
+    /// was not moved is not computed again if it was computed where it stands.
     want_report: bool,
     before: Before,
 }
@@ -724,7 +725,7 @@ impl Performing<'_> {
                     .iter()
                     .map(|(_, atoms)| atoms.as_slice())
                     .collect();
-                let side = self.calculators.side.as_mut();
+                let side = &mut self.calculators.side;
                 let (states, _) = states_of_parts(self.world, side, &parts)
                     .map_err(|error| error.in_context("shake: the charges of the molecules"))?;
                 Some(states)
@@ -850,7 +851,7 @@ impl Performing<'_> {
         alone.charge = charge;
         alone.unpaired = unpaired;
 
-        let side = self.calculators.side.as_mut();
+        let side = self.calculators.side.calculator();
         let mut calculation = evaluate(&alone, side, true).map_err(|failure| {
             Error::action(format!(
                 "shake: {name} on its own: the calculator failed: {}",
@@ -939,7 +940,7 @@ impl Performing<'_> {
         }
         const CONTACTS_LISTED: usize = 3;
         placement.contacts = Some(contacts(world, &reading, moved, &rest, CONTACTS_LISTED));
-        let side = self.calculators.side.as_mut();
+        let side = &mut self.calculators.side;
         placement.interaction = Some(match interaction(world, side, moved, &rest) {
             Ok(found) => InteractionReport::Found(found),
             Err(error) => InteractionReport::Failed {

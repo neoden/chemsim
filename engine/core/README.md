@@ -383,6 +383,11 @@ temperature, say).
   the forces and the energy (atoms moved, added or removed, another charge, calculator or
   wall) the run computes the world from scratch, not from the electrons of the world as it
   was.
+- **A calculation made for a question is kept while it holds.** It holds as long as the
+  atoms it was made for are in the world, where they were, and the calculator has the same
+  settings. A step ends all of them; moving one molecule ends those that had its atoms.
+  An answer is the same to the last digit whether its calculation was kept or made for it:
+  asking twice costs once.
 
 ## What a scenario cannot be checked for at the start
 

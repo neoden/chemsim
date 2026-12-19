@@ -384,8 +384,8 @@ pub struct Shake {
     pub tau: Option<Duration>,
     /// The charge of each molecule on its own, in the order of `molecules`. Default: the
     /// charge it has in the world, read from the charges of its atoms (as the query `part`
-    /// does), which costs one calculation of the whole world. The report says what was
-    /// taken.
+    /// does), which costs one calculation of the whole world unless it is computed already.
+    /// The report says what was taken.
     pub charges: Option<Vec<i64>>,
     /// The unpaired electrons of each molecule on its own. Default: the fewest its electrons
     /// allow.
@@ -805,7 +805,7 @@ impl Shake {
             "charges",
             Kind::List(&Kind::Integer),
             "the charge of each molecule on its own, in the order of `molecules`; not written: \
-             the charge each has in the world, which costs one calculation",
+             the charge each has in the world, which costs up to one calculation",
         ),
         Field::optional(
             "unpaired",

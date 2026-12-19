@@ -9,20 +9,20 @@
 //! quantity with its unit (see [`crate::quantity`]).
 //!
 //! Queries that need a calculation (the interaction of two parts, charges, the energy of a
-//! world that was just changed) use the side calculator and start each time from scratch.
-//! The run's calculator keeps its own history, and no answer depends on what was asked
-//! before.
+//! world that was just changed) take it from the side calculator, which starts each from
+//! scratch. The run's calculator keeps its own history, and no answer depends on what was
+//! asked before. A calculation made for one question is kept for the next that needs it,
+//! while the atoms it was made for are where they were (see [`crate::calculations`]).
 
 use serde::Serialize;
 use serde_json::Value;
 
 use crate::bonds::{composition, formula, BOND_RULE};
-use crate::calculator::{Calculator, Calculators, Computed};
+use crate::calculations::SideCalculations;
+use crate::calculator::{Calculators, Computed};
 use crate::error::{Error, Result};
 use crate::fields::Fields;
-use crate::integrate::{
-    add_wall, kinetic_energy, request_for, temperature, Calculation, RequestOptions,
-};
+use crate::integrate::{add_wall, kinetic_energy, temperature, Calculation};
 use crate::quantity::{
     Angle, Energy, Force, Length, LengthUnit, Quantity, Temperature, Velocity, VelocityUnit,
 };
@@ -731,7 +731,8 @@ pub const QUERIES: &[QueryKind] = &[
     QueryKind {
         name: "interaction",
         about: "How two sets of atoms interact: the energy of the two together less that of \
-                each alone, and the force between them. It costs four calculations.",
+                each alone, and the force between them. It costs up to four calculations: \
+                one made already for atoms that have not moved since is not made again.",
         answer: "how the two interact",
         answer_kind: Kind::Object(INTERACTION),
         fields: &[
@@ -1142,7 +1143,7 @@ pub fn ask(
 ) -> Result<Answer> {
     let reading = Reading::of(world);
     let world: &World = world;
-    let side = calculators.side.as_mut();
+    let side = &mut calculators.side;
 
     match query {
         Query::Position(selector) => {
@@ -1531,23 +1532,13 @@ fn answer_contacts(
 /// the run alone.
 fn compute_on_the_side(
     world: &World,
-    side: &mut dyn Calculator,
+    side: &mut SideCalculations,
     atoms: &[usize],
     charge: i64,
     unpaired: Option<i64>,
     want_spins: bool,
 ) -> Result<Computed> {
-    let request = request_for(
-        world,
-        RequestOptions {
-            atoms: Some(atoms),
-            charge,
-            unpaired,
-            fresh: true,
-            spins: want_spins,
-        },
-    );
-    side.compute(&request)
+    side.of_atoms(world, atoms, charge, unpaired, want_spins)
         .map_err(|failure| Error::calculator(format!("the calculator failed: {}", failure.message)))
 }
 
@@ -1586,7 +1577,7 @@ impl PartsReading {
 /// of the world.
 pub fn states_of_parts(
     world: &World,
-    side: &mut dyn Calculator,
+    side: &mut SideCalculations,
     parts: &[&[usize]],
 ) -> Result<(Vec<PartState>, Computed)> {
     let everyone = world.present_indices();
@@ -1645,7 +1636,7 @@ pub fn states_of_parts(
 /// neutral radical.
 fn read_parts(
     world: &World,
-    side: &mut dyn Calculator,
+    side: &mut SideCalculations,
     parts: &[&[usize]],
 ) -> Result<PartsReading> {
     let mut atoms: Vec<usize> = parts.iter().flat_map(|part| part.iter().copied()).collect();
@@ -1694,8 +1685,9 @@ fn round_half_up(value: f64) -> i64 {
 
 /// How two sets of atoms act on each other.
 ///
-/// It costs four calculations where the two are not the whole world (the whole world, for
-/// their charges, then the two together and each alone), and three where they are.
+/// It needs four calculations where the two are not the whole world (the whole world, for
+/// their charges, then the two together and each alone), and three where they are. Those
+/// that are kept are not made again.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Interaction {
     /// E(A + B) − E(A) − E(B): negative when they hold together.
@@ -1711,7 +1703,7 @@ pub struct Interaction {
 
 pub fn interaction(
     world: &World,
-    side: &mut dyn Calculator,
+    side: &mut SideCalculations,
     first: &[usize],
     second: &[usize],
 ) -> Result<Interaction> {
@@ -1850,7 +1842,7 @@ pub fn collision(world: &World, first: &[usize], second: &[usize]) -> Collision 
 fn answer_part(
     world: &World,
     reading: &Reading,
-    side: &mut dyn Calculator,
+    side: &mut SideCalculations,
     selector: &Selector,
 ) -> Result<Answer> {
     let part = resolve(world, reading, selector)?;
@@ -1878,7 +1870,7 @@ fn answer_part(
 fn answer_energy(
     world: &World,
     calculation: Option<&Calculation>,
-    side: &mut dyn Calculator,
+    side: &mut SideCalculations,
 ) -> Result<Answer> {
     let mut potential = calculation.map(|calculation| calculation.potential_energy);
     let present = world.present_indices();
@@ -1913,7 +1905,7 @@ fn answer_energy(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::calculator::Computed;
+    use crate::calculator::{Calculator, Computed};
     use crate::integrate::tests::Springs;
     use crate::select::tests::ammonia_and_borane;
     use serde_json::json;

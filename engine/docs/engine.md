@@ -72,6 +72,13 @@ the world (atoms moved, added or removed, another charge, calculator or wall) th
 calculation starts from scratch: the electrons of the world as it was are no start for the
 world as it is.
 
+**What was computed is kept while it holds, and keeping is not seen.** A question about the
+electrons is answered from a calculation of some atoms of the world, made from scratch. It
+is kept with what it was made for, and the next question that needs the same calculation
+takes it: the charges of two atoms, asked one after the other, cost one calculation of the
+world. It holds as long as the atoms it was made for are in the world, where they were. An
+answer is the same to the last digit whether its calculation was kept or made for it.
+
 **A frame is complete.** It says the atoms, the charge of the world, its unpaired electrons
 and the calculator with its settings. A viewer can compute what it draws from a frame alone,
 without asking the world.
