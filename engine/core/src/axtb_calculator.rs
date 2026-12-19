@@ -350,6 +350,7 @@ impl Calculator for AxtbCalculator {
 
         match result {
             Ok(found) => {
+                make_nothing_zero(calculator);
                 let spins = match &found.orbitals {
                     Some(orbitals) if request.spins => Some(spins_of_atoms(orbitals)?),
                     _ => None,
@@ -376,6 +377,52 @@ impl Calculator for AxtbCalculator {
                 })
             }
         }
+    }
+}
+
+/// A shell charge, dipole or quadrupole this small is nothing. One electron on one atom is a
+/// charge of 1, and a calculation tells charges apart to about 1e-16.
+const NOTHING: f64 = 1e-60;
+
+/// Makes zero of what is nothing in the electrons the next calculation starts from.
+///
+/// axtb starts a calculation from the shell charges, dipoles and quadrupoles that the one
+/// before found. Where a symmetry makes some of them zero (a lone atom has no dipole), they
+/// come out not as zero but as something tiny, and tinier with every calculation in a row:
+/// 1e-50, then 1e-52, and so on. Once they are too small for their squares to be numbers,
+/// axtb 0.1.2 answers with an atom that has no electrons. For a lone helium atom that is the
+/// eighteenth calculation in a row, and its energy is 3.56 hartree off: a run noticed that
+/// the energy did not follow the forces and started the electrons again, every eighteen
+/// steps.
+///
+/// Electrons that have nothing this small are left exactly as they are.
+fn make_nothing_zero(calculator: &mut axtb::Calculator) {
+    let Some(found) = calculator.guess() else {
+        return;
+    };
+    let mut electrons = found.clone();
+    let mut changed = false;
+    let mut zero_if_nothing = |number: &mut f64| {
+        if *number != 0.0 && number.abs() < NOTHING {
+            *number = 0.0;
+            changed = true;
+        }
+    };
+    electrons.qsh.iter_mut().for_each(&mut zero_if_nothing);
+    electrons
+        .dpat
+        .iter_mut()
+        .flatten()
+        .for_each(&mut zero_if_nothing);
+    electrons
+        .qpat
+        .iter_mut()
+        .flatten()
+        .for_each(&mut zero_if_nothing);
+    if changed {
+        calculator
+            .set_guess(electrons)
+            .expect("they are the electrons axtb found, with some numbers made zero");
     }
 }
 
@@ -499,5 +546,33 @@ mod tests {
         }
         // Two equal rows: no inverse.
         assert!(inverse_of(&[1.0, 2.0, 1.0, 2.0], 2).is_none());
+    }
+
+    #[test]
+    fn a_lone_atom_computed_many_times_in_a_row_keeps_its_energy() {
+        // A helium atom that stands still, each calculation from the electrons of the one
+        // before, as a run computes it. Without `make_nothing_zero` the eighteenth answer
+        // was an atom without electrons, 3.56 hartree higher.
+        let settings = AxtbSettings {
+            accuracy: 0.1,
+            electronic_temperature_kelvin: 300.0,
+            solvent: None,
+        };
+        let mut calculator = AxtbCalculator::new(settings);
+        let mut helium = Request {
+            atomic_numbers: vec![2],
+            positions: vec![[1.0, 0.5, 0.25]],
+            charge: 0,
+            unpaired: Some(0),
+            fresh: true,
+            spins: false,
+        };
+        let from_scratch = calculator.compute(&helium).unwrap();
+        helium.fresh = false;
+        for call in 1..=60 {
+            let computed = calculator.compute(&helium).unwrap();
+            let off = (computed.energy - from_scratch.energy).abs();
+            assert!(off < 1e-9, "calculation {call} is {off} hartree off");
+        }
     }
 }
