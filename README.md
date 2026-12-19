@@ -2,7 +2,7 @@
 
 A chemistry simulator in the browser, at the level of electrons and nuclei. Molecules are computed with GFN2-xTB compiled to WebAssembly: you see their orbitals, electron density and electrostatic potential, run molecular dynamics, push molecules into each other and watch bonds form and break.
 
-**Live:** https://neoden.github.io/chemsim/
+**Live:** https://chemsim.neoden.dev/
 
 - All 86 elements GFN2-xTB covers (H to Rn), with s, p and d orbitals.
 - Orbitals and density drawn by ray marching in WebGL2, with a cutting plane.
@@ -39,7 +39,7 @@ engine/build.sh                        # rebuild the WebAssembly module (needs r
 node tools/build-library.mjs           # re-optimize the molecule library into app/src/library.json
 ```
 
-`dist/` is plain static files with relative links and can be hosted anywhere, at the root or in a subfolder, with no special headers. GitHub Actions publishes it on every push to `master`.
+`dist/` is plain static files with relative links and can be hosted anywhere, at the root or in a subfolder. GitHub Actions uploads it to Cloudflare on every push to `master` (`.github/workflows/deploy.yml`, `cloudflare.config.ts`); by hand it is `cf deploy ./dist`. Cloudflare serves it with the two headers of `app/_headers`, which make the page cross-origin isolated: a browser asks for that before WebAssembly may share memory between threads. The page does not need them yet. The old address, neoden.github.io/chemsim/, holds one page that sends the browser on (`old-address/`).
 
 The module is built for `wasm32-wasip1` with the Rust version pinned in `engine/rust-toolchain.toml`: a different compiler can change the last bits of the arithmetic, and recorded runs would stop replaying exactly. `engine/chemsim_page.json` records what the module was built from, and `engine/tests/module.test.mjs` fails if it no longer matches. After rebuilding, run `node tools/build-site.mjs` and commit the module, `chemsim_page.json`, `app/licenses/` and `app/source/`.
 

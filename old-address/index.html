@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>chemsim has moved</title>
+<link rel="canonical" href="https://chemsim.neoden.dev/">
+<!-- For a browser without JavaScript: the same move, to the front page only. -->
+<noscript><meta http-equiv="refresh" content="0; url=https://chemsim.neoden.dev/"></noscript>
+<script>
+// The site used to live at neoden.github.io/chemsim/ and is now at chemsim.neoden.dev.
+// GitHub Pages cannot answer with a redirect, so this page is published in its place, as the
+// front page and as the page for every address that is not found, and sends the browser on:
+// the same path below /chemsim/, the same parameters, the same fragment.
+const NEW_SITE = 'https://chemsim.neoden.dev';
+const OLD_FOLDER = '/chemsim';
+
+let path = location.pathname;
+if (path.startsWith(OLD_FOLDER)) {
+  path = path.slice(OLD_FOLDER.length);
+}
+if (path === '') {
+  path = '/';
+}
+location.replace(NEW_SITE + path + location.search + location.hash);
+</script>
+<style>
+body { font: 15px/1.5 system-ui, sans-serif; max-width: 820px; margin: 32px auto; padding: 0 16px; background: #0d0f15; color: #e7e9ee; }
+a { color: #6aa9ff; }
+</style>
+</head>
+<body>
+<p>chemsim has moved to <a href="https://chemsim.neoden.dev/">chemsim.neoden.dev</a>.</p>
+</body>
+</html>

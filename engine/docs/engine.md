@@ -98,7 +98,9 @@ picture falls behind, its worker takes the newest frame and skips the rest; the 
 waits for it. Relaxation does not stop the run either: it is in the other worker.
 
 Two copies and not threads inside one, because threads in WebAssembly need shared memory,
-which a browser allows only with headers that GitHub Pages does not let a site set.
+which a browser allows only with headers that GitHub Pages, where the site was, does not let
+a site set. The site now sends them (`app/_headers`); the module is still built without
+threads.
 
 Everything the page does to the world goes through ordinary methods of the engine, and is
 journalled as `user`:

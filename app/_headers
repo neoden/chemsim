@@ -1,0 +1,6 @@
+# Read by Cloudflare when the site is deployed, and not served as a file.
+# These two headers make the page cross-origin isolated, which is what a browser asks for
+# before it lets WebAssembly share memory between threads. tools/serve.mjs sends the same two.
+/*
+  Cross-Origin-Opener-Policy: same-origin
+  Cross-Origin-Embedder-Policy: require-corp

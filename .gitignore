@@ -2,6 +2,8 @@
 target/
 # built site: node tools/build-site.mjs
 /dist/
+# what `cf deploy` prepares for upload
+/.cloudflare/
 # everything the checks save
 /tests/out/
 /engine/tests/out/

@@ -7,6 +7,9 @@ import { fileURLToPath } from 'node:url';
 import { join, normalize, extname } from 'node:path';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
+// The two headers the published site sends (app/_headers), so that the page is cross-origin
+// isolated here as it is there.
+const ISOLATION = { 'cross-origin-opener-policy': 'same-origin', 'cross-origin-embedder-policy': 'require-corp' };
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.wasm': 'application/wasm', '.png': 'image/png', '.xyz': 'text/plain' };
 
 export function startServer(port = 0, onReport = () => {}) {
@@ -29,7 +32,7 @@ export function startServer(port = 0, onReport = () => {}) {
     if (path.endsWith('/')) path += 'index.html';
     try {
       const data = await readFile(join(root, path));
-      res.writeHead(200, { 'content-type': TYPES[extname(path)] || 'application/octet-stream', 'cache-control': 'no-store' }).end(data);
+      res.writeHead(200, { 'content-type': TYPES[extname(path)] || 'application/octet-stream', 'cache-control': 'no-store', ...ISOLATION }).end(data);
     } catch {
       res.writeHead(404).end('not found');
     }

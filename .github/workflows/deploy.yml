@@ -1,0 +1,71 @@
+# Publishes the site on every push to master, in two independent jobs.
+#
+# site: app/ with what the page needs of the engine (the module and the JavaScript that loads
+# it), assembled in dist/ by tools/build-site.mjs and uploaded to Cloudflare, which serves it
+# at chemsim.neoden.dev with the headers of app/_headers. The Worker's name and domain are in
+# cloudflare.config.ts. The module, licences and sources are committed, so the job needs
+# neither cargo nor axtb. After a rebuild of the module, run tools/build-site.mjs and commit
+# app/licenses/ and app/source/.
+# Needs two repository secrets: CLOUDFLARE_API_TOKEN (a token made from Cloudflare's "Edit
+# Cloudflare Workers" template, for this account and the zone neoden.dev) and
+# CLOUDFLARE_ACCOUNT_ID.
+#
+# old-address: the site used to be on GitHub Pages, at neoden.github.io/chemsim/. Pages now
+# gets one page, old-address/index.html, which sends the browser to the new address; it is
+# published as 404.html too, so that every old link is sent on and not only the front page.
+name: Deploy
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  site:
+    runs-on: ubuntu-latest
+    concurrency:
+      group: site
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: node tools/build-site.mjs --dist-only
+      - run: npx --yes cf@1.1.0 deploy ./dist
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+  # Two jobs for Pages on purpose. With the upload and the deployment in one job, deploy-pages
+  # asked for the artifact less than a second after it was uploaded and at times was told there
+  # was none ("Found 0 artifact(s)"); a job of its own starts late enough for the artifact to
+  # be listed.
+  old-address-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/configure-pages@v6
+      - run: cp old-address/index.html old-address/404.html
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: old-address
+
+  old-address-deploy:
+    needs: old-address-build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    concurrency:
+      group: pages
+      cancel-in-progress: true
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5

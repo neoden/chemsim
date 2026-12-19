@@ -9,7 +9,7 @@
 //      plain static files, relative links only, no server-side requirements. Upload its
 //      contents anywhere, into any subfolder.
 // --dist-only builds dist/ alone, from the licences and sources already committed: no cargo
-// and no axtb checkout needed (that is what the Pages workflow runs).
+// and no axtb checkout needed (that is what the deploy workflow runs).
 import { execFileSync } from 'node:child_process';
 import { cpSync, rmSync, mkdirSync, readdirSync, writeFileSync, readFileSync, statSync, existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
