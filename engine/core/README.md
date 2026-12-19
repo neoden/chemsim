@@ -379,6 +379,10 @@ temperature, say).
 - **What was computed is not part of the world.** The forces and the energy at the current
   positions are kept by the session beside the world, and let go of when an action changes
   the world in a way that changes them. The world itself holds only what is saved.
+- **Electrons are carried over a step, and over nothing else.** After an action that changes
+  the forces and the energy (atoms moved, added or removed, another charge, calculator or
+  wall) the run computes the world from scratch, not from the electrons of the world as it
+  was.
 
 ## What a scenario cannot be checked for at the start
 

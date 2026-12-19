@@ -114,8 +114,10 @@ pub trait Calculator: Send {
 /// The two calculators a session keeps.
 ///
 /// The run's calculator goes from step to step and starts each from the electrons of the
-/// step before. Questions and trial calculations go to the side calculator, each from scratch,
-/// so that asking never changes the run.
+/// step before. Only a step leads from one calculation to the next: after an action that
+/// changes the energy of the world (atoms moved, added or removed, another charge, calculator
+/// or wall), the run computes the world from scratch. Questions and trial calculations go to
+/// the side calculator, each from scratch, so that asking never changes the run.
 pub struct Calculators {
     pub run: Box<dyn Calculator>,
     pub side: Box<dyn Calculator>,

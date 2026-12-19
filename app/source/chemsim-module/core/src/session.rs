@@ -907,10 +907,13 @@ impl Session {
         };
 
         // A step starts from the forces on the world as it stands. They are here from the
-        // last step, unless an action has changed the world since.
+        // last step, unless an action has changed the world since. Then they are computed
+        // from scratch: the electrons the calculator remembers are those of the world as it
+        // was before the action, and only a step leads from one calculation to the next.
+        let from_scratch = true;
         let calculation = match &mut self.calculation {
             Some(calculation) => calculation,
-            none => match evaluate(world, calculator, false) {
+            none => match evaluate(world, calculator, from_scratch) {
                 Ok(computed) => none.insert(computed),
                 Err(failure) => return Err(stall(world, failure)),
             },
@@ -1900,7 +1903,8 @@ pub(crate) mod tests {
     }
 
     /// Springs whose questions on the side (those asked afresh) fail when `fails` says so,
-    /// by the number of the question. The steps of the run are never afresh and never fail.
+    /// by the number of the question. The steps of the run are never afresh and never fail;
+    /// the run asks afresh only after an action, and the tests that use this make none.
     struct SideFails {
         springs: Springs,
         questions: usize,
@@ -2477,6 +2481,67 @@ pub(crate) mod tests {
         assert_eq!(restarted["jump"]["unit"], json!("kcal_mol"));
         assert_eq!(restarted["agrees_now"], json!(true));
         assert_eq!(restarted["at"]["step"], json!(restarted_at[0]));
+    }
+
+    /// Springs that write down, for every calculation, whether it was asked for from scratch.
+    struct NotedSprings {
+        springs: Springs,
+        asked_from_scratch: Arc<std::sync::Mutex<Vec<bool>>>,
+    }
+
+    impl Calculator for NotedSprings {
+        fn compute(&mut self, request: &Request) -> std::result::Result<Computed, Failure> {
+            let mut noted = self.asked_from_scratch.lock().unwrap();
+            noted.push(request.fresh);
+            self.springs.compute(request)
+        }
+    }
+
+    #[test]
+    fn the_first_calculation_after_an_action_that_moves_atoms_is_from_scratch() {
+        // Both calculators of the session write into one list. Nothing here asks a question
+        // that needs a calculation, so the list is that of the run.
+        let noted = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let for_the_calculators = Arc::clone(&noted);
+        let engine = engine_on(move || {
+            Box::new(NotedSprings {
+                springs: Springs::new(),
+                asked_from_scratch: Arc::clone(&for_the_calculators),
+            })
+        });
+        let scenario = Scenario::from_json(&two_hydrogens(), &ParameterValues::new()).unwrap();
+        let mut session = engine.start(scenario).unwrap();
+        let noted_so_far = || noted.lock().unwrap().clone();
+
+        for _ in 0..3 {
+            session.next_boundary().unwrap();
+        }
+        assert_eq!(
+            noted_so_far(),
+            [false, false, false, false],
+            "the world at the start, then three steps, each from the one before"
+        );
+
+        // A molecule is moved by hand: what the calculator remembers is of another world.
+        let moved = action(json!({
+            "action": "place", "what": ["H3", "H4"], "at": angstrom([0, 4, 0])
+        }));
+        session.intervene(&moved, "ai", false).unwrap();
+        session.next_boundary().unwrap();
+        session.next_boundary().unwrap();
+        assert_eq!(
+            noted_so_far()[4..],
+            [true, false, false],
+            "the moved world from scratch, then two steps, each from the one before"
+        );
+
+        // New velocities change how the atoms move, not where the electrons are.
+        let warmed = action(json!({
+            "action": "thermalize", "temperature": kelvin(300), "seed": 7
+        }));
+        session.intervene(&warmed, "ai", false).unwrap();
+        session.next_boundary().unwrap();
+        assert_eq!(noted_so_far()[7..], [false], "one step, from the one before");
     }
 
     /// The scenario of two hydrogen molecules with a third that is added and taken out again

@@ -66,6 +66,12 @@ forces do. A calculator can go over to another solution for the electrons withou
 and this is where it shows. The engine checks it on every step, starts the electrons again
 from scratch where it does not hold, and says so with an event.
 
+**Electrons are carried over a step, and over nothing else.** A step starts the electrons
+from those of the step before, which is quicker. After an action that changes the energy of
+the world (atoms moved, added or removed, another charge, calculator or wall) the first
+calculation starts from scratch: the electrons of the world as it was are no start for the
+world as it is.
+
 **A frame is complete.** It says the atoms, the charge of the world, its unpaired electrons
 and the calculator with its settings. A viewer can compute what it draws from a frame alone,
 without asking the world.
