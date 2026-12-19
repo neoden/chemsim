@@ -19,6 +19,7 @@
 //! | velocity | `A_fs`, `A_ps`, `au` (bohr per atomic unit of time) |
 //! | force | `kcal_mol_A`, `Eh_bohr` |
 //! | stiffness | `kcal_mol_A2`, `Eh_bohr2` |
+//! | dipole moment | `D` (debye), `e_bohr` (the electron charge times bohr) |
 //!
 //! Counts are not quantities and stay plain numbers: a charge and a number of unpaired
 //! electrons (counts of electrons), a seed, the number of a step.
@@ -35,6 +36,8 @@ use crate::vector::Vec3;
 
 const KJ_PER_MOL_IN_HARTREE: f64 = 2625.4996394799;
 const EV_IN_HARTREE: f64 = 27.211386245988;
+/// One electron charge times one bohr, in debye.
+const E_BOHR_IN_DEBYE: f64 = 2.541746473;
 
 /// The units of one kind of quantity.
 pub trait Unit: Copy + PartialEq + Debug + 'static {
@@ -418,6 +421,26 @@ impl Unit for StiffnessUnit {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DipoleUnit {
+    Debye,
+    ElectronBohr,
+}
+
+impl Unit for DipoleUnit {
+    const MEASURES: &'static str = "a dipole moment";
+    const ALL: &'static [(&'static str, Self)] =
+        &[("D", DipoleUnit::Debye), ("e_bohr", DipoleUnit::ElectronBohr)];
+
+    /// In electron charges times bohr.
+    fn in_engine_units(self) -> Fraction {
+        match self {
+            DipoleUnit::Debye => Fraction::one_over(E_BOHR_IN_DEBYE),
+            DipoleUnit::ElectronBohr => Fraction::ONE,
+        }
+    }
+}
+
 /// A length. With a vector for its amount it is a place or a shift; with a list of vectors,
 /// the places of many atoms.
 pub type Length<A = f64> = Quantity<LengthUnit, A>;
@@ -428,6 +451,8 @@ pub type Angle = Quantity<AngleUnit>;
 pub type Velocity<A = f64> = Quantity<VelocityUnit, A>;
 pub type Force = Quantity<ForceUnit>;
 pub type Stiffness = Quantity<StiffnessUnit>;
+/// A dipole moment. With a vector for its amount it has a direction too.
+pub type Dipole<A = f64> = Quantity<DipoleUnit, A>;
 
 impl<A: Amount> Quantity<LengthUnit, A> {
     pub fn in_bohr(&self) -> A {
@@ -466,6 +491,18 @@ impl Energy {
     /// An energy the engine has in hartree, written in kcal/mol.
     pub fn hartree_as_kcal_per_mol(amount: f64) -> Energy {
         Energy::hartree(amount).converted_to(EnergyUnit::KcalPerMol)
+    }
+
+    /// An energy the engine has in hartree, written in electronvolts.
+    pub fn hartree_as_electronvolts(amount: f64) -> Energy {
+        Energy::hartree(amount).converted_to(EnergyUnit::ElectronVolt)
+    }
+}
+
+impl<A: Amount> Quantity<DipoleUnit, A> {
+    /// A dipole moment the engine has in electron charges times bohr, written in debye.
+    pub fn atomic_as_debye(amount: A) -> Self {
+        Quantity::new(amount, DipoleUnit::ElectronBohr).converted_to(DipoleUnit::Debye)
     }
 }
 
@@ -548,6 +585,7 @@ pub fn in_engine_units(written: &Value) -> Option<(&'static str, f64)> {
         .or_else(|| of_kind(VelocityUnit::MEASURES, factor::<VelocityUnit>(unit)))
         .or_else(|| of_kind(ForceUnit::MEASURES, factor::<ForceUnit>(unit)))
         .or_else(|| of_kind(StiffnessUnit::MEASURES, factor::<StiffnessUnit>(unit)))
+        .or_else(|| of_kind(DipoleUnit::MEASURES, factor::<DipoleUnit>(unit)))
 }
 
 /// Quantities as they are written, for the tests: `fs(40)` is `{ "unit": "fs", "amount": 40 }`.

@@ -86,6 +86,7 @@ number where an amount is wanted is refused.
 - velocity: `A_fs`, `A_ps`, `au`
 - force: `kcal_mol_A`, `Eh_bohr`
 - stiffness: `kcal_mol_A2`, `Eh_bohr2`
+- dipole moment: `D`, `e_bohr`
 
 A position is a length whose amount is `[x, y, z]`.
 
@@ -721,6 +722,130 @@ Answers what the part would leave with:
 | `answer.charge` | required | whole number | the charge the part would leave with |
 | `answer.unpaired` | required | whole number | the unpaired electrons it would leave with: the spin the world has on its atoms, to the nearest number its electron count allows |
 
+### `levels`
+
+The energy levels of the electrons of the world, and the two between which it gives and takes electrons. It costs one calculation with the orbitals, which `orbital`, `bond_order`, `bond_orders`, `spins` and `dipole` share.
+
+| Field | | Takes | Meaning |
+|---|---|---|---|
+| `query` | required | `"levels"` | which question this is |
+
+Example: `query { "ask": {"query":"levels"} }`
+
+Answers the levels, the lowest first, with their energies in eV:
+
+| Field | | Takes | Meaning |
+|---|---|---|---|
+| `answer` | required | `{ homo, lumo, gap, levels }` | the levels, the lowest first, with their energies in eV |
+| `answer.homo` | required | whole number, not negative, or `null` | the number of the highest level that holds at least half an electron: where the world gives electrons from; null: it has no electrons |
+| `answer.lumo` | required | whole number, not negative, or `null` | the number of the lowest level with room for at least half an electron more: where the world takes electrons into; null: every level is full. A level with one electron is both `homo` and `lumo` |
+| `answer.gap` | required | an energy (`kcal_mol`, `kJ_mol`, `eV`, `Eh`), or `null` | the energy of `lumo` less that of `homo`; null: one of the two is not there |
+| `answer.levels` | required | list of: `{ number, energy, electrons, unpaired }` | every level, the lowest first |
+| `answer.levels.number` | required | whole number, not negative | the number of the level: 1 is the lowest |
+| `answer.levels.energy` | required | an energy (`kcal_mol`, `kJ_mol`, `eV`, `Eh`) | its energy |
+| `answer.levels.electrons` | required | number | the electrons in it, of both spins: 0 to 2 |
+| `answer.levels.unpaired` | required | number | how many more of them have spin up than spin down |
+
+### `orbital`
+
+What one level is made of: its share on each atom and shell, the atoms it holds together or pushes apart, and whether that makes it bonding.
+
+| Field | | Takes | Meaning |
+|---|---|---|---|
+| `query` | required | `"orbital"` | which question this is |
+| `level` | required | whole number, not negative, or `"homo"` or `"lumo"` | which level: its number as `levels` gives it (1 is the lowest), or `homo` or `lumo` |
+
+Example: `query { "ask": {"query":"orbital","level":"homo"} }`
+
+Answers what the level is made of:
+
+| Field | | Takes | Meaning |
+|---|---|---|---|
+| `answer` | required | `{ number, energy, electrons, unpaired, character, on_atoms, between_atoms }` | what the level is made of |
+| `answer.number` | required | whole number, not negative | the number of the level: 1 is the lowest |
+| `answer.energy` | required | an energy (`kcal_mol`, `kJ_mol`, `eV`, `Eh`) | its energy |
+| `answer.electrons` | required | number | the electrons in it, of both spins: 0 to 2 |
+| `answer.unpaired` | required | number | how many more of them have spin up than spin down |
+| `answer.character` | required | `"bonding"` or `"antibonding"` or `"bonding and antibonding"` or `"nonbonding"` | what the level does between atoms |
+| `answer.on_atoms` | required | list of: `{ atom, share, shells }` | the atoms the level is on, the one with the largest share first |
+| `answer.on_atoms.atom` | required | text | the id of the atom |
+| `answer.on_atoms.share` | required | number | how much of the level is on the atom: the shares of all atoms add up to 1 |
+| `answer.on_atoms.shells` | required | by name: number | that share by the shells of the atom that have some of it: `2s`, `2p` |
+| `answer.between_atoms` | required | list of: `{ atoms, overlap }` | the pairs of atoms the level holds together or pushes apart, the strongest first |
+| `answer.between_atoms.atoms` | required | list of 2: text | the ids of the two atoms |
+| `answer.between_atoms.overlap` | required | number | what the two have in common in the level: above zero an electron of the level holds them together, below zero it pushes them apart |
+
+### `bond_order`
+
+The bond order of two atoms, from the electrons: about 1 for a single bond, near 0 for none. `bond` goes by the distance instead.
+
+| Field | | Takes | Meaning |
+|---|---|---|---|
+| `query` | required | `"bond_order"` | which question this is |
+| `between` | required | list of 2: [selector](#selector) | the two atoms: each of the two selectors must name exactly one atom |
+
+Example: `query { "ask": {"query":"bond_order","between":["N1","B1"]} }`
+
+Answers the bond order:
+
+| Field | | Takes | Meaning |
+|---|---|---|---|
+| `answer` | required | number | the bond order |
+
+### `bond_orders`
+
+The bond orders of the pairs of atoms that share electrons.
+
+| Field | | Takes | Meaning |
+|---|---|---|---|
+| `query` | required | `"bond_orders"` | which question this is |
+| `of` |  | [selector](#selector) | only the pairs that have one of these atoms; not written: all pairs |
+
+Example: `query { "ask": {"query":"bond_orders","of":"N1"} }`
+
+Answers the pairs, each with the ids of its two atoms and their bond order:
+
+| Field | | Takes | Meaning |
+|---|---|---|---|
+| `answer` | required | list of: `{ atoms, order }` | the pairs, each with the ids of its two atoms and their bond order |
+| `answer.atoms` | required | list of 2: text | the ids of the two atoms |
+| `answer.order` | required | number | their bond order |
+
+### `spins`
+
+The spin on atoms: where the unpaired electrons of the world sit.
+
+| Field | | Takes | Meaning |
+|---|---|---|---|
+| `query` | required | `"spins"` | which question this is |
+| `of` |  | [selector](#selector) | the atoms; not written: all of them |
+
+Example: `query { "ask": {"query":"spins","of":{"fragment_of":"N1"}} }`
+
+Answers the spin on each atom, by its id:
+
+| Field | | Takes | Meaning |
+|---|---|---|---|
+| `answer` | required | by name: number | the spin on each atom, by its id |
+
+### `dipole`
+
+The dipole moment of the whole world.
+
+| Field | | Takes | Meaning |
+|---|---|---|---|
+| `query` | required | `"dipole"` | which question this is |
+
+Example: `query { "ask": {"query":"dipole"} }`
+
+Answers the dipole moment and its size, in D:
+
+| Field | | Takes | Meaning |
+|---|---|---|---|
+| `answer` | required | `{ moment, size }` | the dipole moment and its size, in D |
+| `answer.moment` | required | a dipole moment with `[x, y, z]` (`D`, `e_bohr`) | the dipole moment: its three components |
+| `answer.size` | required | a dipole moment (`D`, `e_bohr`) | how large it is |
+
 ### `energy`
 
 The energy of the world.
@@ -1279,7 +1404,7 @@ A scenario names its calculator in `model.calculator.name` and gives it all its 
 
 ### GFN2-xTB
 
-GFN2-xTB: a semiempirical quantum-chemical method for the elements H to Rn. It gives energies, forces, atomic charges and the spin on each atom.
+GFN2-xTB: a semiempirical quantum-chemical method for the elements H to Rn. It gives energies, forces, atomic charges and, asked for the orbitals, the levels with what they are made of, the bond orders and the dipole moment.
 
 | Field | | Takes | Meaning |
 |---|---|---|---|

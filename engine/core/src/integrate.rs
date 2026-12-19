@@ -22,8 +22,8 @@ pub struct RequestOptions<'a> {
     pub charge: i64,
     pub unpaired: Option<i64>,
     pub fresh: bool,
-    /// Ask for the spin on each atom too. Never for a step of a run (see [`Request::spins`]).
-    pub spins: bool,
+    /// Ask for the orbitals too. Never for a step of a run (see [`Request::orbitals`]).
+    pub orbitals: bool,
 }
 
 /// The request for the whole world as it is.
@@ -35,7 +35,7 @@ pub fn request_for_world(world: &World, fresh: bool) -> Request {
             charge: world.charge,
             unpaired: Some(world.unpaired),
             fresh,
-            spins: false,
+            orbitals: false,
         },
     )
 }
@@ -54,7 +54,7 @@ pub fn request_for(world: &World, options: RequestOptions) -> Request {
         charge: options.charge,
         unpaired: options.unpaired,
         fresh: options.fresh,
-        spins: options.spins,
+        orbitals: options.orbitals,
     }
 }
 
@@ -501,7 +501,7 @@ pub(crate) mod tests {
                 energy,
                 forces,
                 charges: vec![0.0; count],
-                spins: None,
+                electrons: None,
             })
         }
     }

@@ -26,7 +26,8 @@
 //! - [`action`]: what is done to the world. Every action is first resolved into a form with
 //!   explicit atoms and numbers, and the world changes only by applying that form.
 //! - [`query`]: what the engine answers about the world: distances, bonds, interaction
-//!   energies, charges.
+//!   energies, charges. [`electron_queries`] are those of them that need the orbitals: the
+//!   levels and what each is made of, bond orders, spins, the dipole moment.
 //! - [`select`]: how atoms, points and axes are named without knowing atom numbers.
 //! - [`shape`], [`fields`]: the tables that say what can be written to the engine, by which
 //!   it is read, described to an agent as a schema, and documented.
@@ -35,7 +36,8 @@
 //! - [`calculator`]: what gives energies and forces. A scenario names a kind of calculator
 //!   and gives it its settings; the kinds are registered with the engine. `axtb_calculator`
 //!   is the kind `GFN2-xTB`. [`calculations`] keeps what was computed to answer a question
-//!   for as long as it holds.
+//!   for as long as it holds. [`electrons`] is what a calculator tells of the electrons
+//!   when it is asked for the orbitals, and how a level is read from it.
 //! - [`world`], [`model`]: the world itself, and how it is computed.
 //! - [`units`], [`vector`], [`random`], [`error`]: constants and the table of the elements,
 //!   vectors and rotations, the stream of random numbers, refusals.
@@ -51,6 +53,8 @@ pub mod axtb_calculator;
 pub mod bonds;
 pub mod calculations;
 pub mod calculator;
+pub mod electron_queries;
+pub mod electrons;
 pub mod error;
 pub mod events;
 pub mod fields;

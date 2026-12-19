@@ -33,7 +33,10 @@
 use axtb::{Method, Options, ReferenceState, SolvationModel, SolvationSpec};
 use serde_json::Value;
 
+use axtb::param::gfn2_data::PRINCIPAL_QUANTUM_NUMBER;
+
 use crate::calculator::{Calculator, CalculatorKind, Computed, Failure, Request};
+use crate::electrons::{Electrons, Function, Level, Shell};
 use crate::error::{Error, Result};
 use crate::fields::Fields;
 use crate::quantity::Temperature;
@@ -50,7 +53,8 @@ impl CalculatorKind for Gfn2Xtb {
 
     fn about(&self) -> &str {
         "GFN2-xTB: a semiempirical quantum-chemical method for the elements H to Rn. It gives \
-         energies, forces, atomic charges and the spin on each atom"
+         energies, forces, atomic charges and, asked for the orbitals, the levels with what \
+         they are made of, the bond orders and the dipole moment"
     }
 
     fn settings(&self) -> &'static [Field] {
@@ -333,10 +337,12 @@ impl AxtbCalculator {
 impl Calculator for AxtbCalculator {
     fn compute(&mut self, request: &Request) -> std::result::Result<Computed, Failure> {
         let calculator = self.calculator_for(request)?;
-        // The orbitals are needed only to tell the spin on each atom. Asked to keep them, axtb
-        // diagonalizes in full rather than for the occupied orbitals alone, which costs twice
-        // the time and leaves other last bits in the forces: a run never asks.
-        calculator.options.scf.keep_orbitals = request.spins;
+        // Asked to keep the orbitals, axtb diagonalizes in full rather than for the occupied
+        // orbitals alone, which costs twice the time and leaves other last bits in the
+        // forces: a run never asks. The bond orders are worked out from the electrons once
+        // they are found, and change nothing else.
+        calculator.options.scf.keep_orbitals = request.orbitals;
+        calculator.options.scf.bond_orders = request.orbitals;
         if request.fresh {
             calculator.reset_guess();
         }
@@ -351,9 +357,10 @@ impl Calculator for AxtbCalculator {
         match result {
             Ok(found) => {
                 make_nothing_zero(calculator);
-                let spins = match &found.orbitals {
-                    Some(orbitals) if request.spins => Some(spins_of_atoms(orbitals)?),
-                    _ => None,
+                let electrons = if request.orbitals {
+                    Some(electrons_of(&found, &request.atomic_numbers)?)
+                } else {
+                    None
                 };
                 let gradient = found.gradient.unwrap_or_default();
                 Ok(Computed {
@@ -361,7 +368,7 @@ impl Calculator for AxtbCalculator {
                     // The force is the downhill direction: minus the gradient of the energy.
                     forces: gradient.iter().map(|g| [-g[0], -g[1], -g[2]]).collect(),
                     charges: found.qat,
-                    spins,
+                    electrons,
                 })
             }
             Err(error) => {
@@ -426,57 +433,110 @@ fn make_nothing_zero(calculator: &mut axtb::Calculator) {
     }
 }
 
-/// The spin on each atom: how many more of its electrons have spin up than spin down.
+/// The electrons in full, as the engine takes them, from what axtb found with its orbitals.
 ///
-/// An orbital with more electrons of one spin than of the other carries that much spin, and
-/// its share on an atom is the orbital's Mulliken population there: the sum, over the
-/// functions of the atom, of the coefficient times the overlap-weighted coefficient. The
-/// orbitals are orthonormal under the overlap, so the overlap-weighted coefficients are the
-/// inverse of the matrix of coefficients, and the overlap itself is not needed.
-fn spins_of_atoms(found: &axtb::Orbitals) -> std::result::Result<Vec<f64>, Failure> {
+/// axtb gives the orbitals by their coefficients in its functions, and does not give how far
+/// the functions overlap. The orbitals say it themselves: they are orthonormal under the
+/// overlap, so the overlap is the inverse of the matrix of coefficients times its own
+/// transpose.
+fn electrons_of(
+    found: &axtb::SinglePoint,
+    atomic_numbers: &[usize],
+) -> std::result::Result<Electrons, Failure> {
     let cannot_tell = |message: &str| Failure {
-        message: format!("the spin on the atoms cannot be told: {message}"),
+        message: format!("the orbitals cannot be told: {message}"),
         converged: true,
     };
-    let atom_count = found.shells.len();
-    // A closed shell comes as one set of orbitals: no spin anywhere.
-    let (Some(up), Some(down)) = (found.sets.first(), found.sets.get(1)) else {
-        return Ok(vec![0.0; atom_count]);
-    };
+    let orbitals = found
+        .orbitals
+        .as_ref()
+        .ok_or_else(|| cannot_tell("axtb did not keep them"))?;
+    let bond_orders = found
+        .bond_orders
+        .as_ref()
+        .ok_or_else(|| cannot_tell("axtb did not work out the bond orders"))?;
 
-    // Which atom each function is on. A shell has 2l + 1 functions.
-    let mut atom_of_function = Vec::new();
-    for (atom, shells_of_atom) in found.shells.iter().enumerate() {
-        for shell in shells_of_atom {
+    // The functions, atom by atom and shell by shell. A shell has 2l + 1 of them.
+    let mut functions = Vec::new();
+    for (atom, shells_of_atom) in orbitals.shells.iter().enumerate() {
+        let principal_numbers = PRINCIPAL_QUANTUM_NUMBER[atomic_numbers[atom] - 1];
+        for (place, shell) in shells_of_atom.iter().enumerate() {
+            let shell_of_the_functions = Shell {
+                principal: principal_numbers[place],
+                angular: shell.l,
+            };
             for _ in 0..(2 * shell.l + 1) {
-                atom_of_function.push(atom);
+                functions.push(Function {
+                    atom,
+                    shell: shell_of_the_functions,
+                });
             }
         }
     }
-    let function_count = atom_of_function.len();
-    let orbital_count = up.energies.len();
+    let function_count = functions.len();
+
+    // A closed shell comes as one set of orbitals, with up to two electrons in each. An open
+    // shell comes as two sets, which for GFN2-xTB are the same orbitals: one with the
+    // electrons of spin up, the other with those of spin down.
+    let first_set = orbitals
+        .sets
+        .first()
+        .ok_or_else(|| cannot_tell("axtb gave no orbitals"))?;
+    let spin_down_set = orbitals.sets.get(1);
+    let orbital_count = first_set.energies.len();
     if orbital_count != function_count {
         return Err(cannot_tell("there are fewer orbitals than functions"));
     }
 
-    // coefficients[orbital * n + function]; inverse[function * n + orbital] is then the
-    // overlap-weighted coefficient of that function in that orbital.
-    let inverse = inverse_of(&up.coefficients, function_count)
+    // coefficients[orbital * n + function], and inverse[function * n + orbital].
+    let inverse = inverse_of(&first_set.coefficients, function_count)
         .ok_or_else(|| cannot_tell("the orbitals are not independent"))?;
-
-    let mut spins = vec![0.0; atom_count];
-    for orbital in 0..orbital_count {
-        let spin_of_orbital = up.occupations[orbital] - down.occupations[orbital];
-        if spin_of_orbital.abs() < 1e-12 {
-            continue;
-        }
-        for function in 0..function_count {
-            let coefficient = up.coefficients[orbital * function_count + function];
-            let weighted = inverse[function * function_count + orbital];
-            spins[atom_of_function[function]] += spin_of_orbital * coefficient * weighted;
+    let mut overlap = vec![vec![0.0; function_count]; function_count];
+    for first in 0..function_count {
+        for second in 0..=first {
+            let mut sum = 0.0;
+            for orbital in 0..orbital_count {
+                sum += inverse[first * function_count + orbital]
+                    * inverse[second * function_count + orbital];
+            }
+            overlap[first][second] = sum;
+            overlap[second][first] = sum;
         }
     }
-    Ok(spins)
+
+    let mut levels = Vec::with_capacity(orbital_count);
+    for orbital in 0..orbital_count {
+        let in_first_set = first_set.occupations[orbital];
+        let (electrons, spin_up) = match spin_down_set {
+            Some(spin_down_set) => {
+                let spin_up = in_first_set;
+                let spin_down = spin_down_set.occupations[orbital];
+                (spin_up + spin_down, spin_up)
+            }
+            None => (in_first_set, in_first_set / 2.0),
+        };
+        let from = orbital * function_count;
+        levels.push(Level {
+            energy: first_set.energies[orbital],
+            electrons,
+            spin_up,
+            coefficients: first_set.coefficients[from..from + function_count].to_vec(),
+        });
+    }
+
+    let atom_count = atomic_numbers.len();
+    let bond_orders = bond_orders
+        .chunks(atom_count)
+        .map(|orders_of_atom| orders_of_atom.to_vec())
+        .collect();
+
+    Ok(Electrons {
+        functions,
+        overlap,
+        levels,
+        bond_orders,
+        dipole: found.dipole,
+    })
 }
 
 /// The inverse of a square matrix of `size × size` numbers, row by row, by Gauss–Jordan
@@ -565,7 +625,7 @@ mod tests {
             charge: 0,
             unpaired: Some(0),
             fresh: true,
-            spins: false,
+            orbitals: false,
         };
         let from_scratch = calculator.compute(&helium).unwrap();
         helium.fresh = false;
@@ -574,5 +634,141 @@ mod tests {
             let off = (computed.energy - from_scratch.energy).abs();
             assert!(off < 1e-9, "calculation {call} is {off} hartree off");
         }
+    }
+
+    const ANGSTROM: f64 = 1.0 / 0.529177210903;
+
+    fn settings() -> AxtbSettings {
+        AxtbSettings {
+            accuracy: 0.1,
+            electronic_temperature_kelvin: 300.0,
+            solvent: None,
+        }
+    }
+
+    /// Water in the yz plane: the oxygen, then the two hydrogens.
+    fn water(orbitals: bool) -> Request {
+        Request {
+            atomic_numbers: vec![8, 1, 1],
+            positions: vec![
+                [0.0, 0.0, 0.117 * ANGSTROM],
+                [0.0, 0.757 * ANGSTROM, -0.469 * ANGSTROM],
+                [0.0, -0.757 * ANGSTROM, -0.469 * ANGSTROM],
+            ],
+            charge: 0,
+            unpaired: Some(0),
+            fresh: true,
+            orbitals,
+        }
+    }
+
+    #[test]
+    fn the_electrons_of_water_are_told_in_full() {
+        let mut calculator = AxtbCalculator::new(settings());
+        let computed = calculator.compute(&water(true)).unwrap();
+        let electrons = computed.electrons.expect("the orbitals were asked for");
+
+        // Oxygen has a 2s and three 2p functions, each hydrogen a 1s: six functions, and as
+        // many levels.
+        let shells: Vec<String> = electrons
+            .functions
+            .iter()
+            .map(|function| format!("{} {}", function.atom, function.shell.name()))
+            .collect();
+        assert_eq!(shells, ["0 2s", "0 2p", "0 2p", "0 2p", "1 1s", "2 1s"]);
+        assert_eq!(electrons.levels.len(), 6);
+        for (function, overlaps) in electrons.overlap.iter().enumerate() {
+            assert!((overlaps[function] - 1.0).abs() < 1e-10, "{function}");
+        }
+
+        // Eight electrons, in the four lowest levels, and every level shared out whole.
+        let in_all: f64 = electrons.levels.iter().map(|level| level.electrons).sum();
+        assert!((in_all - 8.0).abs() < 1e-9);
+        assert_eq!(electrons.highest_with_electrons(), Some(3));
+        assert_eq!(electrons.lowest_with_room(), Some(4));
+        for level in &electrons.levels {
+            let whole: f64 = electrons.shares_of_functions(level).iter().sum();
+            assert!((whole - 1.0).abs() < 1e-10);
+        }
+
+        // The highest filled level is a 2p function of oxygen alone, across the plane of the
+        // molecule: the hydrogens have no part in it and it holds nothing together.
+        let highest_filled = &electrons.levels[3];
+        let shares = electrons.shares_of_functions(highest_filled);
+        let on_oxygen: f64 = shares[..4].iter().sum();
+        assert!((on_oxygen - 1.0).abs() < 1e-6, "{shares:?}");
+        let between = electrons.overlap_between_atoms(highest_filled);
+        assert!(between[0][1].abs() < 1e-6 && between[0][2].abs() < 1e-6);
+        // The level below the two pairs is the one that holds the hydrogens to the oxygen;
+        // the lowest empty one would push them from it.
+        let holds = electrons.overlap_between_atoms(&electrons.levels[1]);
+        assert!(holds[0][1] > 0.1 && holds[0][2] > 0.1, "{holds:?}");
+        let pushes = electrons.overlap_between_atoms(&electrons.levels[4]);
+        assert!(pushes[0][1] < -0.5 && pushes[0][2] < -0.5, "{pushes:?}");
+
+        // Two single bonds, and nothing between the hydrogens.
+        let orders = &electrons.bond_orders;
+        assert!((orders[0][1] - 0.92).abs() < 0.05 && (orders[0][2] - 0.92).abs() < 0.05);
+        assert!(orders[1][2] < 0.01);
+        // The dipole lies along the axis of the molecule and points to the hydrogens.
+        let [x, y, z] = electrons.dipole;
+        assert!(x.abs() < 1e-9 && y.abs() < 1e-9 && z < -0.5, "{:?}", electrons.dipole);
+        // Nothing is unpaired.
+        assert!(electrons.spins_of_atoms().iter().all(|spin| *spin == 0.0));
+    }
+
+    #[test]
+    fn the_unpaired_electron_of_a_methyl_radical_is_on_its_carbon() {
+        let mut calculator = AxtbCalculator::new(settings());
+        let methyl = Request {
+            atomic_numbers: vec![6, 1, 1, 1],
+            positions: vec![
+                [0.0, 0.0, 0.0],
+                [1.079 * ANGSTROM, 0.0, 0.0],
+                [-0.5395 * ANGSTROM, 0.9344 * ANGSTROM, 0.0],
+                [-0.5395 * ANGSTROM, -0.9344 * ANGSTROM, 0.0],
+            ],
+            charge: 0,
+            unpaired: Some(1),
+            fresh: true,
+            orbitals: true,
+        };
+        let electrons = calculator.compute(&methyl).unwrap().electrons.unwrap();
+        // The fourth level has the one electron, and both holds one and has room for one.
+        assert_eq!(electrons.highest_with_electrons(), Some(3));
+        assert_eq!(electrons.lowest_with_room(), Some(3));
+        let half_filled = &electrons.levels[3];
+        assert!((half_filled.electrons - 1.0).abs() < 1e-9);
+        assert!((half_filled.unpaired() - 1.0).abs() < 1e-9);
+        let spins = electrons.spins_of_atoms();
+        assert!((spins[0] - 1.0).abs() < 1e-6, "{spins:?}");
+    }
+
+    #[test]
+    fn working_out_the_bond_orders_changes_nothing_else() {
+        // A calculation with the orbitals is asked for the bond orders too. They are worked
+        // out from the electrons once those are found: the energy, the forces and the
+        // charges are, to the last digit, those of a calculation that is not asked.
+        let request = water(true);
+        let found_with = |bond_orders: bool| {
+            let mut calculator = settings()
+                .calculator_of(
+                    &request.atomic_numbers,
+                    &request.positions,
+                    request.charge,
+                    Some(0),
+                )
+                .unwrap();
+            calculator.options.scf.keep_orbitals = true;
+            calculator.options.scf.bond_orders = bond_orders;
+            calculator.singlepoint(&request.positions, true).unwrap()
+        };
+        let without = found_with(false);
+        let with = found_with(true);
+        assert!(without.bond_orders.is_none() && with.bond_orders.is_some());
+        assert_eq!(with.energy.to_bits(), without.energy.to_bits());
+        assert_eq!(with.gradient, without.gradient);
+        assert_eq!(with.qat, without.qat);
+        assert_eq!(with.orbital_energies, without.orbital_energies);
     }
 }

@@ -366,8 +366,13 @@ temperature, say).
   what it took. `"charges": [1, -1]` and `"unpaired": [0, 0]` say otherwise, one number for
   each molecule. Nothing remembers the charge of the molecule an atom came with.
 - **A frame is complete, and has no orbitals.** It says the charge of the world, its
-  unpaired electrons and the calculator with its settings, beside the atoms. Orbitals are
-  for pictures: a viewer computes them from the frame itself, and the engine does not.
+  unpaired electrons and the calculator with its settings, beside the atoms. A viewer that
+  draws orbitals computes them from the frame itself. What the orbitals are like is asked of
+  the engine: `levels`, `orbital`, `bond_order`, `bond_orders`, `spins`, `dipole`.
+- **The questions about the electrons share one calculation.** Those six are read from one
+  calculation of the whole world with its orbitals, made from scratch and kept while the
+  world stands. `charges` has its own, without the orbitals, so that its answer does not
+  depend on what was asked before.
 - **Electrons that went astray are started again.** A calculator that starts each step from
   the electrons of the step before can go over to another solution for them, and nothing
   fails when it does: GFN2-xTB has unphysical ones of lower energy. The engine checks every

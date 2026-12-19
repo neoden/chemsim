@@ -15,8 +15,9 @@ the two programs built from them.
 | `chemsim_page.wasm` (`page/`) | axtb, the engine and relaxation | the page in the browser (`../app/`) |
 
 The engine is a framework for experiments on a simulated world, and it is meant to be useful
-on its own. Drawing orbitals and relaxing a geometry are not part of an experiment: they live
-beside the engine, and it does not depend on them.
+on its own. It answers what its calculator can tell of the electrons: the levels and what
+each is made of, bond orders, spins. Drawing an orbital and relaxing a geometry are not part
+of an experiment: they live beside the engine, and it does not depend on them.
 
 The settings of the GFN2-xTB calculator (accuracy, electronic temperature, solvent) become an
 axtb calculator in one place, `AxtbSettings::calculator_of` in `core/src/axtb_calculator.rs`.

@@ -14,12 +14,17 @@
 //! asked before. A calculation made for one question is kept for the next that needs it,
 //! while the atoms it was made for are where they were (see [`crate::calculations`]).
 
+use std::sync::Arc;
+
 use serde::Serialize;
 use serde_json::Value;
 
 use crate::bonds::{composition, formula, BOND_RULE};
 use crate::calculations::SideCalculations;
 use crate::calculator::{Calculators, Computed};
+use crate::electron_queries::{
+    self, BondOrderOfPair, DipoleFound, LevelsFound, OrbitalFound, WhichLevel,
+};
 use crate::error::{Error, Result};
 use crate::fields::Fields;
 use crate::integrate::{add_wall, kinetic_energy, temperature, Calculation};
@@ -79,6 +84,19 @@ pub enum Query {
     Charges(Selector),
     /// The charge and unpaired electrons a part would have if it were taken away.
     Part(Selector),
+    /// The levels of the electrons of the world.
+    Levels,
+    /// What one level is made of.
+    Orbital(WhichLevel),
+    /// The bond order of two atoms.
+    BondOrder(Selector, Selector),
+    /// The bond orders: of every pair that shares electrons, or of those that touch a
+    /// selector.
+    BondOrders(Option<Selector>),
+    /// The spin on the chosen atoms.
+    Spins(Selector),
+    /// The dipole moment of the world.
+    Dipole,
     Energy,
     Temperature,
     /// What the world has: its charge, its unpaired electrons and its atoms.
@@ -115,6 +133,12 @@ impl Query {
             Query::Collision(..) => "collision",
             Query::Charges(_) => "charges",
             Query::Part(_) => "part",
+            Query::Levels => "levels",
+            Query::Orbital(_) => "orbital",
+            Query::BondOrder(..) => "bond_order",
+            Query::BondOrders(_) => "bond_orders",
+            Query::Spins(_) => "spins",
+            Query::Dipole => "dipole",
             Query::Energy => "energy",
             Query::World => "world",
             Query::Model => "model",
@@ -129,7 +153,10 @@ impl Query {
     pub fn names(&self) -> Vec<&str> {
         let mut names = Vec::new();
         match self {
-            Query::Position(selector) | Query::Charges(selector) | Query::Part(selector) => {
+            Query::Position(selector)
+            | Query::Charges(selector)
+            | Query::Part(selector)
+            | Query::Spins(selector) => {
                 selector.collect_names(&mut names);
             }
             Query::Distance(first, second) => {
@@ -151,11 +178,11 @@ impl Query {
                 toward.collect_names(&mut names);
             }
             Query::AxisDirection(axis) => axis.collect_names(&mut names),
-            Query::Bond(first, second) => {
+            Query::Bond(first, second) | Query::BondOrder(first, second) => {
                 first.collect_names(&mut names);
                 second.collect_names(&mut names);
             }
-            Query::Bonds(selector) => {
+            Query::Bonds(selector) | Query::BondOrders(selector) => {
                 if let Some(selector) = selector {
                     selector.collect_names(&mut names);
                 }
@@ -177,6 +204,9 @@ impl Query {
             }
             Query::Composition
             | Query::Fragments
+            | Query::Levels
+            | Query::Orbital(_)
+            | Query::Dipole
             | Query::Energy
             | Query::Temperature
             | Query::World
@@ -782,6 +812,87 @@ pub const QUERIES: &[QueryKind] = &[
         example: "{ \"of\": { \"fragment_of\": \"B1\" } }",
     },
     QueryKind {
+        name: "levels",
+        about: "The energy levels of the electrons of the world, and the two between which \
+                it gives and takes electrons. It costs one calculation with the orbitals, \
+                which `orbital`, `bond_order`, `bond_orders`, `spins` and `dipole` share.",
+        answer: "the levels, the lowest first, with their energies in eV",
+        answer_kind: Kind::Object(electron_queries::LEVELS),
+        fields: &[named(&["levels"])],
+        example: "{}",
+    },
+    QueryKind {
+        name: "orbital",
+        about: "What one level is made of: its share on each atom and shell, the atoms it \
+                holds together or pushes apart, and whether that makes it bonding.",
+        answer: "what the level is made of",
+        answer_kind: Kind::Object(electron_queries::ORBITAL),
+        fields: &[
+            named(&["orbital"]),
+            Field::required(
+                "level",
+                Kind::Either(&[Kind::Count, Kind::OneOf(&["homo", "lumo"])]),
+                "which level: its number as `levels` gives it (1 is the lowest), or `homo` or \
+                 `lumo`",
+            ),
+        ],
+        example: "{ \"level\": \"homo\" }",
+    },
+    QueryKind {
+        name: "bond_order",
+        about: "The bond order of two atoms, from the electrons: about 1 for a single bond, \
+                near 0 for none. `bond` goes by the distance instead.",
+        answer: "the bond order",
+        answer_kind: Kind::Number,
+        fields: &[
+            named(&["bond_order"]),
+            Field::required(
+                "between",
+                Kind::ListOf(&Kind::Defined(&SELECTOR), 2),
+                "the two atoms: each of the two selectors must name exactly one atom",
+            ),
+        ],
+        example: "{ \"between\": [\"N1\", \"B1\"] }",
+    },
+    QueryKind {
+        name: "bond_orders",
+        about: "The bond orders of the pairs of atoms that share electrons.",
+        answer: "the pairs, each with the ids of its two atoms and their bond order",
+        answer_kind: electron_queries::BOND_ORDERS,
+        fields: &[
+            named(&["bond_orders"]),
+            Field::optional(
+                "of",
+                Kind::Defined(&SELECTOR),
+                "only the pairs that have one of these atoms; not written: all pairs",
+            ),
+        ],
+        example: "{ \"of\": \"N1\" }",
+    },
+    QueryKind {
+        name: "spins",
+        about: "The spin on atoms: where the unpaired electrons of the world sit.",
+        answer: "the spin on each atom, by its id",
+        answer_kind: Kind::Map(&Kind::Number),
+        fields: &[
+            named(&["spins"]),
+            Field::optional(
+                "of",
+                Kind::Defined(&SELECTOR),
+                "the atoms; not written: all of them",
+            ),
+        ],
+        example: "{ \"of\": { \"fragment_of\": \"N1\" } }",
+    },
+    QueryKind {
+        name: "dipole",
+        about: "The dipole moment of the whole world.",
+        answer: "the dipole moment and its size, in D",
+        answer_kind: Kind::Object(electron_queries::DIPOLE),
+        fields: &[named(&["dipole"])],
+        example: "{}",
+    },
+    QueryKind {
         name: "energy",
         about: "The energy of the world.",
         answer: "the energies, in Eh",
@@ -898,6 +1009,18 @@ impl Query {
             <[Selector; 2]>::try_from(atoms)
                 .map_err(|_| Error::selector(format!("{path} takes two atoms: [a, b]")))
         };
+        let which_level = |written: &Value, path: &str| -> Result<WhichLevel> {
+            if let Some(number) = written.as_u64() {
+                return Ok(WhichLevel::Number(number as usize));
+            }
+            match written.as_str() {
+                Some("homo") => Ok(WhichLevel::Homo),
+                Some("lumo") => Ok(WhichLevel::Lumo),
+                _ => Err(Error::selector(format!(
+                    "{path} takes the number of a level, or \"homo\" or \"lumo\", not {written}"
+                ))),
+            }
+        };
         let four_points = |written: &Value, path: &str| -> Result<[PointSpec; 4]> {
             let points: Vec<PointSpec> = serde_json::from_value(written.clone())
                 .map_err(|error| Error::selector(format!("{path}: {error}")))?;
@@ -948,6 +1071,18 @@ impl Query {
                 Query::Charges(chosen.unwrap_or(Selector::All))
             }
             "part" => Query::Part(fields.required("of")?),
+            "levels" => Query::Levels,
+            "orbital" => Query::Orbital(fields.required_with("level", which_level)?),
+            "bond_order" => {
+                let [first, second] = fields.required_with("between", pair_of_atoms)?;
+                Query::BondOrder(first, second)
+            }
+            "bond_orders" => Query::BondOrders(fields.optional("of")?),
+            "spins" => {
+                let chosen: Option<Selector> = fields.optional("of")?;
+                Query::Spins(chosen.unwrap_or(Selector::All))
+            }
+            "dipole" => Query::Dipole,
             "energy" => Query::Energy,
             "temperature" => Query::Temperature,
             "model" => Query::Model,
@@ -1022,6 +1157,13 @@ pub enum Found {
     Collision(Collision),
     Charges(ByAtom<f64>),
     Part(PartState),
+    Levels(LevelsFound),
+    Orbital(OrbitalFound),
+    /// A plain number: a bond order.
+    Number(f64),
+    BondOrders(Vec<BondOrderOfPair>),
+    Spins(ByAtom<f64>),
+    Dipole(DipoleFound),
     Axis(AxisFound),
     Energies(Energies),
     World(WorldDescription),
@@ -1273,6 +1415,53 @@ pub fn ask(
             ))
         }
         Query::Part(selector) => answer_part(world, &reading, side, selector),
+        Query::Levels => {
+            let found = electron_queries::levels(world, side)?;
+            Ok(Answer::with_rule(
+                Found::Levels(found),
+                electron_queries::LEVELS_RULE,
+            ))
+        }
+        Query::Orbital(which) => {
+            let found = electron_queries::orbital(world, side, *which)?;
+            let rule = electron_queries::orbital_rule();
+            Ok(Answer::with_rule(Found::Orbital(found), &rule))
+        }
+        Query::BondOrder(first, second) => {
+            let first = resolve_one(world, &reading, first)?;
+            let second = resolve_one(world, &reading, second)?;
+            let order = electron_queries::bond_order(world, side, first, second)?;
+            Ok(Answer::with_rule(
+                Found::Number(order),
+                electron_queries::BOND_ORDER_RULE,
+            ))
+        }
+        Query::BondOrders(selector) => {
+            let touching = match selector {
+                Some(selector) => Some(resolve(world, &reading, selector)?),
+                None => None,
+            };
+            let found = electron_queries::bond_orders(world, side, touching.as_deref())?;
+            Ok(Answer::with_rule(
+                Found::BondOrders(found),
+                electron_queries::BOND_ORDERS_RULE,
+            ))
+        }
+        Query::Spins(selector) => {
+            let chosen = resolve(world, &reading, selector)?;
+            let found = electron_queries::spins(world, side, &chosen)?;
+            Ok(Answer::with_rule(
+                Found::Spins(found),
+                electron_queries::SPINS_RULE,
+            ))
+        }
+        Query::Dipole => {
+            let found = electron_queries::dipole(world, side)?;
+            Ok(Answer::with_rule(
+                Found::Dipole(found),
+                electron_queries::DIPOLE_RULE,
+            ))
+        }
         Query::Energy => answer_energy(world, calculation, side),
         Query::World => Ok(Answer::plain(Found::World(describe_world(world)))),
         Query::Model => Ok(Answer::plain(Found::Model(Box::new(world.model.clone())))),
@@ -1530,15 +1719,15 @@ fn answer_contacts(
 
 /// A calculation on some atoms of the world, with a charge and spin of their own, that leaves
 /// the run alone.
-fn compute_on_the_side(
+pub(crate) fn compute_on_the_side(
     world: &World,
     side: &mut SideCalculations,
     atoms: &[usize],
     charge: i64,
     unpaired: Option<i64>,
-    want_spins: bool,
-) -> Result<Computed> {
-    side.of_atoms(world, atoms, charge, unpaired, want_spins)
+    want_orbitals: bool,
+) -> Result<Arc<Computed>> {
+    side.of_atoms(world, atoms, charge, unpaired, want_orbitals)
         .map_err(|failure| Error::calculator(format!("the calculator failed: {}", failure.message)))
 }
 
@@ -1552,7 +1741,7 @@ pub struct PartState {
 /// What the parts of some atoms are, read from one calculation of all of them together.
 struct PartsReading {
     /// The calculation of all the atoms of the parts together.
-    together: Computed,
+    together: Arc<Computed>,
     /// The atoms of that calculation, in its order.
     atoms: Vec<usize>,
     parts: Vec<PartState>,
@@ -1579,21 +1768,23 @@ pub fn states_of_parts(
     world: &World,
     side: &mut SideCalculations,
     parts: &[&[usize]],
-) -> Result<(Vec<PartState>, Computed)> {
+) -> Result<(Vec<PartState>, Arc<Computed>)> {
     let everyone = world.present_indices();
     // Where the unpaired electrons of the world sit is asked only if it has any: telling
-    // the spins costs the calculator more.
-    let want_spins = world.unpaired > 0;
+    // the orbitals, which the spins are read from, costs the calculator more.
+    let want_orbitals = world.unpaired > 0;
     let whole_world = compute_on_the_side(
         world,
         side,
         &everyone,
         world.charge,
         Some(world.unpaired),
-        want_spins,
+        want_orbitals,
     )?;
+    let electrons = whole_world.electrons.as_ref();
+    let spins_in_the_world = electrons.map(|electrons| electrons.spins_of_atoms());
     let spin_in_the_world = |part: &[usize]| -> Option<f64> {
-        let spins = whole_world.spins.as_ref()?;
+        let spins = spins_in_the_world.as_ref()?;
         let on_the_part = everyone.iter().zip(spins);
         let on_the_part = on_the_part.filter(|(atom, _)| part.contains(atom));
         Some(on_the_part.map(|(_, spin)| spin).sum())
@@ -2179,6 +2370,14 @@ mod tests {
             json!({ "query": "collision", "of": { "fragment_of": "N1" }, "with": { "fragment_of": "B1" } }),
             json!({ "query": "charges" }),
             json!({ "query": "part", "of": { "fragment_of": "B1" } }),
+            json!({ "query": "levels" }),
+            json!({ "query": "orbital", "level": 3 }),
+            json!({ "query": "orbital", "level": "lumo" }),
+            json!({ "query": "bond_order", "between": ["N1", "B1"] }),
+            json!({ "query": "bond_orders" }),
+            json!({ "query": "bond_orders", "of": "N1" }),
+            json!({ "query": "spins" }),
+            json!({ "query": "dipole" }),
             json!({ "query": "energy" }),
             json!({ "query": "temperature" }),
             json!({ "query": "model" }),

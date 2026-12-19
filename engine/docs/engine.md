@@ -22,8 +22,10 @@ chemist would ask (distances, contacts against van der Waals radii, interaction 
 whether a bond has formed) rather than handing out coordinates to be worked on.
 
 It is a framework for experiments, and it is meant to be useful on its own. The test for
-anything new is whether it belongs to setting up and running an experiment. Drawing orbitals
-and relaxing a geometry do not: they live beside the engine (`engine/page/`,
+anything new is whether it belongs to setting up and running an experiment. Asking what the
+electrons of the world are like does: the engine answers everything its calculator can tell,
+the levels and what each is made of, bond orders, spins, the dipole moment. Drawing an
+orbital and relaxing a geometry do not: they live beside the engine (`engine/page/`,
 `engine/relax/`), and the engine does not depend on them.
 
 ## Principles
@@ -57,8 +59,9 @@ is written with its unit. When the engine interprets, it names its rule.
 
 **Determinism.** The same scenario, the same parameters, the same journal of live actions and
 the same build give the same run, to the bit. The pace (pause, speed, steps per frame) and
-the viewers do not touch it: a run never computes orbitals, and whatever a viewer computes,
-it computes with a calculator of its own. The page computes every picture from scratch, from
+the viewers do not touch it: a step of a run never computes orbitals, a question that needs
+them is answered by the side calculator, and whatever a viewer computes, it computes with a
+calculator of its own. The page computes every picture from scratch, from
 its frame alone, so that a picture does not depend on the pictures before it either.
 
 **The energy must agree with the forces.** Over a step the energy changes by the work the
@@ -78,6 +81,16 @@ is kept with what it was made for, and the next question that needs the same cal
 takes it: the charges of two atoms, asked one after the other, cost one calculation of the
 world. It holds as long as the atoms it was made for are in the world, where they were. An
 answer is the same to the last digit whether its calculation was kept or made for it.
+
+**The electrons are asked about as one solution.** The levels, what a level is made of, the
+bond orders, the spins and the dipole moment are all read from one calculation of the whole
+world with its orbitals, made from scratch: an answer about the electrons never mixes two
+solutions, and never depends on the road the run took. The charges of the atoms have a
+calculation of their own, without the orbitals, which is cheaper and comes to the same
+charges with other last digits. They are the levels of the calculator's model: with GFN2-xTB
+their order and what they are made of mean something, their energies are rough, most of all
+those of the empty levels, and sharing a level out among atoms (Mulliken) is a way of
+counting, not something that can be measured.
 
 **A frame is complete.** It says the atoms, the charge of the world, its unpaired electrons
 and the calculator with its settings. A viewer can compute what it draws from a frame alone,

@@ -1422,6 +1422,7 @@ number where an amount is wanted is refused.
 - velocity: `A_fs`, `A_ps`, `au`
 - force: `kcal_mol_A`, `Eh_bohr`
 - stiffness: `kcal_mol_A2`, `Eh_bohr2`
+- dipole moment: `D`, `e_bohr`
 
 A position is a length whose amount is `[x, y, z]`.
 
@@ -1435,7 +1436,7 @@ in `Eh`.",
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::integrate::tests::Springs;
+    use crate::electron_queries::tests::SpringsWithOrbitals;
     use crate::model::tests::example_model_json;
     use crate::quantity::written::{angstrom, fs, kcal_mol, kelvin};
     use crate::scenario::tests::two_hydrogens;
@@ -1474,7 +1475,8 @@ mod tests {
     }
 
     fn engine() -> Engine {
-        crate::session::tests::engine_on(|| Box::new(Springs::new()))
+        // Springs that tell orbitals too, so that every kind of query has an answer.
+        crate::session::tests::engine_on(|| Box::new(SpringsWithOrbitals::new()))
     }
 
     fn session() -> Session {

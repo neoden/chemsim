@@ -2,7 +2,8 @@
 //!
 //! The engine does not know how the electrons are solved. It hands a calculator the nuclei,
 //! the charge and the number of unpaired electrons, and takes back an energy, forces and
-//! atomic charges, and the spin on each atom when it is asked for.
+//! atomic charges, and, when it asks for the orbitals, the electrons in full: the levels and
+//! what they are made of, the bond orders, the dipole moment (see [`crate::electrons`]).
 //!
 //! Which calculator a world is computed with, and with what settings, the scenario says:
 //!
@@ -26,6 +27,7 @@ use std::sync::Arc;
 use serde_json::{Map, Value};
 
 use crate::calculations::SideCalculations;
+use crate::electrons::Electrons;
 use crate::error::Result;
 use crate::fields::Fields;
 use crate::shape::Field;
@@ -77,10 +79,10 @@ pub struct Request {
     /// Start from scratch rather than from what this calculator computed before, so that the
     /// answer does not depend on its history.
     pub fresh: bool,
-    /// Say the spin on each atom too. A run never asks: a calculator may take another road
-    /// to the same answer when it must tell the spins, which costs more and leaves other
-    /// last digits in the forces.
-    pub spins: bool,
+    /// Tell the electrons in full: the orbitals and what goes with them. A run never asks:
+    /// a calculator may take another road to the same answer when it must tell the
+    /// orbitals, which costs more and leaves other last digits in the forces.
+    pub orbitals: bool,
 }
 
 /// What a calculator found.
@@ -92,10 +94,10 @@ pub struct Computed {
     pub forces: Vec<Vec3>,
     /// The charges of the atoms (Mulliken).
     pub charges: Vec<f64>,
-    /// The spin on each atom: how many more of its electrons have spin up than spin down
-    /// (Mulliken). They add up to the unpaired electrons of the whole. `None`: the request
-    /// did not ask, or the calculator cannot tell.
-    pub spins: Option<Vec<f64>>,
+    /// The electrons in full: the levels and what they are made of, the bond orders, the
+    /// dipole moment. `None`: the request did not ask for the orbitals, or the calculator
+    /// cannot tell them.
+    pub electrons: Option<Electrons>,
 }
 
 /// A calculation that gave no result.

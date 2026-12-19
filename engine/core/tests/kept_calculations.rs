@@ -86,7 +86,15 @@ fn questions() -> Vec<Value> {
         json!({ "query": "part", "of": borane }),
         json!({ "query": "charges", "of": borane }),
         json!({ "query": "energy" }),
+        // The questions that need the orbitals share another calculation of the world.
+        json!({ "query": "levels" }),
+        json!({ "query": "orbital", "level": "homo" }),
+        json!({ "query": "bond_orders" }),
+        json!({ "query": "bond_order", "between": ["N1", "B1"] }),
+        json!({ "query": "spins" }),
+        json!({ "query": "dipole" }),
         // The same again, in another order: by now all of it is kept.
+        json!({ "query": "orbital", "level": "lumo" }),
         json!({ "query": "interaction", "of": borane, "with": ammonia }),
         json!({ "query": "interaction", "of": ammonia, "with": borane }),
         json!({ "query": "charges", "of": "N1" }),

@@ -6,7 +6,7 @@
 //! a charge and a number of unpaired electrons of their own. The side calculator makes it,
 //! always from scratch, so that it leaves the run alone and depends on nothing but what was
 //! asked: which atoms, where they are, the charge, the unpaired electrons, and whether the
-//! spins are wanted.
+//! orbitals are wanted.
 //!
 //! That is why it can be kept. What was computed stays here with what it was computed for,
 //! and a question that needs the same calculation again takes it from here. It holds as long
@@ -18,6 +18,8 @@
 //! **Keeping is not seen.** An answer is the same, to the last digit, whether its calculation
 //! was kept or made for it. Only the time it takes differs.
 
+use std::sync::Arc;
+
 use crate::calculator::{Calculator, Computed, Failure, Request};
 use crate::integrate::{request_for, RequestOptions};
 use crate::world::World;
@@ -28,7 +30,9 @@ struct Kept {
     atoms: Vec<usize>,
     /// What the calculator was asked. That is all it read.
     request: Request,
-    computed: Computed,
+    /// What it found. Everyone who needs it reads the same one: with the orbitals it is
+    /// large, and is not copied for each.
+    computed: Arc<Computed>,
 }
 
 impl Kept {
@@ -79,8 +83,8 @@ impl SideCalculations {
         atoms: &[usize],
         charge: i64,
         unpaired: Option<i64>,
-        want_spins: bool,
-    ) -> Result<Computed, Failure> {
+        want_orbitals: bool,
+    ) -> Result<Arc<Computed>, Failure> {
         self.kept.retain(|kept| kept.still_holds(world));
 
         let request = request_for(
@@ -90,19 +94,19 @@ impl SideCalculations {
                 charge,
                 unpaired,
                 fresh: true,
-                spins: want_spins,
+                orbitals: want_orbitals,
             },
         );
         let asked_before = self.kept.iter().find(|kept| kept.request == request);
         if let Some(kept) = asked_before {
-            return Ok(kept.computed.clone());
+            return Ok(Arc::clone(&kept.computed));
         }
 
-        let computed = self.calculator.compute(&request)?;
+        let computed = Arc::new(self.calculator.compute(&request)?);
         self.kept.push(Kept {
             atoms: atoms.to_vec(),
             request,
-            computed: computed.clone(),
+            computed: Arc::clone(&computed),
         });
         Ok(computed)
     }
@@ -123,7 +127,6 @@ mod tests {
     use crate::select::tests::ammonia_and_borane;
     use serde_json::{json, Value};
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Arc;
 
     /// Springs that count the calculations they are asked for.
     struct CountedSprings {
@@ -257,7 +260,7 @@ mod tests {
     }
 
     #[test]
-    fn another_charge_or_spin_is_another_calculation() {
+    fn another_charge_or_spin_is_another_calculation_and_so_is_one_with_the_orbitals() {
         let world = ammonia_and_borane();
         let (mut calculators, asked) = counted_calculators(false);
         let asked_so_far = || asked.load(Ordering::SeqCst);
@@ -267,7 +270,8 @@ mod tests {
         side.of_atoms(&world, &everyone, 0, Some(0), false).unwrap();
         side.of_atoms(&world, &everyone, 1, Some(1), false).unwrap();
         side.of_atoms(&world, &everyone, 0, None, false).unwrap();
-        // With the spins a calculator may take another road: it is not the same calculation.
+        // With the orbitals a calculator may take another road: it is not the same
+        // calculation.
         side.of_atoms(&world, &everyone, 0, Some(0), true).unwrap();
         assert_eq!(asked_so_far(), 4);
 
