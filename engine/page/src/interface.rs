@@ -254,8 +254,7 @@ pub extern "C" fn numbers_len() -> usize {
 /// [`relaxation_state`]: a molecule that cannot be computed where it is has failed already.
 ///
 /// `largest_force`: the molecule is at its minimum when no component of the force on any
-/// atom is larger, in hartree per bohr. `keep_orbitals` not zero: keep the orbitals at
-/// every step, for [`relax_electrons`].
+/// atom is larger, in hartree per bohr.
 ///
 /// # Safety
 /// As for [`electrons_compute`].
@@ -270,14 +269,12 @@ pub unsafe extern "C" fn relax_start(
     calculator_length: usize,
     largest_force: f64,
     max_steps: u32,
-    keep_orbitals: i32,
 ) -> i32 {
     let molecule = molecule_at(atomic_numbers, atom_count, positions, charge, unpaired);
     let calculator = text_at(calculator, calculator_length);
     let limits = RelaxationLimits {
         largest_force,
         max_steps: max_steps as usize,
-        keep_orbitals: keep_orbitals != 0,
     };
     with_loaded(|loaded| {
         let state = loaded
@@ -299,13 +296,6 @@ pub extern "C" fn relax_step() -> i32 {
 #[no_mangle]
 pub extern "C" fn relax_read() -> i32 {
     with_loaded(|loaded| leave_numbers(loaded, |module| module.relaxation_numbers()))
-}
-
-/// Leaves the electronic structure of the geometry the relaxation has reached in the
-/// numbers, as [`electrons_compute`] does. Returns a [`status`].
-#[no_mangle]
-pub extern "C" fn relax_electrons() -> i32 {
-    with_loaded(|loaded| leave_numbers(loaded, |module| module.relaxation_electrons()))
 }
 
 /// Lets go of the relaxation.

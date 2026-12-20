@@ -16,9 +16,9 @@
 //! |---|---|
 //! | 0 | the energy |
 //! | 1 | the number of atoms |
-//! | 2 | the number of functions, 0 when the orbitals were not kept |
+//! | 2 | the number of functions |
 //! | 3 | the number of orbitals |
-//! | 4 | the number of shells, 0 when the orbitals were not kept |
+//! | 4 | the number of shells |
 //! | 5 | how many iterations the electrons took |
 //!
 //! Then, one after another:
@@ -41,7 +41,8 @@
 //! **x, y, z**, five for d in the order xy, yz, z², xz, x²−y². (axtb itself has its p
 //! functions as y, z, x; they are put in order here.)
 
-use axtb::SinglePoint;
+use axtb::method::Want;
+use axtb::{Method, SinglePoint};
 use chemsim_engine::axtb_calculator::AxtbSettings;
 
 use crate::molecule::Molecule;
@@ -97,19 +98,17 @@ impl Electrons {
         fresh: bool,
     ) -> Result<SinglePoint, Failure> {
         let calculator = self.calculator_for(molecule, settings)?;
-        calculator.options.scf.keep_orbitals = true;
         if fresh {
-            calculator.reset_guess();
+            calculator.reset_wavefunction();
         }
 
-        let with_gradient = false;
-        let mut found = calculator.singlepoint(&molecule.positions, with_gradient);
-        if found.is_err() {
-            // The iterations started from the electrons of the geometry before and did not
-            // settle. One more attempt from scratch.
-            calculator.reset_guess();
-            found = calculator.singlepoint(&molecule.positions, with_gradient);
-        }
+        // When the iterations started from the electrons of the geometry before do not
+        // settle, axtb itself makes one more attempt from scratch.
+        let want = Want {
+            orbitals: true,
+            ..Want::ENERGY
+        };
+        let found = calculator.singlepoint(&molecule.positions, &want);
         found.map_err(|error| {
             // Iterations that blow up numerically are iterations that do not settle.
             let did_not_converge = matches!(
@@ -165,28 +164,24 @@ impl Electrons {
     }
 }
 
-/// What axtb found, as the flat list of numbers described at the top of this file.
-///
-/// Without the orbitals (a calculation that did not keep them) the list has the energies and
-/// occupations of the orbitals and no coefficients or shells.
+/// What axtb found in a calculation asked for the orbitals, as the flat list of numbers
+/// described at the top of this file.
 pub fn as_numbers(found: &SinglePoint) -> Result<Vec<f64>, String> {
-    let atom_count = found.qat.len();
+    let Some(electronic) = &found.electronic else {
+        return Err("the calculator found no electrons".to_string());
+    };
+    let atom_count = found.charges.len();
     let mut numbers = vec![0.0; HEADER];
     numbers[0] = found.energy;
     numbers[1] = atom_count as f64;
-    numbers[5] = found.iterations as f64;
+    numbers[5] = electronic.scf.iterations as f64;
 
-    numbers.extend(&found.qat);
-    numbers.extend(found.dpat.iter().flatten());
-    numbers.extend(found.qpat.iter().flatten());
+    numbers.extend(&found.charges);
+    numbers.extend(electronic.atomic_dipoles.iter().flatten());
+    numbers.extend(electronic.atomic_quadrupoles.iter().flatten());
 
-    let Some(orbitals) = &found.orbitals else {
-        numbers[3] = found.orbital_energies.len() as f64;
-        numbers.extend(&found.orbital_energies);
-        numbers.extend(&found.occupations);
-        // Without the orbitals axtb does not say which spin the electrons have: half each.
-        numbers.extend(found.occupations.iter().map(|both| 0.5 * both));
-        return Ok(numbers);
+    let Some(orbitals) = &electronic.orbitals else {
+        return Err("the calculator did not keep the orbitals".to_string());
     };
 
     // A closed shell comes as one set of orbitals holding 0 to 2 electrons each. An open
@@ -462,9 +457,10 @@ pub(crate) mod tests {
         let first = electrons.compute(&molecule, &settings(), false).unwrap();
         let second = electrons.compute(&molecule, &settings(), false).unwrap();
         let fresh = electrons.compute(&molecule, &settings(), true).unwrap();
-        assert_eq!(first.guess, fresh.guess);
-        assert_eq!(second.guess, "previous");
-        assert_ne!(fresh.guess, "previous");
+        let started_from = |found: &SinglePoint| found.scf().unwrap().start;
+        assert_eq!(started_from(&first), started_from(&fresh));
+        assert_eq!(started_from(&second), "previous");
+        assert_ne!(started_from(&fresh), "previous");
         assert!((second.energy - first.energy).abs() < 1e-8);
     }
 
@@ -493,8 +489,12 @@ pub(crate) mod tests {
             .unwrap();
         assert!(in_water.energy < in_vacuum.energy - 0.1);
         let highest_occupied = 3;
-        let level_in_water = in_water.orbital_energies[highest_occupied];
-        let level_in_vacuum = in_vacuum.orbital_energies[highest_occupied];
+        let level_of = |found: &SinglePoint| {
+            let levels = &found.electronic.as_ref().unwrap().levels;
+            levels[0].energies[highest_occupied]
+        };
+        let level_in_water = level_of(&in_water);
+        let level_in_vacuum = level_of(&in_vacuum);
         let raised_by = level_in_water - level_in_vacuum;
         assert!(raised_by > 0.1, "{raised_by} Eh");
     }

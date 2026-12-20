@@ -53,7 +53,6 @@ export async function openCalculator() {
       const asked = {
         largestForce: limits.largestForce ?? 5e-5,
         maxSteps: limits.maxSteps ?? 600,
-        keepOrbitals: false,
       };
       let answer = module.startRelaxation(moleculeOf(request), calculatorOf(request), asked);
       while (answer.state === 'going') answer = module.stepRelaxation();

@@ -131,10 +131,19 @@ try {
 
   // ---- relaxation and keeping the result
   const rough = s.result.energy;
+  // how many times the renderer is given a cloud while the molecule relaxes
+  let cloudsGiven = 0;
+  const realSetScene = c.renderer.setScene.bind(c.renderer);
+  c.renderer.setScene = (...args) => {
+    cloudsGiven += 1;
+    return realSetScene(...args);
+  };
   $('edit-relax').click();
   note('“Relax” starts and the button turns into “Stop”', ed.busy() && $('edit-relax').textContent === 'Stop');
   await until(() => !ed.busy());
   await shown();
+  c.renderer.setScene = realSetScene;
+  note(`on its way the molecule is shown as its skeleton alone: its cloud is computed once, where it stops (${cloudsGiven} computed)`, cloudsGiven === 1);
   const lib = (await (await fetch('/app/src/library.json')).json()).molecules.find((m) => m.key === 'h2co');
   note(`relaxed: the energy went from ${rough.toFixed(5)} to ${s.result.energy.toFixed(6)} Eh, the library's formaldehyde has ${lib.energy.toFixed(6)}`, s.result.energy < rough && Math.abs(s.result.energy - lib.energy) < 2e-5 && /Relaxed/.test(status().textContent));
   await report('editor-3-relaxed.png', c.snapshot());

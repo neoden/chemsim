@@ -12,7 +12,7 @@
 //! let charge = 0.0;
 //! let unpaired = None;
 //! let calculator = axtb::Calculator::new(
-//!     axtb::Method::Gfn2,
+//!     axtb::Hamiltonian::Gfn2,
 //!     &atomic_numbers,
 //!     &positions,
 //!     charge,

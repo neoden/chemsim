@@ -118,18 +118,29 @@ export function createEditMode(app) {
     history.push(mol); mol = future.pop(); relaxed = false; hover = { atom: -1, bond: -1 }; show();
   }
 
-  // ---- relaxation: the engine takes the nuclei downhill, frame by frame
+  // ---- relaxation: the engine takes the nuclei downhill, frame by frame. On the way the
+  // molecule is shown as its skeleton alone; its electrons are computed where it stops.
   function endRelax(job, changed) {
     busy = null;
     if (changed) { history.push(job.before); future = []; }
     refreshBar();
+  }
+  // The electrons of the geometry a relaxation stopped in, if it moved the molecule at all.
+  // Resolves with true when they are on show.
+  async function showWhereItStopped(job) {
+    if (!job.moved) {
+      return state.result !== null;
+    }
+    return app.show(sceneNow(), { follow: true });
   }
   function relax() {
     if (busy) { // the button reads "Stop" now
       const job = busy;
       app.engine.relax('stop');
       endRelax(job, job.moved);
-      hint();
+      showWhereItStopped(job).then((shown) => {
+        if (shown) hint();
+      });
       job.resolve(false);
       return Promise.resolve(false);
     }
@@ -141,21 +152,28 @@ export function createEditMode(app) {
       app.engine.relax('start', { session: busy.session, numbers: scene.numbers, positions: scene.positions, charge: mol.charge, etemp: state.settings.etemp, solvent: state.settings.solvent, unpaired: state.unpaired });
     });
   }
-  app.engine.onRelax = (f) => {
+  app.engine.onRelax = async (f) => {
     const job = busy;
     if (!job || (f.session !== job.session && !f.fatal)) return;
-    if (f.positions && f.result) {
+    if (f.positions && f.steps > 0) {
       mol = { ...mol, positions: Array.from(f.positions) };
       job.moved = true;
-      f.result.ms = 0;
-      app.show(sceneNow(), { result: f.result, follow: true });
+      app.showSkeleton(sceneNow());
     }
     if (!f.done) { app.setStatus(`Relaxing… step ${f.steps}, largest force ${f.gmax.toExponential(1)} Eh/bohr.`); return; }
     endRelax(job, job.moved);
-    if (f.error) app.setStatus(`The relaxation stopped: the electronic problem cannot be solved for this structure (${f.error}). Undo the last change or move the atoms apart.`, true);
-    else if (!f.converged) app.setStatus(`Stopped after ${f.steps} steps, not fully relaxed yet. Press “Relax” again to go on.`);
-    else { relaxed = true; app.setStatus(`Relaxed in ${f.steps} steps.`); }
-    job.resolve(!f.error);
+    const shown = await showWhereItStopped(job);
+    if (f.error) {
+      app.setStatus(`The relaxation stopped: the electronic problem cannot be solved for this structure (${f.error}). Undo the last change or move the atoms apart.`, true);
+    } else if (!shown) {
+      // The page has said why the electrons of this geometry are not on show.
+    } else if (!f.converged) {
+      app.setStatus(`Stopped after ${f.steps} steps, not fully relaxed yet. Press “Relax” again to go on.`);
+    } else {
+      relaxed = true;
+      app.setStatus(`Relaxed in ${f.steps} steps.`);
+    }
+    job.resolve(!f.error && shown);
   };
 
   // ---- into the editor and out of it: with what is in the scene, with methane (fresh), or

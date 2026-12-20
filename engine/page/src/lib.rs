@@ -12,7 +12,9 @@
 //!    ([`Module::electronic_structure`], the layout is in [`electrons`]). Straight from axtb,
 //!    without a world.
 //! 3. **Relaxation.** Start one for a molecule, take a step, read the geometry it has
-//!    reached ([`Module::start_relaxation`] and what follows it).
+//!    reached ([`Module::start_relaxation`] and what follows it). The electrons of a
+//!    geometry on the way are not given: whoever wants those of the geometry reached asks
+//!    for its electronic structure.
 //!
 //! The electronic structure and the relaxation are computed with the calculator of a frame
 //! of the engine, read by the engine's own reader ([`settings`]) and made into an axtb
@@ -61,8 +63,6 @@ pub struct RelaxationLimits {
     pub largest_force: f64,
     /// The relaxation gives up after this many steps.
     pub max_steps: usize,
-    /// Keep the orbitals at every step, for whoever draws the molecule on its way.
-    pub keep_orbitals: bool,
 }
 
 impl Module {
@@ -146,10 +146,7 @@ impl Module {
             molecule.unpaired,
         );
         let relaxation = match made {
-            Ok(mut calculator) => {
-                calculator.options.scf.keep_orbitals = limits.keep_orbitals;
-                Relaxation::start(calculator, &molecule.positions, &how_far)
-            }
+            Ok(calculator) => Relaxation::start(calculator, &molecule.positions, &how_far),
             Err(error) => Relaxation::that_could_not_start(&molecule.positions, error.to_string()),
         };
         let state = relaxation.state().clone();
@@ -187,19 +184,6 @@ impl Module {
         ];
         numbers.extend(positions.iter().flatten());
         Ok(numbers)
-    }
-
-    /// The electronic structure of the geometry the relaxation has reached, as the flat
-    /// list of numbers described in [`electrons`]. It was computed on the way: this costs
-    /// nothing. The orbitals are there if the relaxation was asked to keep them.
-    pub fn relaxation_electrons(&self) -> Result<Vec<f64>, String> {
-        let Some(relaxation) = &self.relaxation else {
-            return Err(NOTHING_IS_RELAXED.to_string());
-        };
-        let Some(found) = relaxation.electrons() else {
-            return Err("the molecule could not be computed where it started".to_string());
-        };
-        as_numbers(found)
     }
 }
 
@@ -403,7 +387,6 @@ mod tests {
         let limits = RelaxationLimits {
             largest_force: 5e-5,
             max_steps: 600,
-            keep_orbitals: true,
         };
         let molecule = ammonia_and_borane();
         let state = module.start_relaxation(&molecule, &gfn2_xtb(), limits);
@@ -419,27 +402,14 @@ mod tests {
         while state == State::Going {
             state = module.step_relaxation();
             steps += 1;
-            // What the page draws between two steps is there.
-            let drawn = unpack(&module.relaxation_electrons().unwrap());
-            assert_eq!(drawn.function_count, 14);
+            // Where it is can be read between two steps.
+            assert_eq!(module.relaxation_numbers().unwrap()[0], steps as f64);
         }
         assert_eq!(state, State::Converged);
         let at_end = module.relaxation_numbers().unwrap();
         assert_eq!(at_end[0], steps as f64);
         assert!(at_end[1] < at_start[1], "the energy went down");
         assert!(at_end[2] < limits.largest_force);
-
-        // Without the orbitals the numbers have the energies of the orbitals and no
-        // coefficients.
-        let limits = RelaxationLimits {
-            keep_orbitals: false,
-            ..limits
-        };
-        module.start_relaxation(&molecule, &gfn2_xtb(), limits);
-        let drawn = unpack(&module.relaxation_electrons().unwrap());
-        assert_eq!(drawn.function_count, 0);
-        assert_eq!(drawn.orbital_count, 14);
-        assert_eq!(drawn.charges.len(), 8);
 
         module.stop_relaxation();
         assert!(module.relaxation_numbers().is_err());
@@ -461,7 +431,6 @@ mod tests {
         let limits = RelaxationLimits {
             largest_force: 5e-5,
             max_steps: 600,
-            keep_orbitals: false,
         };
         let molecule = ammonia_and_borane();
         let mut module = Module::new();
@@ -511,7 +480,6 @@ mod tests {
         let limits = RelaxationLimits {
             largest_force: 5e-5,
             max_steps: 600,
-            keep_orbitals: false,
         };
         let springs = json!({ "name": "springs", "settings": {} }).to_string();
         let state = module.start_relaxation(&ammonia_and_borane(), &springs, limits);
@@ -524,6 +492,5 @@ mod tests {
         // It is there to be read: the atoms where they were.
         let numbers = module.relaxation_numbers().unwrap();
         assert_eq!(numbers[4..7], impossible.positions[0]);
-        assert!(module.relaxation_electrons().is_err());
     }
 }

@@ -40,12 +40,12 @@
 //! reach one of them and miss another.
 //!
 //! axtb keeps one calculator per molecule (its atoms, charge and spin) and starts each
-//! calculation from the electrons of the one before. This wrapper makes a new axtb calculator
-//! whenever the molecule changes, and tries once more from scratch when a calculation fails:
-//! the iterations sometimes do not settle from the previous geometry's electrons and do from
-//! a fresh start.
+//! calculation from the electrons of the one before. When the iterations do not settle from
+//! those, axtb itself tries once more from scratch. This wrapper makes a new axtb calculator
+//! whenever the molecule changes.
 
-use axtb::{Method, Options, ReferenceState, SolvationModel, SolvationSpec};
+use axtb::method::{ScfData, Want, Wavefunction, WavefunctionData};
+use axtb::{Hamiltonian, Method, Options, ReferenceState, SolvationModel, SolvationSpec};
 use serde_json::Value;
 
 use axtb::param::gfn2_data::PRINCIPAL_QUANTUM_NUMBER;
@@ -235,8 +235,8 @@ impl AxtbSettings {
     /// bohr), its charge and its unpaired electrons (`None`: the lowest their number allows).
     ///
     /// The one place where the settings of a world become axtb's. A calculator made here
-    /// has them all; what a single calculation asks for beyond them (to keep the orbitals)
-    /// is set on it afterwards, in `options.scf`.
+    /// has them all; what a single calculation asks for beyond them (the orbitals) is said
+    /// with that calculation.
     pub fn calculator_of(
         &self,
         atomic_numbers: &[usize],
@@ -246,11 +246,11 @@ impl AxtbSettings {
     ) -> std::result::Result<axtb::Calculator, axtb::Error> {
         let mut options = Options::default();
         // One thread: the same arithmetic in the same order on every machine.
-        options.scf.threads = 1;
+        options.threads = 1;
         // The medium is part of the method: axtb fixes it when the calculator is made.
         options.solvation = self.solvent.map(|solvent| solvent.in_axtb());
         let mut calculator = axtb::Calculator::new(
-            Method::Gfn2,
+            Hamiltonian::Gfn2,
             atomic_numbers,
             positions,
             charge as f64,
@@ -260,7 +260,7 @@ impl AxtbSettings {
         // How the electrons are solved is set once the calculator is made, so that axtb
         // sets the method up (its functions and integrals) at its own accuracy and these
         // settings touch the iterations alone.
-        calculator.options.scf.etemp = self.electronic_temperature_kelvin;
+        calculator.options.scf.etemp = Some(self.electronic_temperature_kelvin);
         calculator.options.scf.accuracy = self.accuracy;
         Ok(calculator)
     }
@@ -355,24 +355,19 @@ impl AxtbCalculator {
 impl Calculator for AxtbCalculator {
     fn compute(&mut self, request: &Request) -> std::result::Result<Computed, Failure> {
         let calculator = self.calculator_for(request)?;
-        // Asked to keep the orbitals, axtb diagonalizes in full rather than for the occupied
-        // orbitals alone, which costs twice the time and leaves other last bits in the
-        // forces: a run never asks. The bond orders are worked out from the electrons once
-        // they are found, and change nothing else.
-        calculator.options.scf.keep_orbitals = request.orbitals;
-        calculator.options.scf.bond_orders = request.orbitals;
+        // The orbitals and the bond orders are worked out from the electrons once they are
+        // found: asking for them takes time and changes nothing else. A run never asks.
+        let want = Want {
+            gradient: true,
+            orbitals: request.orbitals,
+            bond_orders: request.orbitals,
+            ..Want::ENERGY
+        };
         if request.fresh {
-            calculator.reset_guess();
+            calculator.reset_wavefunction();
         }
 
-        let with_forces = true;
-        let mut result = calculator.singlepoint(&request.positions, with_forces);
-        if result.is_err() {
-            calculator.reset_guess();
-            result = calculator.singlepoint(&request.positions, with_forces);
-        }
-
-        match result {
+        match calculator.singlepoint(&request.positions, &want) {
             Ok(found) => {
                 make_nothing_zero(calculator);
                 let electrons = if request.orbitals {
@@ -385,7 +380,7 @@ impl Calculator for AxtbCalculator {
                     energy: found.energy,
                     // The force is the downhill direction: minus the gradient of the energy.
                     forces: gradient.iter().map(|g| [-g[0], -g[1], -g[2]]).collect(),
-                    charges: found.qat,
+                    charges: found.charges,
                     electrons,
                 })
             }
@@ -415,17 +410,20 @@ const NOTHING: f64 = 1e-60;
 /// before found. Where a symmetry makes some of them zero (a lone atom has no dipole), they
 /// come out not as zero but as something tiny, and tinier with every calculation in a row:
 /// 1e-50, then 1e-52, and so on. Once they are too small for their squares to be numbers,
-/// axtb 0.1.2 answers with an atom that has no electrons. For a lone helium atom that is the
-/// eighteenth calculation in a row, and its energy is 3.56 hartree off: a run noticed that
-/// the energy did not follow the forces and started the electrons again, every eighteen
-/// steps.
+/// axtb (0.1.2, and 0.3.0 still) answers with an atom that has no electrons. For a lone
+/// helium atom that is the eighteenth calculation in a row, and its energy is 3.56 hartree
+/// off: a run noticed that the energy did not follow the forces and started the electrons
+/// again, every eighteen steps.
 ///
 /// Electrons that have nothing this small are left exactly as they are.
 fn make_nothing_zero(calculator: &mut axtb::Calculator) {
-    let Some(found) = calculator.guess() else {
+    let Some(found) = calculator.wavefunction() else {
         return;
     };
-    let mut electrons = found.clone();
+    let WavefunctionData::Scf(numbers_found) = found.data() else {
+        return;
+    };
+    let mut electrons: ScfData = numbers_found.clone();
     let mut changed = false;
     let mut zero_if_nothing = |number: &mut f64| {
         if *number != 0.0 && number.abs() < NOTHING {
@@ -433,30 +431,35 @@ fn make_nothing_zero(calculator: &mut axtb::Calculator) {
             changed = true;
         }
     };
-    electrons.qsh.iter_mut().for_each(&mut zero_if_nothing);
     electrons
-        .dpat
+        .shell_charges
+        .iter_mut()
+        .for_each(&mut zero_if_nothing);
+    electrons
+        .atomic_dipoles
         .iter_mut()
         .flatten()
         .for_each(&mut zero_if_nothing);
     electrons
-        .qpat
+        .atomic_quadrupoles
         .iter_mut()
         .flatten()
         .for_each(&mut zero_if_nothing);
     if changed {
+        let of_the_same_molecule = found.fingerprint().clone();
+        let cleaned = Wavefunction::new(of_the_same_molecule, WavefunctionData::Scf(electrons));
         calculator
-            .set_guess(electrons)
+            .set_history(Some(&cleaned))
             .expect("they are the electrons axtb found, with some numbers made zero");
     }
 }
 
 /// The electrons in full, as the engine takes them, from what axtb found with its orbitals.
 ///
-/// axtb gives the orbitals by their coefficients in its functions, and does not give how far
-/// the functions overlap. The orbitals say it themselves: they are orthonormal under the
-/// overlap, so the overlap is the inverse of the matrix of coefficients times its own
-/// transpose.
+/// axtb gives the orbitals by their coefficients in its functions. How far the functions
+/// overlap is not asked of it here: the orbitals say it themselves. They are orthonormal
+/// under the overlap, so the overlap is the inverse of the matrix of coefficients times its
+/// own transpose.
 fn electrons_of(
     found: &axtb::SinglePoint,
     atomic_numbers: &[usize],
@@ -465,11 +468,15 @@ fn electrons_of(
         message: format!("the orbitals cannot be told: {message}"),
         converged: true,
     };
-    let orbitals = found
+    let electronic = found
+        .electronic
+        .as_ref()
+        .ok_or_else(|| cannot_tell("axtb found no electrons"))?;
+    let orbitals = electronic
         .orbitals
         .as_ref()
         .ok_or_else(|| cannot_tell("axtb did not keep them"))?;
-    let bond_orders = found
+    let bond_orders = electronic
         .bond_orders
         .as_ref()
         .ok_or_else(|| cannot_tell("axtb did not work out the bond orders"))?;
@@ -777,16 +784,22 @@ mod tests {
                     Some(0),
                 )
                 .unwrap();
-            calculator.options.scf.keep_orbitals = true;
-            calculator.options.scf.bond_orders = bond_orders;
-            calculator.singlepoint(&request.positions, true).unwrap()
+            let want = Want {
+                gradient: true,
+                orbitals: true,
+                bond_orders,
+                ..Want::ENERGY
+            };
+            calculator.singlepoint(&request.positions, &want).unwrap()
         };
         let without = found_with(false);
         let with = found_with(true);
-        assert!(without.bond_orders.is_none() && with.bond_orders.is_some());
+        let electrons_without = without.electronic.unwrap();
+        let electrons_with = with.electronic.unwrap();
+        assert!(electrons_without.bond_orders.is_none() && electrons_with.bond_orders.is_some());
         assert_eq!(with.energy.to_bits(), without.energy.to_bits());
         assert_eq!(with.gradient, without.gradient);
-        assert_eq!(with.qat, without.qat);
-        assert_eq!(with.orbital_energies, without.orbital_energies);
+        assert_eq!(with.charges, without.charges);
+        assert_eq!(electrons_with.levels, electrons_without.levels);
     }
 }

@@ -111,12 +111,14 @@ check(module.readRelaxation() === null, 'nothing is relaxed before a relaxation 
 for (const key of ['h2o', 'o2', 'ch3coo-']) {
   const reference = relaxed.cases.find((item) => item.key === key);
   const start = { numbers: reference.atomic_numbers, positions: reference.start, charge: reference.charge, unpaired: reference.unpaired };
-  let { state } = module.startRelaxation(start, gfn2, { largestForce: 2e-5, maxSteps: 800, keepOrbitals: true });
+  let { state } = module.startRelaxation(start, gfn2, { largestForce: 2e-5, maxSteps: 800 });
   const atStart = module.readRelaxation();
-  let drawnEveryStep = true;
+  let readEveryStep = true;
+  let stepsTaken = 0;
   while (state === 'going') {
     state = module.stepRelaxation().state;
-    drawnEveryStep = drawnEveryStep && module.relaxationElectrons()?.nao > 0;
+    stepsTaken += 1;
+    readEveryStep = readEveryStep && module.readRelaxation()?.steps === stepsTaken;
   }
   const end = module.readRelaxation();
   let furthest = 0;
@@ -126,9 +128,9 @@ for (const key of ['h2o', 'o2', 'ch3coo-']) {
   check(atStart.steps === 0 && Math.abs(atStart.energy - reference.energy_at_start) < 1e-9, `${key}: the relaxation starts where the molecule is`);
   check(state === 'converged' && end.steps === reference.steps, `${key}: it arrives in the ${reference.steps} steps relax.js took`, `${state}, ${end.steps} steps`);
   check(Math.abs(end.energy - reference.energy) < 1e-8 && furthest < 1e-4, `${key}: at the same minimum`, `energy off by ${end.energy - reference.energy}, positions by ${furthest} bohr`);
-  check(drawnEveryStep, `${key}: the orbitals are there at every step`);
+  check(readEveryStep, `${key}: where it is can be read at every step`);
 }
-const failedStart = module.startRelaxation({ numbers: [1, 1], positions: [0, 0, 0, 1.4, 0, 0], charge: 0, unpaired: 3 }, gfn2, { largestForce: 2e-5, maxSteps: 10, keepOrbitals: false });
+const failedStart = module.startRelaxation({ numbers: [1, 1], positions: [0, 0, 0, 1.4, 0, 0], charge: 0, unpaired: 3 }, gfn2, { largestForce: 2e-5, maxSteps: 10 });
 check(failedStart.state === 'failed' && failedStart.error.length > 0, 'a molecule that cannot be relaxed has failed at the start, with its reason', JSON.stringify(failedStart));
 module.stopRelaxation();
 check(module.readRelaxation() === null, 'a stopped relaxation is gone');
@@ -162,7 +164,7 @@ const inBrine = module.electronicStructure(molecule, inSolvent('brine'));
 check(inBrine.ok === false && inBrine.error.startsWith('calculator.settings.solvent: one of acetone, '),
   'a solvent the engine does not have is refused with the names it has', JSON.stringify(inBrine));
 
-const relaxedInWater = module.startRelaxation(molecule, inSolvent('water'), { largestForce: 5e-5, maxSteps: 600, keepOrbitals: false });
+const relaxedInWater = module.startRelaxation(molecule, inSolvent('water'), { largestForce: 5e-5, maxSteps: 600 });
 check(relaxedInWater.state === 'going' && Math.abs(module.readRelaxation().energy - inWater.energy) < 1e-8,
   'a relaxation in water starts at the energy the picture in water has', `${module.readRelaxation()?.energy} against ${inWater.energy}`);
 module.stopRelaxation();

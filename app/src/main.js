@@ -429,31 +429,35 @@ const dynamics = createDynamicsPanel({ state, run: run.controls });
 
 // ---- the molecule editor (editmode.js): what it needs from the page
 let shows = 0;
-// The molecule under the editor's hands, with the cloud the engine gives for it (or the one
-// that came with a relaxation frame). The camera stays where it is and only backs off when
-// the molecule outgrows the view. A structure the engine cannot solve is shown without a
-// cloud: the skeleton alone. Resolves with true when the cloud is up to date.
-async function showEdited(scene, { result, follow } = {}) {
+// The electrons that were on show when a relaxation began to move the molecule
+// (showSkeleton). The orbital on show is found again among the ones computed where the
+// relaxation ends.
+let electronsBeforeTheSkeleton = null;
+
+// The molecule under the editor's hands, with the cloud the engine gives for it. The camera
+// stays where it is and only backs off when the molecule outgrows the view. A structure the
+// engine cannot solve is shown without a cloud: the skeleton alone. Resolves with true when
+// the cloud is up to date.
+async function showEdited(scene, { follow } = {}) {
   const seq = ++shows, n = scene.electrons;
   if ((state.unpaired - n) % 2 !== 0 || state.unpaired > n) state.unpaired = n % 2;
   state.molecule = scene;
   buildLabels();
   dirty = true;
-  let res = result;
-  if (!res) {
-    res = await engine.compute({ numbers: scene.numbers, positions: scene.positions, charge: scene.charge, etemp: state.settings.etemp, solvent: state.settings.solvent, unpaired: state.unpaired });
-    if (!res || seq !== shows) return false; // a newer state is on its way
-    if (!res.ok) {
-      state.result = null;
-      levels.clear();
-      buildInfo();
-      refreshMd();
-      setStatus(`${failure(res)}. The cloud is hidden until the structure can be calculated; the structure itself can still be edited.`, true);
-      dirty = true;
-      return false;
-    }
+  const res = await engine.compute({ numbers: scene.numbers, positions: scene.positions, charge: scene.charge, etemp: state.settings.etemp, solvent: state.settings.solvent, unpaired: state.unpaired });
+  if (!res || seq !== shows) return false; // a newer state is on its way
+  if (!res.ok) {
+    state.result = null;
+    levels.clear();
+    buildInfo();
+    refreshMd();
+    setStatus(`${failure(res)}. The cloud is hidden until the structure can be calculated; the structure itself can still be edited.`, true);
+    dirty = true;
+    return false;
   }
-  const prev = state.result, same = follow && prev && prev.nao === res.nao && prev.nmo === res.nmo;
+  const prev = state.result ?? electronsBeforeTheSkeleton;
+  electronsBeforeTheSkeleton = null;
+  const same = follow && prev && prev.nao === res.nao && prev.nmo === res.nmo;
   let orbital;
   if (same) orbital = followOrbitals(prev, res, overlapMatrix(res.shells, scene.positions), view.orbital);
   else { fixSigns(res); orbital = firstShown(res); }
@@ -476,10 +480,30 @@ async function showEdited(scene, { result, follow } = {}) {
   return true;
 }
 
+// The molecule under the editor's hands while a relaxation moves it: the skeleton alone.
+// The geometries on the way to the minimum are steps of a search, not states the molecule
+// goes through, and their electrons are not computed. The cloud, the levels and the numbers
+// come back with the next showEdited.
+function showSkeleton(scene) {
+  // A calculation still on its way is of an older geometry: its answer is dropped.
+  shows += 1;
+  if (state.result) {
+    electronsBeforeTheSkeleton = state.result;
+  }
+  state.molecule = scene;
+  state.result = null;
+  buildLabels();
+  levels.clear();
+  buildInfo();
+  refreshMd();
+  dirty = true;
+}
+
 const EDIT_LOCKS = '.bar .field, #edit-open, #edit-new, #find-open, #md-panel, #cut-panel';
 const edit = createEditMode({
   state, canvas, engine, setStatus, turnView,
   show: showEdited,
+  showSkeleton,
   camera: () => shownCamera,
   // everything, or (cloud: false) only the skeleton over a cloud that has not changed
   redraw: ({ cloud = true } = {}) => { if (cloud) dirty = true; else overlay = true; },

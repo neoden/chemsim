@@ -31,7 +31,7 @@ With the wall off, fragments fly away. The view follows the centre of what remai
 - Every atom arrives with its hydrogens; click a hydrogen to replace it with the selected element.
 - Drag from atom to atom to draw a bond; click a bond to make it double or triple.
 - The eraser removes atoms, bonds or single hydrogens (leaving a radical).
-- **Relax** moves the nuclei to the nearest energy minimum.
+- **Relax** moves the nuclei to the nearest energy minimum. On the way only the skeleton is shown: the steps are those of a search, not a motion of the molecule. The cloud returns where it stops.
 - **Done** relaxes and saves the molecule under **My molecules** (in `localStorage`); from there it works like any library molecule.
 - **XYZ…** shows the coordinates as text and accepts pasted geometry.
 

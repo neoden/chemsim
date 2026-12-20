@@ -1,6 +1,7 @@
 //! A molecule relaxed on the energy an axtb calculator gives it.
 
-use axtb::SinglePoint;
+use axtb::method::Want;
+use axtb::{Method, SinglePoint};
 
 use crate::model_hessian::inverse_of_the_model;
 use crate::walk::{Guess, Limits, Point, State, Surface, Walk};
@@ -34,14 +35,9 @@ impl Surface for EnergyOfMolecule {
 
     fn evaluate(&mut self, coordinates: &[f64]) -> Result<Point<SinglePoint>, String> {
         let positions = positions_of(coordinates);
-        let with_gradient = true;
         // Each calculation starts from the electrons of the one before. When that does not
-        // settle, one more attempt from scratch often does.
-        let mut found = self.calculator.singlepoint(&positions, with_gradient);
-        if found.is_err() {
-            self.calculator.reset_guess();
-            found = self.calculator.singlepoint(&positions, with_gradient);
-        }
+        // settle, axtb itself makes one more attempt from scratch.
+        let found = self.calculator.singlepoint(&positions, &Want::GRADIENT);
         let found = found.map_err(|error| error.to_string())?;
 
         let Some(gradient) = &found.gradient else {
@@ -77,8 +73,7 @@ impl Relaxation {
     ///
     /// The calculator says what the molecule is (its atoms, charge and spin) and how its
     /// electrons are solved, in what medium: the relaxation goes down the energy it gives,
-    /// whatever that is. To have the orbitals of each geometry kept for whoever draws them
-    /// ([`Relaxation::electrons`]), ask the calculator to: `options.scf.keep_orbitals`.
+    /// whatever that is.
     pub fn start(
         calculator: axtb::Calculator,
         positions: &[[f64; 3]],
@@ -181,8 +176,9 @@ impl Relaxation {
         }
     }
 
-    /// What axtb found where the atoms are now: the charges and multipoles of the atoms, and
-    /// the orbitals if the calculator was asked to keep them.
+    /// What axtb found where the atoms are now: the charges and multipoles of the atoms and
+    /// the energies of the levels. The orbitals are not there: a relaxation does not ask for
+    /// them.
     pub fn electrons(&self) -> Option<&SinglePoint> {
         let walk = self.walk.as_ref()?;
         Some(&walk.point().found)

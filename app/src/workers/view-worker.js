@@ -22,7 +22,8 @@
 //    { type: 'relax', cmd: 'start', session, numbers, positions, charge, etemp, solvent, unpaired }
 //        the editor's "Relax": the molecule goes downhill and is shown on its way, in
 //        { type: 'relax-frame', session, done, converged, error?, positions, energy, gmax,
-//        steps, result }.
+//        steps }. A frame has where the atoms are and not their electrons: the page asks
+//        for those of the geometry the relaxation ends in (2).
 //    { type: 'relax', cmd: 'stop' }
 //    { type: 'relax-molecule', id, numbers, positions, charge, unpaired, etemp, solvent }
 //        a molecule an agent builds, taken to its minimum without being shown; answered with
@@ -174,7 +175,6 @@ function relaxFrame(job, state, error) {
     return;
   }
   const done = state !== 'going';
-  const result = module.relaxationElectrons();
   postMessage({
     type: 'relax-frame',
     session: job.session,
@@ -185,7 +185,6 @@ function relaxFrame(job, state, error) {
     energy: reached.energy,
     gmax: reached.largestForce,
     steps: reached.steps,
-    result: result ? { ok: true, converged: true, ...result } : undefined,
   });
 }
 
@@ -225,7 +224,7 @@ async function relaxOnce() {
     await loadedModule();
     let answer;
     if (!relaxationStarted) {
-      const limits = { largestForce: RELAXED_FORCE, maxSteps: RELAXATION_STEPS, keepOrbitals: job.shown };
+      const limits = { largestForce: RELAXED_FORCE, maxSteps: RELAXATION_STEPS };
       answer = module.startRelaxation(job.molecule, job.calculator, limits);
       relaxationStarted = true;
       relaxationShownAt = 0;

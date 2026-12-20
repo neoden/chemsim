@@ -11,7 +11,7 @@
 //   module.call('user', 'start', { scenario })          a method of the engine, by name
 //   module.electronicStructure(molecule, calculator)    orbitals and multipoles of a molecule
 //   module.startRelaxation(molecule, calculator, limits)
-//   module.stepRelaxation(), module.readRelaxation(), module.relaxationElectrons()
+//   module.stepRelaxation(), module.readRelaxation()
 //
 // A molecule is { numbers, positions, charge, unpaired }: atomic numbers, positions in bohr
 // as a flat list (three numbers for each atom), and the number of unpaired electrons (null
@@ -298,14 +298,14 @@ export async function loadPageModule(source) {
 
     // ---- 3. relaxation: a molecule goes downhill to the nearest minimum of its energy.
     // limits: { largestForce (Eh/bohr: the molecule has arrived when no component of the
-    // force on any atom is larger), maxSteps, keepOrbitals (for relaxationElectrons) }.
+    // force on any atom is larger), maxSteps }.
     // Answers { state }, one of 'going', 'converged', 'out_of_steps', 'failed' (with error).
     startRelaxation(molecule, calculator, limits) {
       const state = withMolecule(molecule, calculator, (numbers, positions, charge, unpaired, calculatorText) =>
         exports.relax_start(
           numbers.address, numbers.length, positions.address, charge, unpaired,
           calculatorText.address, calculatorText.length,
-          limits.largestForce, limits.maxSteps, limits.keepOrbitals ? 1 : 0,
+          limits.largestForce, limits.maxSteps,
         ));
       return relaxationState(state);
     },
@@ -328,14 +328,6 @@ export async function loadPageModule(source) {
         largestForce: numbers[2],
         positions: numbers.slice(4, 4 + 3 * atomCount),
       };
-    },
-
-    // The electronic structure of the geometry the relaxation has reached (see
-    // unpackElectrons), which was computed on the way. Null when there is none.
-    relaxationElectrons() {
-      const status = guarded(() => exports.relax_electrons());
-      if (status !== STATUS_OK) return null;
-      return unpackElectrons(readNumbers());
     },
 
     stopRelaxation() {
