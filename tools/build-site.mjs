@@ -4,11 +4,12 @@
 //   2. app/source/    the source the module is built from (the engine, relaxation and the
 //      module's own code) and how to rebuild it, so that anyone can relink it with a changed
 //      axtb (LGPL-3.0, section 4);
-//   3. dist/          app/ with what the page needs of the engine in dist/engine/ (the module
+//   3. app/index.html the version of axtb that "About the model" names;
+//   4. dist/          app/ with what the page needs of the engine in dist/engine/ (the module
 //      and the JavaScript that loads it; in the repository app/engine is a link to engine/):
 //      plain static files, relative links only, no server-side requirements. Upload its
 //      contents anywhere, into any subfolder.
-// --dist-only builds dist/ alone, from the licences and sources already committed: no cargo
+// --dist-only builds dist/ alone, from what is already committed of the other three: no cargo
 // and no axtb checkout needed (that is what the deploy workflow runs).
 import { execFileSync } from 'node:child_process';
 import { cpSync, rmSync, mkdirSync, readdirSync, writeFileSync, readFileSync, statSync, existsSync } from 'node:fs';
@@ -203,6 +204,23 @@ function writeSources(axtbVersion, axtbCommit) {
 <p>The module calls fourteen WASI functions; their implementation and a description of its interface are in <a href="page-module.js">page-module.js</a>.</p>`));
 }
 
+// ---- the version of axtb on the page
+// "About the model" names the version of axtb in the module. The number is written here,
+// from where the licences take theirs, so that it does not stay behind when axtb moves on.
+const VERSION_ON_THE_PAGE = /(<span id="axtb-version">)[^<]*(<\/span>)/;
+
+function writeVersionOnThePage(axtbVersion) {
+  const page = join(app, 'index.html');
+  const before = readFileSync(page, 'utf8');
+  if (!VERSION_ON_THE_PAGE.test(before)) {
+    throw new Error('app/index.html has no <span id="axtb-version"> to write the version of axtb into');
+  }
+  const after = before.replace(VERSION_ON_THE_PAGE, `$1${escaped(axtbVersion)}$2`);
+  if (after !== before) {
+    writeFileSync(page, after);
+  }
+}
+
 // ---- dist: the page, and of the engine what the page loads
 function writeDist() {
   const dist = join(root, 'dist');
@@ -228,6 +246,7 @@ if (!distOnly) {
   const axtbVersion = crates.find((crate) => crate.name === 'axtb').version;
   const { withoutText, writtenFromManifest } = writeLicences(crates, axtbVersion, axtbCommit);
   writeSources(axtbVersion, axtbCommit);
+  writeVersionOnThePage(axtbVersion);
   console.log(`crates in the module: ${crates.length}; licence text written from the manifest for ${writtenFromManifest.length} MIT crates (${writtenFromManifest.join(', ')}); still without a text: ${withoutText.length ? withoutText.join(', ') : 'none'}`);
 }
 writeDist();
