@@ -118,26 +118,36 @@ the page) is computed in its solvent.
 
 ## In the page
 
-The page loads one WebAssembly file, `engine/chemsim_page.wasm` (`engine/page/`), twice: a
-copy in each of its two workers. The file has three groups of functions, independent of one
-another.
+The page loads one WebAssembly file, `engine/chemsim_page.wasm` (`engine/page/`), once.
+The file has three groups of functions, independent of one another: the door of the engine,
+the electronic structure of a molecule straight from axtb, and relaxation.
 
-- **The run's worker** (`app/src/workers/worker.js`) uses the door of the engine. It holds
-  the world, lets time pass at the page's pace, applies what the person and the agent do, and
-  gives frames. The page keeps its pace with `run`: asked to run for one time step, the
-  engine takes exactly one step.
-- **The picture's worker** (`app/src/workers/view-worker.js`) uses the other two groups: the
-  electronic structure of a molecule straight from axtb, and relaxation. It computes the
-  orbitals of the run's frames and of a molecule at rest, and runs relaxations.
+- **The run's worker** (`app/src/workers/worker.js`) holds the page's copy of the module and
+  uses the door of the engine. It holds the world, lets time pass at the page's pace,
+  applies what the person and the agent do, and gives frames. The page keeps its pace with
+  `run`: asked to run for one time step, the engine takes exactly one step.
+- **Two threads of the module** (`app/src/workers/thread-worker.js`) do the other two
+  groups: one computes the orbitals of the run's frames and of a molecule at rest, the
+  other runs relaxations. The module starts them itself, with the first order for each.
+  They are further instances of the same file over the same memory, each in a worker of
+  its own.
 
-The frames go from the first worker to the second through a channel between them. When the
-picture falls behind, its worker takes the newest frame and skips the rest; the run never
-waits for it. Relaxation does not stop the run either: it is in the other worker.
+The run's worker hands a thread an order and goes on: the atoms of a frame, its charge, its
+unpaired electrons and its calculator, which is all a picture is computed from. What a
+thread computes goes from it straight to the page. When the picture falls behind, only the
+newest frame waits for the thread and the frames between are not pictured; the run never
+waits. Relaxation does not stop the run or the pictures either: it has its own thread.
 
-Two copies and not threads inside one, because threads in WebAssembly need shared memory,
-which a browser allows only with headers that GitHub Pages, where the site was, does not let
-a site set. The site now sends them (`app/_headers`); the module is still built without
-threads.
+The threads read nothing of the world and share no calculation with it: each has
+calculators of its own, and a picture is the one the module would compute on the thread
+that asks, to the bit. What they share with the run is memory, and each thread keeps the
+pieces of memory it gives back (`engine/page/src/memory.rs`): with one allocator for all,
+a thread that computes pictures without a pause made a step of the run a third longer.
+
+Threads in one memory are what a browser allows only to a page that is cross-origin
+isolated: the site sends the two headers for that (`app/_headers`), and without them the
+page says so and computes nothing. If a thread fails, the run goes on: what the thread had
+in hand is told of as failed, and a new thread takes up the orders that wait.
 
 Everything the page does to the world goes through ordinary methods of the engine, and is
 journalled as `user`:
@@ -167,7 +177,8 @@ asks the engine where things are with the queries `position` and `axis_direction
   `engine/core` run a scenario twice and replay its journal.
 - The page's module is built reproducibly (`engine/build.sh`): the same sources, axtb commit
   and toolchain give the same file. Two instances of it run the same scenario the same to the
-  bit (`engine/tests/page-module.test.mjs`).
+  bit, and a run goes the same way while its frames are pictured on another thread
+  (`engine/tests/page-module.test.mjs`).
 - Another build or another machine: differences in the last bits, and trajectories part
   within picoseconds. The energy in `meta.check` of a scenario shows it at the start.
 

@@ -6,6 +6,11 @@
 // What is the worker's own is the pace: how many steps are taken before the next frame is
 // shown, pausing, single steps.
 //
+// It holds the page's one copy of the module. What is computed to be drawn, and the
+// relaxation of molecules, the module does on two threads of its own, so that the run never
+// spends time on either: this worker hands them orders, and what they compute goes from
+// them straight to the page (thread-worker.js, client.js).
+//
 // The page counts atoms by their place in the scene (0, 1, 2, ...), the engine names them
 // (N1, H3) and keeps the ones that left listed as gone. The place of an atom in the page's
 // scene is its place among the atoms that are in the world now.
@@ -30,13 +35,27 @@
 //   { type: 'api', id, session, method, arguments, glideMs? }
 //        a method of the engine called by an agent in the page (window.chemsim, agent.js);
 //        answered with { type: 'api', id, reply, page? }
-//   { type: 'port', port }   one end of a channel to the picture's worker (view-worker.js)
+//   { type: 'compute', id, numbers, positions, charge, etemp, solvent, unpaired }
+//        the picture of a molecule at rest: ordered from the thread of pictures, which
+//        answers the page itself. If several pile up, only the newest is computed.
+//   { type: 'relax', cmd: 'start', number, session, numbers, positions, charge, etemp, solvent, unpaired }
+//        the editor's "Relax": ordered from the thread of relaxations as one that is shown.
+//        The editor has one: a new one takes the place of the one before.
+//   { type: 'relax', cmd: 'stop' }
+//   { type: 'relax-molecule', id, numbers, positions, charge, unpaired, etemp, solvent }
+//        a molecule an agent builds, taken to its minimum without being shown.
 //
-// Frames out. They go to the picture's worker, which adds the orbitals and hands them to
-// the page:
+// Frames out, to the page, numbered in their order:
+//   { type: 'frame', number, meta, pictured }
+// meta is the frame as the page reads it:
 //   { type: 'md-frame', session, seq, running, time (fs), steps, epot, ekin, etot (hartree),
 //     temperature (K), positions (bohr, flat), fragmentOf, rate (steps per second),
 //     stopped?, reply?, kept?, charge?, unpaired?, scene?, glide?, restarted?, error?, converged? }
+// pictured: its orbitals were ordered from the thread of pictures under the frame's number,
+// and the page waits for them. While that thread computes, only the newest frame waits for
+// it: the picture skips frames when the orbitals take longer than the steps, and the run
+// does not wait. A frame that was skipped is told of with
+//   { type: 'frame-not-pictured', number, shown }
 // fragmentOf: for every atom the number of the fragment the engine reads it in now.
 // restarted: the engine's event `electrons-restarted`, when it happened since the last frame.
 // stopped: why a run that was going came to stand; reply: what the engine's `run` answered
@@ -66,10 +85,106 @@ const PAGE = 'auto';
 
 const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
-// ---- the engine
-// The module instance with the world in it. A new one is made for every world the page
-// starts, so that nothing is left of the one before.
+// The largest force left when a molecule counts as relaxed, hartree per bohr: a little
+// looser than the build of the library (2e-5).
+const RELAXED_FORCE = 5e-5;
+const RELAXATION_STEPS = 600;
+
+// Every picture is computed from scratch: from the atoms, the charge, the spin and the
+// calculator of its frame, and from nothing that was computed before. Starting a frame from
+// the electrons of the frame before it is quicker (by 4 % for ethanol, 37 % for ibuprofen,
+// 26 % for cholesterol, measured), but then one bad frame spoils all that follow. It
+// happened: GFN2-xTB has, beside the right solution, an unphysical one of lower energy (a
+// chlorine with four electrons too many in its d functions), the picture of a hot run fell
+// into it, and every later frame started from it and stayed there, slow and wrong, while the
+// run itself was right.
+const FROM_SCRATCH = true;
+
+// ---- the module
+// The page's copy of the module: the world is in it, and its threads compute the pictures
+// and the relaxations. It is loaded when it is first needed and lives as long as the page.
+// A world the page starts takes the place of the one before in it; nothing of a world is
+// left for the next, and a run does not depend on what the module computed before it
+// (engine/tests/page-module.test.mjs holds it to that).
 let engine = null;
+let loadingEngine = null;
+
+async function loadedEngine() {
+  if (!loadingEngine) {
+    loadingEngine = newModule(startThread).then((module) => {
+      engine = module;
+    });
+  }
+  await loadingEngine;
+  return engine;
+}
+
+// The workers that are the threads of the module, by what each is for.
+const threads = { pictures: null, relaxations: null };
+
+// The module asks for a thread: a worker becomes it. What the thread computes goes to the
+// page through a port of its own.
+function startThread(thread) {
+  const worker = new Worker(new URL('./thread-worker.js', import.meta.url), { type: 'module' });
+  const toPage = new MessageChannel();
+  worker.onmessage = ({ data: message }) => {
+    if (message.type === 'thread-failed') threadFailed(thread.of, worker, message.error);
+  };
+  // The worker itself could not run: another would not either.
+  worker.onerror = (event) => threadCannotRun(thread.of, worker, event.message || 'its worker could not be started');
+  worker.postMessage({ thread, toPage: toPage.port2 }, [toPage.port2]);
+  postMessage({ type: 'thread-port', port: toPage.port1 }, [toPage.port1]);
+  threads[thread.of] = worker;
+}
+
+// Tells the module that a thread is gone, and the page what went with it. Answers whether
+// that was the thread the module has now.
+function letGoOfThread(of, worker, error) {
+  if (threads[of] !== worker || !engine) return false;
+  worker.terminate();
+  threads[of] = null;
+  if (of === 'pictures') {
+    const picture = engine.pictureInHand();
+    engine.pictureThreadIsGone();
+    postMessage({ type: 'picture-failed', picture, error });
+  } else {
+    const number = engine.relaxationInHand();
+    engine.relaxationThreadIsGone();
+    postMessage({ type: 'relaxation-failed', number, error });
+  }
+  return true;
+}
+
+// A thread failed (a panic in Rust stops a thread for good). What it had in hand is lost;
+// a new thread goes on with what waits.
+function threadFailed(of, worker, error) {
+  if (!letGoOfThread(of, worker, error)) return;
+  if (of === 'pictures') engine.startPictureThread();
+  else engine.startRelaxationThread();
+}
+
+// The worker of a thread could not run at all. No other is started in its place: the page
+// is told that what it waits for from the threads will not come, and the next order tries
+// again.
+function threadCannotRun(of, worker, error) {
+  if (!letGoOfThread(of, worker, error)) return;
+  postMessage({ type: 'threads-cannot-run', error: `a calculation thread could not run: ${error}` });
+}
+
+// The module has stopped for good (a panic on this thread): it is let go of with its
+// threads, and the page is told that nothing it waits for will come. The next thing the
+// page asks for loads a new one.
+function letGoOfModule(error) {
+  for (const of of Object.keys(threads)) {
+    threads[of]?.terminate();
+    threads[of] = null;
+  }
+  engine = null;
+  loadingEngine = null;
+  orderedFrame = null;
+  shownRelaxation = null;
+  postMessage({ type: 'module-stopped', error });
+}
 
 // A refusal of the engine, thrown where the worker cannot go on without the answer.
 class Refused extends Error {
@@ -115,11 +230,57 @@ function act(caller, action) {
 let run = null;
 let looping = false;
 
-// The picture's worker. Frames go through it, in order: it adds the orbitals.
-let view = null;
+// ---- frames out
 
-function toView(meta, molecule = null) {
-  view?.postMessage({ meta, request: molecule });
+let lastFrameNumber = 0;
+// The frame whose picture was ordered last: { number, meta }.
+let orderedFrame = null;
+
+// The frame ordered last, if the thread of pictures has not begun its picture: it is taken
+// back, a newer frame is on its way.
+function frameTakenBack() {
+  if (!engine || !orderedFrame) return null;
+  const taken = engine.takeBackPicture('of_the_run');
+  if (taken === null || taken !== orderedFrame.number) return null;
+  return orderedFrame;
+}
+
+// A frame goes to the page. molecule: what its orbitals are computed from, ordered from
+// the thread of pictures; without one the frame has nothing to draw (an error).
+function toPage(meta, molecule = null) {
+  const number = ++lastFrameNumber;
+  const replaced = frameTakenBack();
+
+  if (!molecule) {
+    // Nothing to compute, and the frame before is stale now.
+    if (replaced) postMessage({ type: 'frame-not-pictured', number: replaced.number, shown: false });
+    orderedFrame = null;
+    postMessage({ type: 'frame', number, meta, pictured: false });
+    return;
+  }
+
+  if (replaced) {
+    const ofTheSameRun = replaced.meta.session === meta.session;
+    // The answer to a run that has come to stand: it goes to the page at once, without its
+    // picture, which the newer frame brings.
+    const shown = ofTheSameRun && Boolean(replaced.meta.stopped);
+    // What a frame carries that the page must not miss when a newer frame replaces it: the
+    // atoms left out of the run, and a new set of atoms. It is handed on to the newer
+    // frame, so that it arrives together with the orbitals of the atoms it speaks of.
+    if (ofTheSameRun && !shown) {
+      if (replaced.meta.kept && !meta.kept) {
+        for (const key of ['kept', 'charge', 'unpaired']) meta[key] = replaced.meta[key];
+      }
+      if (replaced.meta.scene && !meta.scene) meta.scene = replaced.meta.scene;
+      if (replaced.meta.restarted && !meta.restarted) meta.restarted = replaced.meta.restarted;
+    }
+    postMessage({ type: 'frame-not-pictured', number: replaced.number, shown });
+  }
+
+  postMessage({ type: 'frame', number, meta, pictured: true });
+  orderedFrame = { number, meta };
+  const { calculator, ...ofTheMolecule } = molecule;
+  engine.orderPicture('of_the_run', number, ofTheMolecule, calculator, FROM_SCRATCH);
 }
 
 // ---- from the page's scene to a scenario of the engine
@@ -252,7 +413,7 @@ function measured(frame) {
   };
 }
 
-// What the picture's worker computes the orbitals of a frame from: the frame alone.
+// What the thread of pictures computes the orbitals of a frame from: the frame alone.
 function moleculeOf(frame, atoms, positions = atoms.positions) {
   return {
     numbers: atoms.numbers,
@@ -287,14 +448,14 @@ function sendFrame(extra = {}) {
     meta.scene = sceneNow();
     run.sceneChanged = false;
   }
-  toView(meta, moleculeOf(frame, atoms));
+  toPage(meta, moleculeOf(frame, atoms));
 }
 
 // The run cannot go on: the page is told why. `converged` false: it was the electrons that
 // did not converge, which the page explains to the person.
 function sendFailure(error, converged = true, extra = {}) {
   run.running = false;
-  toView({ type: 'md-frame', session: run.session, seq: run.seq, running: false, error, converged, ...extra });
+  toPage({ type: 'md-frame', session: run.session, seq: run.seq, running: false, error, converged, ...extra });
 }
 
 // ---- starting a world
@@ -306,7 +467,7 @@ function readTimeStep() {
 }
 
 async function startWorld(message) {
-  engine = await newModule();
+  await loadedEngine();
   const seed = message.seed >>> 0;
   const started = {
     session: message.session,
@@ -672,7 +833,7 @@ async function glide(before, resolved, glideMs) {
         type: 'md-frame', session: current.session, seq: current.seq, running: false,
         ...numbers, positions: shown.slice(), rate: current.rate, glide: true,
       };
-      toView(meta, moleculeOf(frame, atoms, shown.slice()));
+      toPage(meta, moleculeOf(frame, atoms, shown.slice()));
       if (fraction >= 1) break;
       await sleep(TICK);
     }
@@ -714,16 +875,12 @@ function startByAgent(methodArguments) {
   return { reply, page: pageState(true) };
 }
 
-// A module with no world in it, for the help and the reference while the page has no run.
-let withoutAWorld = null;
-
 async function onApi(message) {
   await initializing;
   // The help, the reference and the list of tools need no world.
   const needsNoWorld = ['help', 'describe', 'tools'].includes(message.method);
   if (needsNoWorld) {
-    if (!engine && !withoutAWorld) withoutAWorld = await newModule();
-    const door = engine ?? withoutAWorld;
+    const door = await loadedEngine();
     // `tools` is not a tool itself: it is the list of them, as the engine's MCP server gives it.
     if (message.method === 'tools') return { reply: door.tools() };
     return { reply: door.call(AGENT, message.method, message.arguments) };
@@ -773,27 +930,74 @@ async function onMd(message) {
   }
 }
 
+// ---- pictures of molecules at rest, and relaxations: orders for the threads
+
+// The calculator of a molecule at rest, as a frame of the engine would have it: axtb's
+// default accuracy, and the electronic temperature and the solvent the page has set.
+function calculatorAtRest(request) {
+  return {
+    name: 'GFN2-xTB',
+    settings: {
+      scf_accuracy: 1,
+      electronic_temperature: kelvin(request.etemp),
+      solvent: request.solvent ?? null,
+    },
+  };
+}
+
+function moleculeAtRest(request) {
+  return {
+    numbers: request.numbers,
+    positions: request.positions,
+    charge: request.charge,
+    unpaired: request.unpaired ?? null,
+  };
+}
+
+async function orderPictureAtRest(message) {
+  const module = await loadedEngine();
+  module.orderPicture('at_rest', message.id, moleculeAtRest(message), calculatorAtRest(message), FROM_SCRATCH);
+}
+
+// The number of the editor's relaxation that was ordered last.
+let shownRelaxation = null;
+
+function callOffShownRelaxation() {
+  if (shownRelaxation === null) return;
+  engine?.cancelRelaxation(shownRelaxation);
+  shownRelaxation = null;
+}
+
+async function orderRelaxation(kind, number, message) {
+  const module = await loadedEngine();
+  const limits = { largestForce: RELAXED_FORCE, maxSteps: RELAXATION_STEPS };
+  if (kind === 'shown') {
+    // The editor has one relaxation: a new one takes the place of the one before.
+    callOffShownRelaxation();
+    shownRelaxation = number;
+  }
+  module.orderRelaxation(kind, number, moleculeAtRest(message), calculatorAtRest(message), limits);
+}
+
 // What went wrong, for the page. A trap of the module (a panic in Rust) stops it for good:
 // the world is gone, and the page is told so.
 function failureOf(error) {
   const text = String(error?.message ?? error);
   if (error?.trapped) {
     run = null;
-    return { error: `the engine stopped: ${text}. Press “Reset” to start again.`, fatal: true };
+    const said = `the engine stopped: ${text}. Press “Reset” to start again.`;
+    letGoOfModule(said);
+    return { error: said, fatal: true };
   }
   return { error: text };
 }
 
 onmessage = ({ data: message }) => {
-  if (message.type === 'port') {
-    view = message.port;
-    return;
-  }
   if (message.type === 'md') {
     onMd(message).catch((error) => {
       const failure = failureOf(error);
       if (run) run.running = false;
-      toView({ type: 'md-frame', session: message.session, running: false, converged: true, ...failure });
+      toPage({ type: 'md-frame', session: message.session, running: false, converged: true, ...failure });
     });
     return;
   }
@@ -802,6 +1006,28 @@ onmessage = ({ data: message }) => {
     onApi(message).then(answer, (error) => {
       const refusal = error instanceof Refused ? error.reply : { error: failureOf(error).error, consequence: 'engine_failed' };
       answer({ reply: refusal });
+    });
+    return;
+  }
+  // An order that could not be given is answered as the thread would answer a failure.
+  if (message.type === 'compute') {
+    orderPictureAtRest(message).catch((error) => {
+      const picture = { kind: 'at_rest', number: message.id, ok: false, converged: true, ...failureOf(error) };
+      postMessage({ type: 'picture', ...picture });
+    });
+    return;
+  }
+  if (message.type === 'relax' && message.cmd === 'stop') {
+    callOffShownRelaxation();
+    return;
+  }
+  const isRelaxation = message.type === 'relax' || message.type === 'relax-molecule';
+  if (isRelaxation) {
+    const kind = message.type === 'relax' ? 'shown' : 'hidden';
+    const number = message.type === 'relax' ? message.number : message.id;
+    orderRelaxation(kind, number, message).catch((error) => {
+      const relaxation = { kind, number, state: 'failed', reached: null, ...failureOf(error) };
+      postMessage({ type: 'relaxation', ...relaxation });
     });
   }
 };

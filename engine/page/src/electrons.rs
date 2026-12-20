@@ -46,6 +46,7 @@ use axtb::{Method, SinglePoint};
 use chemsim_engine::axtb_calculator::AxtbSettings;
 
 use crate::molecule::Molecule;
+use crate::settings::read_calculator;
 
 /// How many numbers the header of the list has.
 pub const HEADER: usize = 6;
@@ -120,6 +121,26 @@ impl Electrons {
                 converged: !did_not_converge,
             }
         })
+    }
+
+    /// The electronic structure of a molecule where its atoms are, as the flat list of
+    /// numbers described at the top of this file.
+    ///
+    /// `calculator` is the calculator of a frame as the frame has it, JSON text:
+    /// `{ "name": "GFN2-xTB", "settings": { ... } }`.
+    pub fn numbers_of(
+        &mut self,
+        molecule: &Molecule,
+        calculator: &str,
+        fresh: bool,
+    ) -> Result<Vec<f64>, Failure> {
+        let not_computed = |message: String| Failure {
+            message,
+            converged: true,
+        };
+        let settings = read_calculator(calculator).map_err(not_computed)?;
+        let found = self.compute(molecule, &settings, fresh)?;
+        as_numbers(&found).map_err(not_computed)
     }
 
     /// The axtb calculator for this molecule with these settings: the one already there if

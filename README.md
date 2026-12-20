@@ -26,7 +26,7 @@ No dependencies besides Node. The WebAssembly module is committed, so Rust is on
 ## Layout
 
 - `engine/` — everything that computes, in Rust: the simulation engine (scenarios, events, queries, actions and a journal that replays a run to the bit), relaxation of molecules, and GFN2-xTB ([axtb](https://github.com/atomsforhumanity/axtb)) behind both. It builds to a command-line program, which is also an MCP server for agents, and to the WebAssembly module the page loads. See [engine/README.md](engine/README.md).
-- `app/` — the page: static ES modules, no bundler. `app/engine` links to `../engine`. No calculation is done in JavaScript: the module runs in two workers, one that holds the world and lets time pass in it, and one that computes what is drawn and relaxes molecules.
+- `app/` — the page: static ES modules, no bundler. `app/engine` links to `../engine`. No calculation is done in JavaScript: the module runs in a worker that holds the world and lets time pass in it, and starts two threads of its own, one that computes what is drawn and one that relaxes molecules.
 - `tools/` — local server, library build, site build.
 - `tests/` — checks of the page, see [tests/README.md](tests/README.md).
 
@@ -39,9 +39,9 @@ engine/build.sh                        # rebuild the WebAssembly module (needs r
 node tools/build-library.mjs           # re-optimize the molecule library into app/src/library.json
 ```
 
-`dist/` is plain static files with relative links and can be hosted anywhere, at the root or in a subfolder. GitHub Actions uploads it to Cloudflare on every push to `master` (`.github/workflows/deploy.yml`, `cloudflare.config.ts`); by hand it is `cf deploy ./dist`. Cloudflare serves it with the two headers of `app/_headers`, which make the page cross-origin isolated: a browser asks for that before WebAssembly may share memory between threads. The page does not need them yet. The old address, neoden.github.io/chemsim/, holds one page that sends the browser on (`old-address/`).
+`dist/` is plain static files with relative links and can be hosted at the root or in a subfolder of any server that sends the two headers of `app/_headers` (`Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Embedder-Policy: require-corp`). They make the page cross-origin isolated, which a browser asks for before WebAssembly may share memory between threads, and the page computes on three: without them it says so and computes nothing. GitHub Actions uploads `dist/` to Cloudflare on every push to `master` (`.github/workflows/deploy.yml`, `cloudflare.config.ts`); by hand it is `cf deploy ./dist`. Cloudflare reads the headers from `app/_headers`; `tools/serve.mjs` sends the same two. The old address, neoden.github.io/chemsim/, holds one page that sends the browser on (`old-address/`).
 
-The module is built for `wasm32-wasip1` with the Rust version pinned in `engine/rust-toolchain.toml`: a different compiler can change the last bits of the arithmetic, and recorded runs would stop replaying exactly. `engine/chemsim_page.json` records what the module was built from, and `engine/tests/module.test.mjs` fails if it no longer matches. After rebuilding, run `node tools/build-site.mjs` and commit the module, `chemsim_page.json`, `app/licenses/` and `app/source/`.
+The module is built for `wasm32-wasip1-threads` with the Rust version pinned in `engine/rust-toolchain.toml`: a different compiler can change the last bits of the arithmetic, and recorded runs would stop replaying exactly. `engine/chemsim_page.json` records what the module was built from, and `engine/tests/module.test.mjs` fails if it no longer matches. After rebuilding, run `node tools/build-site.mjs` and commit the module, `chemsim_page.json`, `app/licenses/` and `app/source/`.
 
 To add a molecule to the library, add a line to the `molecules` list in `tools/build-library.mjs` and run it.
 

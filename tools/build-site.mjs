@@ -7,8 +7,9 @@
 //   3. app/index.html the version of axtb that "About the model" names;
 //   4. dist/          app/ with what the page needs of the engine in dist/engine/ (the module
 //      and the JavaScript that loads it; in the repository app/engine is a link to engine/):
-//      plain static files, relative links only, no server-side requirements. Upload its
-//      contents anywhere, into any subfolder.
+//      plain static files, relative links only. Upload its contents anywhere, into any
+//      subfolder, where the server sends the two headers of app/_headers: the page shares
+//      memory between its calculation threads, which a browser allows only with them.
 // --dist-only builds dist/ alone, from what is already committed of the other three: no cargo
 // and no axtb checkout needed (that is what the deploy workflow runs).
 import { execFileSync } from 'node:child_process';
@@ -22,8 +23,11 @@ const engine = join(root, 'engine');
 const axtb = join(engine, 'third_party/axtb');
 const distOnly = process.argv.includes('--dist-only');
 
-// The module, and the crates of ours it is built from.
+// The module, what it is built for, and the crates of ours it is built from.
 const MODULE_FILE = 'chemsim_page.wasm';
+const MODULE_TARGET = 'wasm32-wasip1-threads';
+// The JavaScript half of the module's interface: the module itself, and a thread of it.
+const MODULE_SCRIPTS = ['page-module.js', 'page-module-thread.js'];
 const MODULE_CRATE = 'chemsim-page';
 const OUR_CRATES = ['core', 'relax', 'page'];
 const OUR_PACKAGES = ['chemsim-engine', 'chemsim-relax', 'chemsim-page'];
@@ -85,7 +89,7 @@ SOFTWARE.
 function cratesInTheModule() {
   const metadata = JSON.parse(execFileSync(
     'cargo',
-    ['metadata', '--format-version', '1', '--filter-platform', 'wasm32-wasip1'],
+    ['metadata', '--format-version', '1', '--filter-platform', MODULE_TARGET],
     { cwd: engine, maxBuffer: 1 << 28 },
   ));
   const nodeOf = new Map(metadata.resolve.nodes.map((node) => [node.id, node]));
@@ -184,7 +188,7 @@ function writeSources(axtbVersion, axtbCommit) {
     cpSync(join(engine, crate, 'Cargo.toml'), join(published, crate, 'Cargo.toml'));
     cpSync(join(engine, crate, 'src'), join(published, crate, 'src'), { recursive: true });
   }
-  cpSync(join(engine, 'src/page-module.js'), join(source, 'page-module.js'));
+  for (const script of MODULE_SCRIPTS) cpSync(join(engine, 'src', script), join(source, script));
 
   const listed = filesUnder(source).filter((file) => file !== 'index.html');
   const fileList = listed.map((file) => `<li><a href="${escaped(file)}">${escaped(file)}</a></li>`).join('');
@@ -196,12 +200,12 @@ function writeSources(axtbVersion, axtbCommit) {
 <ul>${fileList}</ul>
 <h2>Building</h2>
 <ol>
-<li>Install Rust with <a href="https://rustup.rs">rustup</a>. In the <code>${PUBLISHED}</code> directory it takes the version the module was built with from <code>rust-toolchain.toml</code>, with the <code>wasm32-wasip1</code> target; another recent version builds it too, with possibly other last bits in the arithmetic.</li>
+<li>Install Rust with <a href="https://rustup.rs">rustup</a>. In the <code>${PUBLISHED}</code> directory it takes the version the module was built with from <code>rust-toolchain.toml</code>, with the <code>${MODULE_TARGET}</code> target; another recent version builds it too, with possibly other last bits in the arithmetic.</li>
 <li>Get axtb into <code>${PUBLISHED}/third_party/axtb</code>: <code>git clone https://github.com/atomsforhumanity/axtb ${PUBLISHED}/third_party/axtb</code>, commit <code>${axtbCommit}</code> (or put your own modified version there).</li>
-<li>In the <code>${PUBLISHED}</code> directory, run <code>cargo build --release --lib --package ${MODULE_CRATE} --target wasm32-wasip1</code>.</li>
-<li>Replace <code>engine/${MODULE_FILE}</code> on the site with the file <code>target/wasm32-wasip1/release/${MODULE_FILE}</code>.</li>
+<li>In the <code>${PUBLISHED}</code> directory, run <code>cargo build --release --lib --package ${MODULE_CRATE} --target ${MODULE_TARGET}</code>.</li>
+<li>Replace <code>engine/${MODULE_FILE}</code> on the site with the file <code>target/${MODULE_TARGET}/release/${MODULE_FILE}</code>.</li>
 </ol>
-<p>The module calls fourteen WASI functions; their implementation and a description of its interface are in <a href="page-module.js">page-module.js</a>.</p>`));
+<p>The module imports its memory, which its threads share, fourteen WASI functions, one function that starts a thread and two by which a thread tells what it has computed. Their implementation and a description of the module's interface are in <a href="page-module.js">page-module.js</a>; what a worker runs to become a thread of the module is in <a href="page-module-thread.js">page-module-thread.js</a>.</p>`));
 }
 
 // ---- the version of axtb on the page

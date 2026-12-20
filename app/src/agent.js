@@ -444,7 +444,7 @@ export function createAgent(page) {
 
   const formulaOf = (elements, positionsBohr) => pretty(composition({ elements, positions: Float64Array.from(positionsBohr) }));
 
-  // Takes a molecule to the nearest minimum of its energy, in the picture's worker: the run
+  // Takes a molecule to the nearest minimum of its energy, on the module's thread of relaxations: the run
   // is not touched. molecule: as the engine's `add` takes it.
   async function relaxed(molecule, options = {}) {
     const elements = molecule?.elements;

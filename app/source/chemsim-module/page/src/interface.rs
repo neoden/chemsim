@@ -11,17 +11,31 @@
 //!   *numbers* ([`numbers_ptr`], [`numbers_len`]), and what went wrong in the *error*
 //!   ([`error_ptr`], [`error_len`]). Each stays until the next function that writes it.
 //!
-//! There is one module with one world, one calculator of electronic structure and one
-//! relaxation. A page that needs two of something loads the file twice.
+//! There is one module with one world. Its first three groups of functions compute on the
+//! thread that calls them: the door of the engine, the electronic structure of a molecule,
+//! and a relaxation. The answer, the numbers and the error they leave are that thread's own.
+//!
+//! The fourth group hands work to two threads of the module, which it starts itself:
+//! pictures (the electronic structure of a molecule, to be drawn) and relaxations
+//! ([`crate::threads`]). An order comes back at once. What a thread has computed it tells
+//! by calling a function its surroundings give it, on that thread: `picture_ready` and
+//! `relaxation_at` of the import module `chemsim`. A thread of WebAssembly is another
+//! instance of the file over the same memory, so those two are imported by every instance,
+//! and called only in the instances that are those threads.
 //!
 //! Atomic numbers are handed over as 64-bit floats like every other number, so that the
 //! caller has one kind of list to write.
 
-use std::sync::Mutex;
+use std::cell::RefCell;
+use std::sync::{Mutex, OnceLock};
 
 use chemsim_relax::State;
 
 use crate::molecule::Molecule;
+use crate::threads::{
+    Picture, PictureKind, PictureOrder, Pictures, RelaxationAt, RelaxationKind, RelaxationOrder,
+    Relaxations,
+};
 use crate::{Module, RelaxationLimits};
 
 /// The module with the results it has left for the caller.
@@ -32,12 +46,18 @@ struct Loaded {
 }
 
 static LOADED: Mutex<Option<Loaded>> = Mutex::new(None);
-static ERROR: Mutex<String> = Mutex::new(String::new());
+
+thread_local! {
+    /// What went wrong last on this thread.
+    static ERROR: RefCell<String> = const { RefCell::new(String::new()) };
+}
 
 fn set_error(message: String) {
-    if let Ok(mut error) = ERROR.lock() {
-        *error = message;
-    }
+    ERROR.with(|error| {
+        if let Ok(mut error) = error.try_borrow_mut() {
+            *error = message;
+        }
+    });
 }
 
 /// A panic stops the module for good (WebAssembly has no way back from one). What it said
@@ -52,7 +72,7 @@ fn install_panic_hook() {
 /// Runs `action` on the module, which is made at the first call.
 fn with_loaded<T>(action: impl FnOnce(&mut Loaded) -> T) -> T {
     install_panic_hook();
-    let mut loaded = LOADED.lock().expect("the module is used from one thread");
+    let mut loaded = LOADED.lock().expect("the world is used from one thread");
     let loaded = loaded.get_or_insert_with(|| Loaded {
         module: Module::new(),
         answer: String::new(),
@@ -320,20 +340,312 @@ fn leave_numbers(
     }
 }
 
+// ---- 4. pictures and relaxations on threads of their own
+
+/// What a thread tells its surroundings: in the WebAssembly file, by the two functions the
+/// file imports.
+#[cfg(target_family = "wasm")]
+mod surroundings {
+    #[link(wasm_import_module = "chemsim")]
+    extern "C" {
+        /// A picture was computed, or could not be. `kind` and `number` are those of its
+        /// order. With `status` OK, `data` points at `length` numbers (the layout is in
+        /// [`crate::electrons`]); with any other [`super::status`], at `length` bytes of
+        /// text saying what went wrong. They stay where they are until this returns.
+        pub fn picture_ready(
+            kind: i32,
+            number: u32,
+            status: i32,
+            data: *const u8,
+            length: usize,
+            milliseconds: f64,
+        );
+
+        /// Where a relaxation is. `state` is a [`super::relaxation_state`]. `numbers`
+        /// points at `count` numbers (steps, energy, largest force, atom count, positions),
+        /// none if the relaxation could not be started; `error` at `error_length` bytes of
+        /// text when it has failed. They stay where they are until this returns.
+        pub fn relaxation_at(
+            kind: i32,
+            number: u32,
+            state: i32,
+            numbers: *const f64,
+            count: usize,
+            error: *const u8,
+            error_length: usize,
+        );
+    }
+}
+
+/// Built for the machine, for the tests, the file has no surroundings to tell.
+#[cfg(not(target_family = "wasm"))]
+mod surroundings {
+    pub unsafe fn picture_ready(_: i32, _: u32, _: i32, _: *const u8, _: usize, _: f64) {}
+
+    pub unsafe fn relaxation_at(
+        _: i32,
+        _: u32,
+        _: i32,
+        _: *const f64,
+        _: usize,
+        _: *const u8,
+        _: usize,
+    ) {
+    }
+}
+
+/// What a picture is of, as a number.
+pub mod picture_kind {
+    /// A molecule at rest.
+    pub const AT_REST: i32 = 0;
+    /// A frame of the run.
+    pub const OF_THE_RUN: i32 = 1;
+    /// No picture is being computed.
+    pub const NONE: i32 = -1;
+}
+
+/// How much of a relaxation is told of, as a number.
+pub mod relaxation_kind {
+    /// Where the molecule is after every step.
+    pub const SHOWN: i32 = 0;
+    /// Only where it arrives.
+    pub const HIDDEN: i32 = 1;
+}
+
+fn picture_kind_number(kind: PictureKind) -> i32 {
+    match kind {
+        PictureKind::AtRest => picture_kind::AT_REST,
+        PictureKind::OfTheRun => picture_kind::OF_THE_RUN,
+    }
+}
+
+fn picture_kind_of(number: i32) -> PictureKind {
+    if number == picture_kind::AT_REST {
+        PictureKind::AtRest
+    } else {
+        PictureKind::OfTheRun
+    }
+}
+
+fn tell_of_picture(picture: &Picture) {
+    let kind = picture_kind_number(picture.kind);
+    let number = picture.number;
+    let milliseconds = picture.milliseconds;
+    match picture.outcome {
+        Ok(numbers) => unsafe {
+            let data = numbers.as_ptr().cast();
+            surroundings::picture_ready(kind, number, status::OK, data, numbers.len(), milliseconds);
+        },
+        Err(failure) => unsafe {
+            let status = if failure.converged {
+                status::FAILED
+            } else {
+                status::NOT_CONVERGED
+            };
+            let said = failure.message.as_bytes();
+            surroundings::picture_ready(kind, number, status, said.as_ptr(), said.len(), milliseconds);
+        },
+    }
+}
+
+fn tell_of_relaxation(at: &RelaxationAt) {
+    let kind = match at.kind {
+        RelaxationKind::Shown => relaxation_kind::SHOWN,
+        RelaxationKind::Hidden => relaxation_kind::HIDDEN,
+    };
+    let (state, said) = match at.state {
+        State::Going => (relaxation_state::GOING, ""),
+        State::Converged => (relaxation_state::CONVERGED, ""),
+        State::OutOfSteps => (relaxation_state::OUT_OF_STEPS, ""),
+        State::Failed(message) => (relaxation_state::FAILED, message.as_str()),
+    };
+    unsafe {
+        surroundings::relaxation_at(
+            kind,
+            at.number,
+            state,
+            at.numbers.as_ptr(),
+            at.numbers.len(),
+            said.as_ptr(),
+            said.len(),
+        );
+    }
+}
+
+fn pictures() -> &'static Pictures {
+    static PICTURES: OnceLock<Pictures> = OnceLock::new();
+    install_panic_hook();
+    PICTURES.get_or_init(|| Pictures::new(tell_of_picture))
+}
+
+fn relaxations() -> &'static Relaxations {
+    static RELAXATIONS: OnceLock<Relaxations> = OnceLock::new();
+    install_panic_hook();
+    RELAXATIONS.get_or_init(|| Relaxations::new(tell_of_relaxation))
+}
+
+/// [`status::OK`], or [`status::FAILED`] with the reason left in the error.
+fn status_of(done: Result<(), String>) -> i32 {
+    match done {
+        Ok(()) => status::OK,
+        Err(message) => {
+            set_error(message);
+            status::FAILED
+        }
+    }
+}
+
+/// Orders the picture of a molecule from the thread of pictures and comes back at once.
+/// The thread is started if it is not going. Returns a [`status`]: FAILED when the thread
+/// could not be started.
+///
+/// `kind` is a [`picture_kind`]. An order of the same kind that has not been begun is
+/// replaced; a molecule at rest is computed before a frame of the run. `number` is the
+/// caller's own, and comes back with the picture. The rest is as for [`electrons_compute`].
+///
+/// # Safety
+/// As for [`electrons_compute`].
+#[no_mangle]
+pub unsafe extern "C" fn picture_order(
+    kind: i32,
+    number: u32,
+    atomic_numbers: *const f64,
+    atom_count: usize,
+    positions: *const f64,
+    charge: i32,
+    unpaired: i32,
+    calculator: *const u8,
+    calculator_length: usize,
+    fresh: i32,
+) -> i32 {
+    let order = PictureOrder {
+        number,
+        molecule: molecule_at(atomic_numbers, atom_count, positions, charge, unpaired),
+        calculator: text_at(calculator, calculator_length),
+        fresh: fresh != 0,
+    };
+    status_of(pictures().order(picture_kind_of(kind), order))
+}
+
+/// Takes back the order of this kind that waits, if it has not been begun. Returns its
+/// number, or 0 if none waited: a caller numbers its orders from 1.
+#[no_mangle]
+pub extern "C" fn picture_take_back(kind: i32) -> u32 {
+    pictures().take_back(picture_kind_of(kind)).unwrap_or(0)
+}
+
+/// The [`picture_kind`] of the picture that is being computed, or NONE.
+#[no_mangle]
+pub extern "C" fn picture_in_hand_kind() -> i32 {
+    match pictures().in_hand() {
+        Some((kind, _)) => picture_kind_number(kind),
+        None => picture_kind::NONE,
+    }
+}
+
+/// The number of the order that is being computed, or 0.
+#[no_mangle]
+pub extern "C" fn picture_in_hand_number() -> u32 {
+    pictures().in_hand().map_or(0, |(_, number)| number)
+}
+
+/// Says that the thread of pictures has ended in a failure. The order it had in hand went
+/// with it; the orders that wait are computed by the thread started next.
+#[no_mangle]
+pub extern "C" fn picture_thread_gone() {
+    pictures().thread_is_gone();
+}
+
+/// Starts the thread of pictures, if it is not going. Returns a [`status`].
+#[no_mangle]
+pub extern "C" fn picture_thread_start() -> i32 {
+    status_of(pictures().start())
+}
+
+/// Orders the relaxation of a molecule from the thread of relaxations and comes back at
+/// once: it waits behind the ones ordered before it. The thread is started if it is not
+/// going. Returns a [`status`]: FAILED when the thread could not be started.
+///
+/// `kind` is a [`relaxation_kind`]. `number` is the caller's own, and comes back with
+/// every word of the relaxation. The rest is as for [`relax_start`].
+///
+/// # Safety
+/// As for [`electrons_compute`].
+#[no_mangle]
+pub unsafe extern "C" fn relaxation_order(
+    kind: i32,
+    number: u32,
+    atomic_numbers: *const f64,
+    atom_count: usize,
+    positions: *const f64,
+    charge: i32,
+    unpaired: i32,
+    calculator: *const u8,
+    calculator_length: usize,
+    largest_force: f64,
+    max_steps: u32,
+) -> i32 {
+    let kind = if kind == relaxation_kind::SHOWN {
+        RelaxationKind::Shown
+    } else {
+        RelaxationKind::Hidden
+    };
+    let order = RelaxationOrder {
+        number,
+        kind,
+        molecule: molecule_at(atomic_numbers, atom_count, positions, charge, unpaired),
+        calculator: text_at(calculator, calculator_length),
+        limits: RelaxationLimits {
+            largest_force,
+            max_steps: max_steps as usize,
+        },
+    };
+    status_of(relaxations().order(order))
+}
+
+/// Calls off a relaxation by its number: one that waits is forgotten, the one that is
+/// going stops after the step it is taking, and nothing more is told of either. Returns 1
+/// if there was such a relaxation, 0 if not.
+#[no_mangle]
+pub extern "C" fn relaxation_cancel(number: u32) -> i32 {
+    i32::from(relaxations().cancel(number))
+}
+
+/// The number of the relaxation that is going, or 0.
+#[no_mangle]
+pub extern "C" fn relaxation_in_hand() -> u32 {
+    relaxations().in_hand().unwrap_or(0)
+}
+
+/// Says that the thread of relaxations has ended in a failure. The relaxation it had in
+/// hand went with it; the ones that wait are relaxed by the thread started next.
+#[no_mangle]
+pub extern "C" fn relaxation_thread_gone() {
+    relaxations().thread_is_gone();
+}
+
+/// Starts the thread of relaxations, if it is not going. Returns a [`status`].
+#[no_mangle]
+pub extern "C" fn relaxation_thread_start() -> i32 {
+    status_of(relaxations().start())
+}
+
 // ---- what went wrong
+//
+// The error is the calling thread's own: what went wrong last on it.
 
 #[no_mangle]
 pub extern "C" fn error_ptr() -> *const u8 {
-    match ERROR.lock() {
+    ERROR.with(|error| match error.try_borrow() {
         Ok(error) => error.as_ptr(),
         Err(_) => std::ptr::null(),
-    }
+    })
 }
 
 #[no_mangle]
 pub extern "C" fn error_len() -> usize {
-    match ERROR.lock() {
+    ERROR.with(|error| match error.try_borrow() {
         Ok(error) => error.len(),
         Err(_) => 0,
-    }
+    })
 }

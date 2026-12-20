@@ -12,6 +12,14 @@ const out = { ok: true, checks: [] };
 const note = (text, good) => { out.checks.push(`${good ? 'ok   ' : 'WRONG'} ${text}`); if (!good) out.ok = false; };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const until = async (cond, ms = 30000) => { const t = performance.now(); while (!cond()) { if (performance.now() - t > ms) return false; await sleep(20); } return true; };
+// A drag at rest asks for a picture at every position on its way, and the page shows each as
+// it comes, with the nuclei where that picture was computed. What a check looks at is the
+// picture of where the hand let go: the scene has those positions again, and a new result.
+// Call it right after the events of the drag, with the energy the scene had before.
+const shownWhereLetGo = (s, energyBefore) => {
+  const letGoAt = s.molecule.positions;
+  return until(() => s.result.energy !== energyBefore && s.molecule.positions === letGoAt, 5000);
+};
 async function openApp(query) {
   const done = new Promise((r) => frame.addEventListener('load', r, { once: true }));
   frame.src = '/app/index.html?wobble=0&' + query;
@@ -60,14 +68,14 @@ try {
     const cen = (pp, atoms) => [0, 1, 2].map((k) => atoms.reduce((t, a) => t + pp[3 * a + k], 0) / atoms.length);
     let p0 = Float64Array.from(s.molecule.positions), e0 = s.result.energy, [x, y] = screen(4);
     fire('pointerdown', x, y); for (let i = 1; i <= 8; i++) fire('pointermove', x + 5 * i, y - 4 * i); fire('pointerup', x + 40, y - 32);
-    await until(() => s.result.energy !== e0, 5000);
+    await shownWhereLetGo(s, e0);
     let p = s.molecule.positions;
     const shift = [0, 1, 2].map((k) => p[12 + k] - p0[12 + k]);
     note(`the two fragments of one library entry move separately: dragging N carries NH3 by ${(Math.hypot(...shift) * A).toFixed(2)} A, BH3 stays`,
       Math.hypot(...shift) > 0.3 && [4, 5, 6, 7].every((a) => [0, 1, 2].every((k) => Math.abs(p[3 * a + k] - p0[3 * a + k] - shift[k]) < 1e-9)) && [0, 1, 2, 3].every((a) => [0, 1, 2].every((k) => p[3 * a + k] === p0[3 * a + k])));
     p0 = Float64Array.from(p); e0 = s.result.energy; [x, y] = screen(4);
     fire('pointerdown', x, y, { shiftKey: true }); for (let i = 1; i <= 8; i++) fire('pointermove', x + 6 * i, y, { shiftKey: true }); fire('pointerup', x + 48, y, { shiftKey: true });
-    await until(() => s.result.energy !== e0, 5000);
+    await shownWhereLetGo(s, e0);
     p = s.molecule.positions;
     const c0 = cen(p0, [4, 5, 6, 7]), c1 = cen(p, [4, 5, 6, 7]), drift = Math.hypot(...c1.map((v, k) => v - c0[k])), turned = Math.hypot(...[0, 1, 2].map((k) => p[15 + k] - p0[15 + k]));
     note(`Shift-drag turns that piece about its own centre, not about the centre of the former molecule (piece centre moved ${drift.toExponential(1)} bohr, an H ${(turned * A).toFixed(2)} A, BH3 untouched)`,
@@ -87,14 +95,14 @@ try {
   {
     const p0 = Float64Array.from(s.molecule.positions), e0 = s.result.energy, [x, y] = screen(N);
     fire('pointerdown', x, y); for (let i = 1; i <= 8; i++) fire('pointermove', x + 5 * i, y - 3 * i); fire('pointerup', x + 40, y - 24);
-    await until(() => s.result.energy !== e0, 5000);
+    await shownWhereLetGo(s, e0);
     const p = s.molecule.positions, shift = [0, 1, 2].map((k) => p[3 * N + k] - p0[3 * N + k]);
     const rigid = [4, 5, 6, 7].every((a) => [0, 1, 2].every((k) => Math.abs(p[3 * a + k] - p0[3 * a + k] - shift[k]) < 1e-9));
     const still = [0, 1, 2, 3].every((a) => [0, 1, 2].every((k) => p[3 * a + k] === p0[3 * a + k]));
     note(`dragging the N nucleus moves all of NH3 by ${(Math.hypot(...shift) * A).toFixed(2)} A and leaves BH3 where it was; the picture is recomputed`, rigid && still && Math.hypot(...shift) > 0.3);
     const [x2, y2] = screen(N), nh = dist(p, N, 5), p1 = Float64Array.from(p), e1 = s.result.energy;
     fire('pointerdown', x2, y2, { shiftKey: true }); for (let i = 1; i <= 8; i++) fire('pointermove', x2 + 6 * i, y2, { shiftKey: true }); fire('pointerup', x2 + 48, y2, { shiftKey: true });
-    await until(() => s.result.energy !== e1, 5000);
+    await shownWhereLetGo(s, e1);
     const q = s.molecule.positions, cen = (pp) => [0, 1, 2].map((k) => (pp[12 + k] + pp[15 + k] + pp[18 + k] + pp[21 + k]) / 4);
     const moved = Math.hypot(...at(q, 5).map((v, k) => v - p1[15 + k])), drift = Math.hypot(...cen(q).map((v, k) => v - cen(p1)[k]));
     note(`Shift-drag turns NH3 about its own centre (an H moved ${(moved * A).toFixed(2)} A, the centre ${drift.toExponential(1)} bohr, N-H still ${dist(q, N, 5).toFixed(4)} A)`, moved > 0.3 && drift < 1e-9 && Math.abs(dist(q, N, 5) - nh) < 1e-9);
@@ -111,7 +119,7 @@ try {
       const goal = b.map((v, k) => v + (n[k] - v) / len * (2.45 / A)); // the point 2.45 A from boron on the B-N line
       const [x0, y0] = screen(N), [x1, y1] = project(goal, c.pageView.camera, cv.clientWidth, cv.clientHeight);
       fire('pointerdown', x0, y0); for (let i = 1; i <= 10; i++) fire('pointermove', x0 + (x1 - x0) * i / 10, y0 + (y1 - y0) * i / 10); fire('pointerup', x1, y1);
-      await until(() => s.result.energy !== e, 5000);
+      await shownWhereLetGo(s, e);
     }
     const url = c.snapshot(), t = await tint(url);
     await report('hands-on-the-way.png', url);

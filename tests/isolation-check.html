@@ -1,0 +1,27 @@
+<!doctype html><meta charset="utf-8"><title>isolation check</title>
+<style>body{margin:0;background:#222}iframe{border:0;display:block}</style>
+<iframe id="app" width="1400" height="900"></iframe>
+<script type="module">
+// Served without the two headers of app/_headers (tools/serve.mjs, under /not-isolated/),
+// the page cannot share memory between its calculation threads. It says so, and names the
+// headers, instead of standing still without a word.
+//   node tests/run-browser.mjs ../not-isolated/tests/isolation-check.html
+const report = (name, body) => fetch('/__report/' + name, { method: 'POST', body });
+const frame = document.getElementById('app');
+const out = { ok: true, checks: [] };
+const note = (text, good) => { out.checks.push(`${good ? 'ok   ' : 'WRONG'} ${text}`); if (!good) out.ok = false; };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+try {
+  note(`this page is not cross-origin isolated (crossOriginIsolated: ${self.crossOriginIsolated})`, self.crossOriginIsolated === false);
+  const done = new Promise((r) => frame.addEventListener('load', r, { once: true }));
+  frame.src = '/not-isolated/app/index.html?wobble=0&mol=h2o';
+  await done;
+  const status = frame.contentWindow.document.getElementById('status');
+  const startedAt = performance.now();
+  while (!status.classList.contains('error') && performance.now() - startedAt < 20000) await sleep(50);
+  const said = status.textContent;
+  note(`the page says why it does not compute: "${said}"`, status.classList.contains('error') && /cross-origin isolated/.test(said)
+    && /Cross-Origin-Opener-Policy: same-origin/.test(said) && /Cross-Origin-Embedder-Policy: require-corp/.test(said));
+} catch (e) { out.ok = false; out.error = String(e.stack || e); }
+await report('done.json', JSON.stringify(out, null, 1));
+</script>

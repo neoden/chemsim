@@ -3,5 +3,5 @@
 # (meta.check of a scenario shows it). Change it on purpose, rebuild, and commit the module.
 [toolchain]
 channel = "1.99.1"
-targets = ["wasm32-wasip1"]
+targets = ["wasm32-wasip1-threads"]
 profile = "minimal"

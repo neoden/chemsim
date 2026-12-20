@@ -35,13 +35,16 @@ setting reaches all three or none.
 - `relax/` — relaxation. `relax/tests/reference.json` is what the page's earlier JavaScript
   relaxation gave, which this one is held to.
 - `page/` — the page's module: the engine, relaxation and axtb behind a flat interface that
-  JavaScript calls without a binding generator (`page/src/interface.rs`).
+  JavaScript calls without a binding generator (`page/src/interface.rs`). It computes on the
+  thread that calls it, or, for pictures and relaxations, on two threads it starts itself
+  (`page/src/threads.rs`).
 - `chemsim_page.wasm` — the module, committed. `build.sh` rebuilds it, the same file wherever
   it is built; `chemsim_page.json` records what from, and `tests/module.test.mjs` checks that
   the record still holds.
 - `src/page-module.js` — the JavaScript half of the module's interface: text and numbers in
-  and out of its memory, and the WASI calls it needs. `src/units.js` — the tables of the
-  elements the page uses.
+  and out of its memory, the memory its threads share, and the WASI calls it needs.
+  `src/page-module-thread.js` — what a worker runs to become a thread of the module.
+  `src/units.js` — the tables of the elements the page uses.
 - `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml` — the workspace, and the Rust version the
   module is built with.
 - `cli/module-info.mjs` — what the module was built from.
@@ -56,7 +59,7 @@ cargo build --release                                   # the libraries and the 
 cargo test                                              # the engine, relaxation and the module's own code
 ./build.sh                                              # rebuild chemsim_page.wasm (rustup; the Rust version is pinned)
 node tests/module.test.mjs                              # the module is the one built from the sources here
-node tests/page-module.test.mjs                         # the built file, called from JavaScript as the page calls it
+node tests/page-module.test.mjs                         # the built file, called from JavaScript as the page calls it, its threads too
 ```
 
 The code is under the MIT license (`../LICENSE`); axtb inside the module is under the

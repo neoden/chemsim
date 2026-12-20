@@ -23,30 +23,44 @@
 //! The module has no way into the engine other than its door: what the page needs of a
 //! world, it asks for as any host does.
 //!
-//! [`Module`] is all of it in Rust, which the tests use. [`interface`] is the same as the
-//! functions the WebAssembly file exports.
+//! [`Module`] is all of it in Rust, on the thread that calls it, which the tests use.
+//!
+//! The page does not compute its pictures and relaxations on the thread that holds its
+//! world: the run would wait for them. [`threads`] has a thread for each of the two, in the
+//! same memory, that take orders and tell of their results. Each thread that computes keeps
+//! the memory it gives back ([`memory`]), so that they do not wait for each other.
+//!
+//! [`interface`] is all of that as the functions the WebAssembly file exports.
 
 pub mod electrons;
 pub mod interface;
+pub mod memory;
 pub mod molecule;
+pub mod relaxing;
 pub mod settings;
+pub mod threads;
 
 use chemsim_engine::api::{refusal, Host};
 use chemsim_engine::{Engine, Error};
-use chemsim_relax::{Relaxation, State};
+use chemsim_relax::State;
 use serde_json::Value;
 
-use electrons::{as_numbers, Electrons, Failure};
+use electrons::{Electrons, Failure};
 use molecule::Molecule;
-use settings::read_calculator;
+pub use relaxing::RelaxationLimits;
+use relaxing::Relaxing;
+
+/// In the WebAssembly file every thread keeps the memory it gives back.
+#[cfg(target_family = "wasm")]
+#[global_allocator]
+static MEMORY: memory::KeptByEachThread = memory::KeptByEachThread;
 
 /// Everything the page computes with.
 pub struct Module {
     /// The engine and the world it holds, if one is loaded.
     host: Host,
     electrons: Electrons,
-    /// The relaxation that is going on, if one was started.
-    relaxation: Option<Relaxation>,
+    relaxing: Relaxing,
 }
 
 impl Default for Module {
@@ -55,23 +69,13 @@ impl Default for Module {
     }
 }
 
-/// How a relaxation is asked for, beside the molecule and its calculator.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct RelaxationLimits {
-    /// The molecule is at its minimum when no component of the force on any atom is larger
-    /// than this, in hartree per bohr.
-    pub largest_force: f64,
-    /// The relaxation gives up after this many steps.
-    pub max_steps: usize,
-}
-
 impl Module {
     pub fn new() -> Module {
         let build_name = format!("chemsim-page {}", env!("CARGO_PKG_VERSION"));
         Module {
             host: Host::new(Engine::new().with_build_name(build_name)),
             electrons: Electrons::new(),
-            relaxation: None,
+            relaxing: Relaxing::new(),
         }
     }
 
@@ -111,13 +115,7 @@ impl Module {
         calculator: &str,
         fresh: bool,
     ) -> Result<Vec<f64>, Failure> {
-        let not_computed = |message: String| Failure {
-            message,
-            converged: true,
-        };
-        let settings = read_calculator(calculator).map_err(not_computed)?;
-        let found = self.electrons.compute(molecule, &settings, fresh)?;
-        as_numbers(&found).map_err(not_computed)
+        self.electrons.numbers_of(molecule, calculator, fresh)
     }
 
     // ---- 3. Relaxation
@@ -130,67 +128,23 @@ impl Module {
         calculator: &str,
         limits: RelaxationLimits,
     ) -> State {
-        self.relaxation = None;
-        let settings = match read_calculator(calculator) {
-            Ok(settings) => settings,
-            Err(message) => return State::Failed(message),
-        };
-        let how_far = chemsim_relax::Settings {
-            largest_force: limits.largest_force,
-            max_steps: limits.max_steps,
-        };
-        let made = settings.calculator_of(
-            &molecule.atomic_numbers,
-            &molecule.positions,
-            molecule.charge,
-            molecule.unpaired,
-        );
-        let relaxation = match made {
-            Ok(calculator) => Relaxation::start(calculator, &molecule.positions, &how_far),
-            Err(error) => Relaxation::that_could_not_start(&molecule.positions, error.to_string()),
-        };
-        let state = relaxation.state().clone();
-        self.relaxation = Some(relaxation);
-        state
+        self.relaxing.start(molecule, calculator, limits)
     }
 
     /// Takes one step of the relaxation, if it is going. Returns the state after it.
     pub fn step_relaxation(&mut self) -> State {
-        match &mut self.relaxation {
-            Some(relaxation) => relaxation.step().clone(),
-            None => nothing_is_relaxed(),
-        }
+        self.relaxing.step()
     }
 
     /// Lets go of the relaxation.
     pub fn stop_relaxation(&mut self) {
-        self.relaxation = None;
+        self.relaxing.stop();
     }
 
-    /// Where the relaxation is, as a flat list of numbers: how many steps were taken, the
-    /// energy (hartree), the largest component of the force on any atom (hartree per bohr),
-    /// the number of atoms, and then the position of each atom (bohr), three numbers for
-    /// each.
+    /// Where the relaxation is, as a flat list of numbers: see [`Relaxing::numbers`].
     pub fn relaxation_numbers(&self) -> Result<Vec<f64>, String> {
-        let Some(relaxation) = &self.relaxation else {
-            return Err(NOTHING_IS_RELAXED.to_string());
-        };
-        let positions = relaxation.positions();
-        let mut numbers = vec![
-            relaxation.steps() as f64,
-            relaxation.energy(),
-            relaxation.largest_force(),
-            positions.len() as f64,
-        ];
-        numbers.extend(positions.iter().flatten());
-        Ok(numbers)
+        self.relaxing.numbers()
     }
-}
-
-const NOTHING_IS_RELAXED: &str = "no relaxation was started";
-
-fn nothing_is_relaxed() -> State {
-    State::Failed(NOTHING_IS_RELAXED.to_string())
 }
 
 #[cfg(test)]

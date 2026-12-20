@@ -13,6 +13,21 @@
 //   module.startRelaxation(molecule, calculator, limits)
 //   module.stepRelaxation(), module.readRelaxation()
 //
+// Those compute on the thread that calls them. The module can also compute pictures and
+// relax molecules on two threads of its own, so that whoever holds the world does not wait:
+//
+//   const module = await loadPageModule(bytes, { startThread });
+//
+//   module.orderPicture('of_the_run', number, molecule, calculator)
+//   module.orderRelaxation('shown', number, molecule, calculator, limits)
+//
+// An order comes back at once, and the module starts the thread it needs. A thread of
+// WebAssembly is another instance of the same file over the same memory, in a worker of its
+// own: `startThread(thread)` is asked to start that worker, and the worker hands `thread` to
+// runPageModuleThread (page-module-thread.js), which is told of every picture and of every
+// step of a relaxation. The memory is shared between the workers, which a browser allows
+// only to a page that is cross-origin isolated (the two headers of app/_headers).
+//
 // A molecule is { numbers, positions, charge, unpaired }: atomic numbers, positions in bohr
 // as a flat list (three numbers for each atom), and the number of unpaired electrons (null
 // for the lowest the electron count allows). A calculator is the calculator of a frame of
@@ -20,9 +35,13 @@
 
 // ---- what the module asks of its surroundings
 //
-// The module is built for WASI (wasm32-wasip1), because Rust's standard library needs a
-// clock and axtb times its phases. It imports fourteen WASI calls. It has no files and no
-// arguments: everything about files answers "there is none".
+// The module is built for WASI with threads (wasm32-wasip1-threads), because Rust's
+// standard library needs a clock and threads, and axtb times its phases. It imports:
+//   its memory, which every thread of it shares;
+//   fourteen WASI calls. It has no files and no arguments: everything about files answers
+//   "there is none";
+//   `thread-spawn`, by which it starts a thread;
+//   `picture_ready` and `relaxation_at`, by which a thread tells what it has computed.
 const WASI_OK = 0;
 const WASI_BAD_FILE = 8;
 const WASI_NO_SUCH_CALL = 52;
@@ -30,9 +49,11 @@ const STANDARD_OUTPUT = 1;
 const STANDARD_ERROR = 2;
 const CHARACTER_DEVICE = 2;
 
-function wasiCalls(memoryOf) {
-  const view = () => new DataView(memoryOf().buffer);
-  const bytes = (address, length) => new Uint8Array(memoryOf().buffer, address, length);
+// The memory is shared between threads. A browser does not write random bytes into shared
+// memory or decode text from it directly: both go through a copy.
+function wasiCalls(memory) {
+  const view = () => new DataView(memory.buffer);
+  const bytes = (address, length) => new Uint8Array(memory.buffer, address, length);
 
   return {
     clock_time_get(_clock, _precision, resultAddress) {
@@ -42,7 +63,9 @@ function wasiCalls(memoryOf) {
     },
     // Rust seeds its hash tables with this. Nothing the module computes depends on it.
     random_get(address, length) {
-      crypto.getRandomValues(bytes(address, length));
+      const random = new Uint8Array(length);
+      crypto.getRandomValues(random);
+      bytes(address, length).set(random);
       return WASI_OK;
     },
     environ_sizes_get(countAddress, sizeAddress) {
@@ -102,10 +125,124 @@ function wasiCalls(memoryOf) {
   };
 }
 
+// ---- the memory the module asks for
+//
+// A WebAssembly file lists what it imports. For its memory it says how many pages (64 KiB
+// each) it starts with and how many it may grow to, and the memory it is given must fit
+// that. The two numbers are read from the file itself, so that nothing here has to be kept
+// in step with how the module was linked.
+const SECTION_OF_IMPORTS = 2;
+const IMPORTED_FUNCTION = 0;
+const IMPORTED_TABLE = 1;
+const IMPORTED_MEMORY = 2;
+const IMPORTED_GLOBAL = 3;
+const HAS_A_MAXIMUM = 1;
+
+function memoryAskedFor(bytes) {
+  // After the four bytes that say "WebAssembly" and the four of its version.
+  let at = 8;
+
+  const readByte = () => bytes[at++];
+  // A whole number as WebAssembly writes it: seven bits in a byte, the lowest first, and
+  // the eighth bit says that another byte follows.
+  const readNumber = () => {
+    let value = 0;
+    let scale = 1;
+    for (;;) {
+      const byte = readByte();
+      value += (byte & 0x7f) * scale;
+      scale *= 128;
+      if ((byte & 0x80) === 0) return value;
+    }
+  };
+  const skipName = () => {
+    const length = readNumber();
+    at += length;
+  };
+  const readLimits = () => {
+    const flags = readByte();
+    const initial = readNumber();
+    const maximum = flags & HAS_A_MAXIMUM ? readNumber() : null;
+    return { initial, maximum };
+  };
+
+  while (at < bytes.length) {
+    const section = readByte();
+    const sectionLength = readNumber();
+    const nextSection = at + sectionLength;
+    if (section !== SECTION_OF_IMPORTS) {
+      at = nextSection;
+      continue;
+    }
+    const importCount = readNumber();
+    for (let index = 0; index < importCount; index++) {
+      // From which module, and under which name.
+      skipName();
+      skipName();
+      const kind = readByte();
+      if (kind === IMPORTED_MEMORY) {
+        return readLimits();
+      } else if (kind === IMPORTED_FUNCTION) {
+        readNumber();
+      } else if (kind === IMPORTED_TABLE) {
+        readByte();
+        readLimits();
+      } else if (kind === IMPORTED_GLOBAL) {
+        readByte();
+        readByte();
+      } else {
+        throw new Error(`the chemsim module imports something of kind ${kind}, which is not read here`);
+      }
+    }
+    break;
+  }
+  throw new Error('the chemsim module imports no memory: it was not built with threads');
+}
+
+// The module compiled, with the memory it asks for. Made once from the bytes of the file;
+// every instance is made from it (making another instance of a compiled module is cheap).
+export async function preparePageModule(source) {
+  const bytes = new Uint8Array(source);
+  const compiled = await WebAssembly.compile(bytes);
+  return { compiled, memoryAsked: memoryAskedFor(bytes) };
+}
+
+// An instance of the module over `memory`: the first, or a thread.
+//   startThread(startArgument)  called by the module when it starts a thread; answers the
+//                               number of the thread, or a negative number if it cannot
+//   pictureReady, relaxationAt  called by the module on the threads that compute
+export async function instantiateOver(compiled, memory, { startThread, pictureReady, relaxationAt }) {
+  const imports = {
+    env: { memory },
+    wasi_snapshot_preview1: wasiCalls(memory),
+    wasi: { 'thread-spawn': startThread },
+    chemsim: { picture_ready: pictureReady, relaxation_at: relaxationAt },
+  };
+  const instance = await WebAssembly.instantiate(compiled, imports);
+  return instance.exports;
+}
+
+// ---- out of the module's memory
+// Copies: the memory is shared, and the module overwrites what it leaves at the next call.
+const decoder = new TextDecoder();
+const encoder = new TextEncoder();
+
+export function textAt(memory, address, length) {
+  return decoder.decode(new Uint8Array(memory.buffer, address, length).slice());
+}
+
+export function numbersAt(memory, address, length) {
+  return new Float64Array(memory.buffer, address, length).slice();
+}
+
 // ---- the states and statuses the module answers with (engine/page/src/interface.rs)
-const STATUS_OK = 0;
-const STATUS_NOT_CONVERGED = 1;
-const RELAXATION_STATES = ['going', 'converged', 'out_of_steps', 'failed'];
+export const STATUS_OK = 0;
+export const STATUS_NOT_CONVERGED = 1;
+export const RELAXATION_STATES = ['going', 'converged', 'out_of_steps', 'failed'];
+// What a picture is of: a molecule at rest, or a frame of the run. And how much of a
+// relaxation is told of: where the molecule is after every step, or only where it arrives.
+export const PICTURE_KINDS = ['at_rest', 'of_the_run'];
+export const RELAXATION_KINDS = ['shown', 'hidden'];
 
 // How many numbers the header of an electronic structure has (engine/page/src/electrons.rs).
 const ELECTRONS_HEADER = 6;
@@ -167,30 +304,74 @@ export function unpackElectrons(numbers) {
   };
 }
 
-// source: the bytes of the module, or a WebAssembly.Module compiled from them (making
-// another instance of a compiled module is cheap).
-export async function loadPageModule(source) {
-  let exports = null;
-  const imports = { wasi_snapshot_preview1: wasiCalls(() => exports.memory) };
-  const made = await WebAssembly.instantiate(source, imports);
-  // Given bytes, instantiate answers { module, instance }; given a module, the instance.
-  const instance = made.instance ?? made;
-  exports = instance.exports;
+// Where a relaxation is, from the flat list of numbers the module gives:
+// { steps, energy (Eh), largestForce (Eh/bohr), positions (bohr, flat) }.
+export function unpackRelaxation(numbers) {
+  const atomCount = numbers[3];
+  return {
+    steps: numbers[0],
+    energy: numbers[1],
+    largestForce: numbers[2],
+    positions: numbers.slice(4, 4 + 3 * atomCount),
+  };
+}
 
-  const encoder = new TextEncoder();
-  const decoder = new TextDecoder();
+// source: the bytes of the module, or what preparePageModule made of them.
+// startThread(thread): starts a worker that hands `thread` to runPageModuleThread. Not
+// given, the module has no threads: an order for a picture or a relaxation is refused.
+// thread: { compiled, memory, threadId, startArgument, of }, with `of` saying what the
+// thread is for: 'pictures' or 'relaxations'.
+export async function loadPageModule(source, { startThread = null } = {}) {
+  const prepared = source.compiled ? source : await preparePageModule(source);
+  const { compiled, memoryAsked } = prepared;
+  const memory = new WebAssembly.Memory({
+    initial: memoryAsked.initial,
+    maximum: memoryAsked.maximum,
+    shared: true,
+  });
+
+  // The module starts a thread from inside a call that orders something: which one says
+  // what the thread is for.
+  let startingThreadOf = null;
+  let lastThreadId = 0;
+  const NO_THREAD = -1;
+  // Why the last thread could not be started, for whoever ordered what needed it.
+  let whyNoThread = '';
+
+  const exports = await instantiateOver(compiled, memory, {
+    // Nothing may be thrown from here: the module is in the middle of a call, and would be
+    // left as it stands. A thread that cannot be started is answered with NO_THREAD, and
+    // the module then says so itself.
+    startThread(startArgument) {
+      if (!startThread) {
+        whyNoThread = 'the module was loaded without a way to start threads';
+        return NO_THREAD;
+      }
+      const threadId = ++lastThreadId;
+      try {
+        startThread({ compiled, memory, threadId, startArgument, of: startingThreadOf });
+      } catch (error) {
+        whyNoThread = String(error?.message ?? error);
+        return NO_THREAD;
+      }
+      return threadId;
+    },
+    // Called on the threads that compute, which are other instances.
+    pictureReady() {},
+    relaxationAt() {},
+  });
 
   // ---- into the module's memory, and out of it
   function writeText(text) {
     const encoded = encoder.encode(text);
     const address = exports.chemsim_alloc(encoded.length);
-    new Uint8Array(exports.memory.buffer, address, encoded.length).set(encoded);
+    new Uint8Array(memory.buffer, address, encoded.length).set(encoded);
     return { address, length: encoded.length, bytes: encoded.length };
   }
 
   function writeNumbers(numbers) {
     const address = exports.chemsim_alloc(8 * numbers.length);
-    new Float64Array(exports.memory.buffer, address, numbers.length).set(numbers);
+    new Float64Array(memory.buffer, address, numbers.length).set(numbers);
     return { address, length: numbers.length, bytes: 8 * numbers.length };
   }
 
@@ -199,14 +380,11 @@ export async function loadPageModule(source) {
   }
 
   function readText(address, length) {
-    return decoder.decode(new Uint8Array(exports.memory.buffer, address, length).slice());
+    return textAt(memory, address, length);
   }
 
-  // A copy: the module overwrites its numbers at the next call.
   function readNumbers() {
-    const address = exports.numbers_ptr();
-    const length = exports.numbers_len();
-    return new Float64Array(exports.memory.buffer, address, length).slice();
+    return numbersAt(memory, exports.numbers_ptr(), exports.numbers_len());
   }
 
   function lastError() {
@@ -240,6 +418,23 @@ export async function loadPageModule(source) {
       free(numbers);
       free(positions);
       free(calculatorText);
+    }
+  }
+
+  // Runs a call that may start a thread of `what`: 'pictures' or 'relaxations'. If the
+  // thread it needs could not be started, that is thrown, with the reason.
+  function withThreadOf(what, order) {
+    startingThreadOf = what;
+    whyNoThread = '';
+    let status;
+    try {
+      status = order();
+    } finally {
+      startingThreadOf = null;
+    }
+    if (status !== STATUS_OK) {
+      const said = lastError();
+      throw new Error(whyNoThread ? `${said} (${whyNoThread})` : said);
     }
   }
 
@@ -320,18 +515,89 @@ export async function loadPageModule(source) {
     readRelaxation() {
       const status = guarded(() => exports.relax_read());
       if (status !== STATUS_OK) return null;
-      const numbers = readNumbers();
-      const atomCount = numbers[3];
-      return {
-        steps: numbers[0],
-        energy: numbers[1],
-        largestForce: numbers[2],
-        positions: numbers.slice(4, 4 + 3 * atomCount),
-      };
+      return unpackRelaxation(readNumbers());
     },
 
     stopRelaxation() {
       guarded(() => exports.relax_stop());
+    },
+
+    // ---- 4. pictures and relaxations on threads of the module's own
+    // An order comes back at once; what is computed goes to whoever the thread's worker
+    // tells (page-module-thread.js). `number` is the caller's own, from 1 on, and comes
+    // back with the result.
+
+    // Orders the picture of a molecule: its electronic structure, as electronicStructure
+    // gives it. kind: 'at_rest' or 'of_the_run'. An order of the same kind that has not
+    // been begun is replaced, and a molecule at rest is computed before a frame of the run.
+    orderPicture(kind, number, molecule, calculator, fresh = false) {
+      withThreadOf('pictures', () =>
+        withMolecule(molecule, calculator, (numbers, positions, charge, unpaired, calculatorText) =>
+          exports.picture_order(
+            PICTURE_KINDS.indexOf(kind), number,
+            numbers.address, numbers.length, positions.address, charge, unpaired,
+            calculatorText.address, calculatorText.length, fresh ? 1 : 0,
+          )));
+    },
+
+    // Takes back the order of this kind that waits, if it has not been begun. Answers its
+    // number, or null if none waited.
+    takeBackPicture(kind) {
+      const number = guarded(() => exports.picture_take_back(PICTURE_KINDS.indexOf(kind)));
+      return number === 0 ? null : number;
+    },
+
+    // The picture that is being computed: { kind, number }, or null.
+    pictureInHand() {
+      const kind = guarded(() => exports.picture_in_hand_kind());
+      if (kind < 0) return null;
+      return { kind: PICTURE_KINDS[kind], number: exports.picture_in_hand_number() };
+    },
+
+    // The thread of pictures has ended in a failure (its worker says so): the picture it
+    // had in hand went with it. The orders that wait are computed by the thread that
+    // startPictureThread, or the next order, starts.
+    pictureThreadIsGone() {
+      guarded(() => exports.picture_thread_gone());
+    },
+
+    startPictureThread() {
+      withThreadOf('pictures', () => guarded(() => exports.picture_thread_start()));
+    },
+
+    // Orders the relaxation of a molecule: it waits behind the ones ordered before it.
+    // kind: 'shown' (where the molecule is after every step is told) or 'hidden' (only
+    // where it arrives). limits: as for startRelaxation.
+    orderRelaxation(kind, number, molecule, calculator, limits) {
+      withThreadOf('relaxations', () =>
+        withMolecule(molecule, calculator, (numbers, positions, charge, unpaired, calculatorText) =>
+          exports.relaxation_order(
+            RELAXATION_KINDS.indexOf(kind), number,
+            numbers.address, numbers.length, positions.address, charge, unpaired,
+            calculatorText.address, calculatorText.length,
+            limits.largestForce, limits.maxSteps,
+          )));
+    },
+
+    // Calls off a relaxation by its number, whether it waits or is going: nothing more is
+    // told of it. Answers whether there was such a relaxation.
+    cancelRelaxation(number) {
+      return guarded(() => exports.relaxation_cancel(number)) === 1;
+    },
+
+    // The number of the relaxation that is going, or null.
+    relaxationInHand() {
+      const number = guarded(() => exports.relaxation_in_hand());
+      return number === 0 ? null : number;
+    },
+
+    // As pictureThreadIsGone and startPictureThread, for the thread of relaxations.
+    relaxationThreadIsGone() {
+      guarded(() => exports.relaxation_thread_gone());
+    },
+
+    startRelaxationThread() {
+      withThreadOf('relaxations', () => guarded(() => exports.relaxation_thread_start()));
     },
   };
 }

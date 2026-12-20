@@ -1,29 +1,35 @@
-// The page's module (engine/chemsim_page.wasm), loaded into a worker.
+// The page's module (engine/chemsim_page.wasm), loaded into the run's worker.
 //
-// The page has two workers and each loads the file for itself: two copies of the module,
-// one that runs the world and one that computes what is drawn. (Threads inside one copy
-// would need shared memory, which a browser allows only with headers that GitHub Pages
-// cannot set.)
-import { loadPageModule } from '../../engine/src/page-module.js';
+// The page has one copy of the module. The run's worker holds it, with the world in it. The
+// module starts two threads of its own, for pictures and for relaxations: each is a worker
+// (thread-worker.js) with another instance of the same file over the same memory. Sharing
+// memory between workers is what a browser allows only to a page that is cross-origin
+// isolated: the site sends the two headers for that (app/_headers).
+import { loadPageModule, preparePageModule } from '../../engine/src/page-module.js';
 
 const MODULE_URL = new URL('../../engine/chemsim_page.wasm', import.meta.url);
 
-// The file is fetched and compiled once in a worker; an instance of it is made each time.
-let compiled = null;
+// The file is fetched and compiled once.
+let prepared = null;
 
-function compiledModule() {
-  if (!compiled) {
-    compiled = fetch(MODULE_URL)
+function preparedModule() {
+  if (!prepared) {
+    prepared = fetch(MODULE_URL)
       .then((response) => {
         if (!response.ok) throw new Error(`chemsim_page.wasm: HTTP ${response.status}`);
         return response.arrayBuffer();
       })
-      .then((bytes) => WebAssembly.compile(bytes));
+      .then((bytes) => preparePageModule(bytes));
   }
-  return compiled;
+  return prepared;
 }
 
-// A new instance of the module: its own world, its own calculators, nothing computed yet.
-export async function newModule() {
-  return loadPageModule(await compiledModule());
+// A new copy of the module: its own memory, no world, nothing computed yet.
+// startThread(thread): starts the worker of a thread the module asks for.
+export async function newModule(startThread) {
+  if (!self.crossOriginIsolated) {
+    throw new Error('this page is not cross-origin isolated, so its calculation threads cannot share memory: '
+      + 'the server must send Cross-Origin-Opener-Policy: same-origin and Cross-Origin-Embedder-Policy: require-corp');
+  }
+  return loadPageModule(await preparedModule(), { startThread });
 }

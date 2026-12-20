@@ -32,6 +32,7 @@ node tests/run-browser.mjs library-check.html      # every library molecule open
 node tests/run-browser.mjs experiments-check.html  # every experiment loads; hands-free ones give the promised products
 node tests/run-browser.mjs speed-check.html        # frame time per molecule
 node tests/run-browser.mjs site-check.html         # the built dist/: works from a subfolder, no external requests, licences in place
+node tests/run-browser.mjs ../not-isolated/tests/isolation-check.html   # served without the two headers, the page says why it does not compute
 node tests/screenshot.mjs "mol=bh3nh3&wobble=0" tests/out/app.png
 ```
 

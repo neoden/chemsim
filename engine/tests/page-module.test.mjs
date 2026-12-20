@@ -4,10 +4,11 @@
 // that was built does the same when JavaScript calls it: text and numbers get in and out of
 // its memory whole, and it runs on the few WASI calls it is given.
 import { readFileSync } from 'node:fs';
-import { loadPageModule } from '../src/page-module.js';
+import { Worker, MessageChannel } from 'node:worker_threads';
+import { loadPageModule, preparePageModule } from '../src/page-module.js';
 
 const engine = new URL('../', import.meta.url);
-const compiled = await WebAssembly.compile(readFileSync(new URL('chemsim_page.wasm', engine)));
+const compiled = await preparePageModule(readFileSync(new URL('chemsim_page.wasm', engine)));
 const example = JSON.parse(readFileSync(new URL('core/examples/bh3-nh3.json', engine), 'utf8'));
 const relaxed = JSON.parse(readFileSync(new URL('relax/tests/reference.json', engine), 'utf8'));
 
@@ -180,6 +181,152 @@ const moleculeInWater = { ...molecule, positions: present.flatMap((index) => fra
 const drawnInWater = module.electronicStructure(moleculeInWater, frameInWater.calculator, true);
 check(drawnInWater.ok && Math.abs(drawnInWater.energy - frameInWater.potential_energy.amount) < 1e-6,
   'the picture of a frame in water has the energy of the frame', `${drawnInWater.energy} against ${JSON.stringify(frameInWater.potential_energy)}`);
+
+// ---- 5. pictures and relaxations on threads of the module's own
+// The module starts a thread by asking for a worker. Here the worker is Node's, and sends
+// what the thread computes back through a port.
+const threadsStarted = [];
+const pictured = [];
+const relaxations = [];
+let waiting = null;
+
+function takeFromThread(message) {
+  if (message.picture) pictured.push(message.picture);
+  if (message.relaxation) relaxations.push(message.relaxation);
+  if (waiting && waiting.until()) {
+    const { resolve } = waiting;
+    waiting = null;
+    resolve();
+  }
+}
+
+// Waits until what the threads have sent makes `until` true.
+function arrival(until) {
+  if (until()) return Promise.resolve();
+  return new Promise((resolve) => { waiting = { until, resolve }; });
+}
+
+function startThread(thread) {
+  const channel = new MessageChannel();
+  channel.port1.on('message', takeFromThread);
+  const worker = new Worker(new URL('thread-for-tests.mjs', import.meta.url));
+  worker.postMessage({ thread, toTest: channel.port2 }, [channel.port2]);
+  threadsStarted.push({ of: thread.of, worker });
+}
+
+const pictureNumbered = (number) => pictured.find((picture) => picture.number === number);
+const samePicture = (first, second) => first.energy === second.energy
+  && first.coeff.every((value, index) => value === second.coeff[index])
+  && first.eps.every((value, index) => value === second.eps[index]);
+
+const withThreads = await loadPageModule(compiled, { startThread });
+withThreads.call('user', 'start', { scenario: example });
+const startFrame = withThreads.call('user', 'frame');
+const startMolecule = {
+  numbers: startFrame.numbers,
+  positions: startFrame.positions.amount.flat(),
+  charge: startFrame.charge,
+  unpaired: startFrame.unpaired,
+};
+const pictureHere = withThreads.electronicStructure(startMolecule, startFrame.calculator, true);
+
+check(withThreads.pictureInHand() === null && withThreads.takeBackPicture('of_the_run') === null,
+  'before anything is ordered no picture is in hand and none waits');
+withThreads.orderPicture('of_the_run', 1, startMolecule, startFrame.calculator, true);
+check(threadsStarted.length === 1 && threadsStarted[0].of === 'pictures', 'the first order for a picture starts the thread of pictures');
+await arrival(() => pictureNumbered(1));
+const fromTheThread = pictureNumbered(1);
+check(fromTheThread.ok && fromTheThread.kind === 'of_the_run' && fromTheThread.ms >= 0,
+  'the picture comes from the thread with the kind and the number of its order', JSON.stringify(fromTheThread).slice(0, 200));
+check(samePicture(fromTheThread, pictureHere), 'a picture computed on the thread of pictures is the same to the bit as one computed on the thread that asks');
+
+withThreads.orderPicture('at_rest', 2, { ...startMolecule, unpaired: 1 }, startFrame.calculator, true);
+await arrival(() => pictureNumbered(2));
+check(pictureNumbered(2).ok === false && pictureNumbered(2).error.length > 0 && pictureNumbered(2).kind === 'at_rest',
+  'a picture that cannot be computed comes from the thread as a failure with its reason', JSON.stringify(pictureNumbered(2)));
+
+// While the threads compute, the world goes on, and goes the same way.
+const alone = await loadPageModule(compiled);
+alone.call('user', 'start', { scenario: example });
+for (let step = 1; step <= 40; step++) {
+  withThreads.call('user', 'run', { for: femtoseconds(timeStep) });
+  alone.call('user', 'run', { for: femtoseconds(timeStep) });
+  const frameNow = withThreads.call('user', 'frame');
+  const moleculeNow = { ...startMolecule, positions: frameNow.positions.amount.flat() };
+  withThreads.orderPicture('of_the_run', 100 + step, moleculeNow, frameNow.calculator, true);
+}
+check(JSON.stringify(withThreads.call('user', 'frame').positions) === JSON.stringify(alone.call('user', 'frame').positions),
+  'the run goes the same way to the bit while its frames are pictured on another thread');
+await arrival(() => pictureNumbered(140));
+const lastFrame = withThreads.call('user', 'frame');
+const lastHere = withThreads.electronicStructure({ ...startMolecule, positions: lastFrame.positions.amount.flat() }, lastFrame.calculator, true);
+check(samePicture(pictureNumbered(140), lastHere), 'the newest frame ordered is pictured, whichever of those before it were skipped',
+  `${pictured.filter((picture) => picture.number > 100).length} of 40 frames were pictured`);
+
+// Relaxation: the same molecules as above, on the thread of relaxations.
+const relaxationNumbered = (number) => relaxations.filter((relaxation) => relaxation.number === number);
+const endOf = (number) => relaxationNumbered(number).find((relaxation) => relaxation.state !== 'going');
+const limits = { largestForce: 2e-5, maxSteps: 800 };
+const startOf = (key) => {
+  const reference = relaxed.cases.find((item) => item.key === key);
+  return { numbers: reference.atomic_numbers, positions: reference.start, charge: reference.charge, unpaired: reference.unpaired };
+};
+const relaxedHere = (key) => {
+  let { state } = withThreads.startRelaxation(startOf(key), gfn2, limits);
+  while (state === 'going') state = withThreads.stepRelaxation().state;
+  return { state, ...withThreads.readRelaxation() };
+};
+const sameNumbers = (first, second) => first.length === second.length && first.every((value, index) => value === second[index]);
+
+withThreads.orderRelaxation('hidden', 201, startOf('h2o'), gfn2, limits);
+check(threadsStarted.length === 2 && threadsStarted[1].of === 'relaxations', 'the first order for a relaxation starts the thread of relaxations');
+withThreads.orderRelaxation('shown', 202, startOf('ch3coo-'), gfn2, limits);
+await arrival(() => endOf(201) && endOf(202));
+const waterHere = relaxedHere('h2o');
+const hidden = endOf(201);
+check(relaxationNumbered(201).length === 1 && hidden.kind === 'hidden' && hidden.state === 'converged',
+  'a hidden relaxation is told of once, where it arrives');
+check(hidden.reached.steps === waterHere.steps && hidden.reached.energy === waterHere.energy && sameNumbers(hidden.reached.positions, waterHere.positions),
+  'a molecule relaxed on the thread of relaxations arrives where it does on the thread that asks, to the bit');
+const acetateHere = relaxedHere('ch3coo-');
+const shown = relaxationNumbered(202);
+const stepsShown = shown.map((relaxation) => relaxation.reached.steps);
+check(shown.length === acetateHere.steps + 1 && stepsShown.every((steps, index) => steps === index),
+  'a shown relaxation is told of after every step, from the start', `${stepsShown}`);
+check(sameNumbers(endOf(202).reached.positions, acetateHere.positions), 'and arrives at the same place to the bit');
+
+withThreads.orderRelaxation('hidden', 203, startOf('h2so4'), gfn2, limits);
+withThreads.orderRelaxation('hidden', 204, startOf('h2o'), gfn2, limits);
+withThreads.orderRelaxation('hidden', 205, startOf('o2'), gfn2, limits);
+check(withThreads.cancelRelaxation(204) === true && withThreads.cancelRelaxation(999) === false,
+  'a relaxation is called off by its number, and one that is not there is not');
+await arrival(() => endOf(203) && endOf(205));
+check(endOf(204) === undefined, 'nothing is told of a relaxation that was called off');
+
+const noStart = { ...startOf('h2o'), unpaired: 1 };
+withThreads.orderRelaxation('hidden', 206, noStart, gfn2, limits);
+await arrival(() => endOf(206));
+check(endOf(206).state === 'failed' && endOf(206).error.length > 0, 'a relaxation that cannot start is told of as failed, with its reason', JSON.stringify(endOf(206)).slice(0, 200));
+
+// A thread that is gone (here its worker is ended from outside) is said to be gone, and
+// the next order starts another.
+await threadsStarted[0].worker.terminate();
+withThreads.pictureThreadIsGone();
+withThreads.orderPicture('at_rest', 3, startMolecule, startFrame.calculator, true);
+check(threadsStarted.length === 3 && threadsStarted[2].of === 'pictures', 'after the thread of pictures is gone the next order starts a new one');
+await arrival(() => pictureNumbered(3));
+check(samePicture(pictureNumbered(3), pictureHere), 'and the new thread computes the same picture to the bit');
+
+// A module loaded without a way to start threads refuses an order, and computes on the
+// thread that asks as before.
+let refusedOrder = null;
+try {
+  alone.orderPicture('at_rest', 1, startMolecule, startFrame.calculator, true);
+} catch (error) {
+  refusedOrder = error.message;
+}
+check(typeof refusedOrder === 'string' && refusedOrder.includes('could not be started'),
+  'a module loaded without threads refuses an order for a picture and says why', String(refusedOrder));
 
 console.log(failed ? `\n${failed} of ${checked} checks failed` : `\n${checked} checks passed`);
 process.exit(failed ? 1 : 0);
