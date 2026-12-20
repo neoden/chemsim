@@ -373,6 +373,11 @@ temperature, say).
   calculation of the whole world with its orbitals, made from scratch and kept while the
   world stands. `charges` has its own, without the orbitals, so that its answer does not
   depend on what was asked before.
+- **Levels can be asked of some atoms on their own.** `levels` and `orbital` take `of`: the
+  atoms are computed without the rest of the world, with the charge and the unpaired
+  electrons `part` says they would leave with. Which atoms is for whoever asks: a fragment
+  as the bonds stand now (`{ "fragment_of": "N1" }`), a list of atoms that were a molecule
+  before they bonded, one atom. The engine does not divide the world into molecules.
 - **Electrons that went astray are started again.** A calculator that starts each step from
   the electrons of the step before can go over to another solution for them, and nothing
   fails when it does: GFN2-xTB has unphysical ones of lower energy. The engine checks every

@@ -93,6 +93,10 @@ fn questions() -> Vec<Value> {
         json!({ "query": "bond_order", "between": ["N1", "B1"] }),
         json!({ "query": "spins" }),
         json!({ "query": "dipole" }),
+        // Each molecule on its own, with its orbitals, is one more.
+        json!({ "query": "levels", "of": ammonia }),
+        json!({ "query": "orbital", "level": "lumo", "of": borane }),
+        json!({ "query": "orbital", "level": "homo", "of": ammonia }),
         // The same again, in another order: by now all of it is kept.
         json!({ "query": "orbital", "level": "lumo" }),
         json!({ "query": "interaction", "of": borane, "with": ammonia }),

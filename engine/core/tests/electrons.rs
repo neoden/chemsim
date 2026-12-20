@@ -274,3 +274,121 @@ fn the_bond_of_ammonia_and_borane_shows_in_the_electrons_as_they_come_together()
     }
     assert!(holds_the_two, "a filled level holds N1 and B1 together");
 }
+
+fn energy_of(level: &Value) -> f64 {
+    number(&level["energy"]["amount"])
+}
+
+#[test]
+fn each_of_two_molecules_has_levels_of_its_own_and_the_pair_has_them_mixed() {
+    let mut session = start(&example());
+    let ammonia = json!({ "fragment_of": "N1" });
+    let borane = json!({ "fragment_of": "B1" });
+
+    // Ammonia on its own has eight electrons in four of its seven levels, borane six in three.
+    let of_ammonia = ask(&mut session, json!({ "query": "levels", "of": ammonia }));
+    assert_eq!(of_ammonia["levels"].as_array().unwrap().len(), 7);
+    assert_eq!(of_ammonia["homo"], json!(4));
+    let of_borane = ask(&mut session, json!({ "query": "levels", "of": borane }));
+    assert_eq!(of_borane["levels"].as_array().unwrap().len(), 7);
+    assert_eq!(of_borane["homo"], json!(3));
+    assert_eq!(of_borane["lumo"], json!(4));
+
+    // The highest filled level of ammonia is on its nitrogen, the lowest empty one of borane
+    // on its boron, and the second lies above the first: ammonia gives, borane takes.
+    let gives = ask(
+        &mut session,
+        json!({ "query": "orbital", "level": "homo", "of": ammonia }),
+    );
+    assert_eq!(gives["on_atoms"][0]["atom"], json!("N1"));
+    let takes = ask(
+        &mut session,
+        json!({ "query": "orbital", "level": "lumo", "of": borane }),
+    );
+    assert_eq!(takes["on_atoms"][0]["atom"], json!("B1"));
+    assert!(number(&takes["on_atoms"][0]["share"]) > 0.9, "{takes}");
+    assert!(energy_of(&takes) > energy_of(&gives));
+
+    // 3.2 Å apart the two feel each other a little already. The levels of the world at its
+    // gap are those two, moved apart: the filled one has gone down by a tenth of an eV, the
+    // empty one up by half an eV. That is how a pair of electrons begins to be shared.
+    let of_the_world = ask(&mut session, json!({ "query": "levels" }));
+    let levels = of_the_world["levels"].as_array().unwrap();
+    assert_eq!(levels.len(), 14);
+    let homo = number(&of_the_world["homo"]) as usize;
+    let lumo = number(&of_the_world["lumo"]) as usize;
+    let filled_went_down = energy_of(&gives) - energy_of(&levels[homo - 1]);
+    let empty_went_up = energy_of(&levels[lumo - 1]) - energy_of(&takes);
+    assert!(filled_went_down > 0.02 && filled_went_down < 0.5, "{filled_went_down}");
+    assert!(empty_went_up > 0.2 && empty_went_up < 1.0, "{empty_went_up}");
+
+    // Brought together they bond. What was ammonia is no fragment any more, and is asked
+    // about by its atoms; the fragment of nitrogen is now the whole world.
+    let moved = json!({
+        "action": "place", "what": borane, "anchor": "B1", "may_bond": true,
+        "at": {
+            "from": "N1", "along": { "lone_pair_of": "N1" },
+            "distance": { "unit": "A", "amount": 1.66 }
+        }
+    });
+    let reply = api::call(&mut session, "test", "act", &json!({ "do": moved, "report": false }));
+    assert!(reply.get("error").is_none(), "{reply}");
+    let of_the_adduct = ask(&mut session, json!({ "query": "levels" }));
+    let of_the_fragment = ask(&mut session, json!({ "query": "levels", "of": ammonia }));
+    assert_eq!(of_the_fragment, of_the_adduct);
+
+    let once_ammonia = json!(["N1", "H1", "H2", "H3"]);
+    let pair_alone = ask(
+        &mut session,
+        json!({ "query": "orbital", "level": "homo", "of": once_ammonia }),
+    );
+    assert_eq!(pair_alone["on_atoms"][0]["atom"], json!("N1"));
+    assert_eq!(pair_alone["between_atoms"], json!([]));
+
+    // In the adduct that pair is shared with boron, in a level that lies lower.
+    let level_count = of_the_adduct["levels"].as_array().unwrap().len();
+    let mut shared = None;
+    for level in 1..=level_count {
+        let orbital = ask(&mut session, json!({ "query": "orbital", "level": level }));
+        let is_filled = number(&orbital["electrons"]) > 1.5;
+        let pairs = orbital["between_atoms"].as_array().unwrap();
+        let holds_the_two = pairs.iter().any(|pair| {
+            pair["atoms"] == json!(["N1", "B1"]) && number(&pair["overlap"]) > 0.1
+        });
+        if is_filled && holds_the_two {
+            shared = Some(orbital);
+        }
+    }
+    let shared = shared.expect("a filled level holds N1 and B1 together");
+    assert!(energy_of(&shared) < energy_of(&pair_alone), "{shared}");
+}
+
+#[test]
+fn one_atom_of_a_molecule_has_levels_of_its_own() {
+    let mut session = start(&example());
+    // Nitrogen out of ammonia, as an atom on its own: a 2s level and three 2p, five
+    // electrons, one of them unpaired.
+    let found = api::call(
+        &mut session,
+        "test",
+        "query",
+        &json!({ "ask": { "query": "levels", "of": "N1" } }),
+    );
+    assert!(found.get("error").is_none(), "{found}");
+    let rule = found["rule"].as_str().unwrap();
+    assert!(
+        rule.contains("these atoms on their own, with charge 0 and 1 unpaired"),
+        "{rule}"
+    );
+    let levels = found["answer"]["levels"].as_array().unwrap();
+    assert_eq!(levels.len(), 4);
+    let electrons: f64 = levels.iter().map(|level| number(&level["electrons"])).sum();
+    assert!((electrons - 5.0).abs() < 1e-6);
+
+    let lowest = ask(
+        &mut session,
+        json!({ "query": "orbital", "level": 1, "of": "N1" }),
+    );
+    assert_eq!(lowest["on_atoms"][0]["atom"], json!("N1"));
+    assert!(number(&lowest["on_atoms"][0]["shells"]["2s"]) > 0.99, "{lowest}");
+}

@@ -729,8 +729,9 @@ The energy levels of the electrons of the world, and the two between which it gi
 | Field | | Takes | Meaning |
 |---|---|---|---|
 | `query` | required | `"levels"` | which question this is |
+| `of` |  | [selector](#selector) | the atoms whose levels these are, computed on their own without the rest of the world: a molecule, a part of one, an atom; not written: the whole world |
 
-Example: `query { "ask": {"query":"levels"} }`
+Example: `query { "ask": {"query":"levels","of":{"fragment_of":"N1"}} }`
 
 Answers the levels, the lowest first, with their energies in eV:
 
@@ -754,6 +755,7 @@ What one level is made of: its share on each atom and shell, the atoms it holds 
 |---|---|---|---|
 | `query` | required | `"orbital"` | which question this is |
 | `level` | required | whole number, not negative, or `"homo"` or `"lumo"` | which level: its number as `levels` gives it (1 is the lowest), or `homo` or `lumo` |
+| `of` |  | [selector](#selector) | the atoms whose levels these are, computed on their own without the rest of the world: a molecule, a part of one, an atom; not written: the whole world |
 
 Example: `query { "ask": {"query":"orbital","level":"homo"} }`
 

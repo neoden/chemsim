@@ -32,8 +32,8 @@ use crate::quantity::{
     Angle, Energy, Force, Length, LengthUnit, Quantity, Temperature, Velocity, VelocityUnit,
 };
 use crate::select::{
-    atoms_of_point, axis, point, resolve, resolve_one, Axis, AxisSpec, PointSpec, Reading,
-    Selector, AXIS, POINT, SELECTOR,
+    atoms_of_point, axis, point, resolve, resolve_one, resolve_some, Axis, AxisSpec, PointSpec,
+    Reading, Selector, AXIS, POINT, SELECTOR,
 };
 use crate::shape::{AmountShape, Definition, Described, Field, Kind};
 use crate::units::{bohr_to_angstrom, electron_count, BOLTZMANN};
@@ -84,10 +84,11 @@ pub enum Query {
     Charges(Selector),
     /// The charge and unpaired electrons a part would have if it were taken away.
     Part(Selector),
-    /// The levels of the electrons of the world.
-    Levels,
-    /// What one level is made of.
-    Orbital(WhichLevel),
+    /// The levels of the electrons: of the world, or of some of its atoms on their own.
+    Levels(Option<Selector>),
+    /// What one level is made of: a level of the world, or of some of its atoms on their
+    /// own.
+    Orbital(WhichLevel, Option<Selector>),
     /// The bond order of two atoms.
     BondOrder(Selector, Selector),
     /// The bond orders: of every pair that shares electrons, or of those that touch a
@@ -133,8 +134,8 @@ impl Query {
             Query::Collision(..) => "collision",
             Query::Charges(_) => "charges",
             Query::Part(_) => "part",
-            Query::Levels => "levels",
-            Query::Orbital(_) => "orbital",
+            Query::Levels(_) => "levels",
+            Query::Orbital(..) => "orbital",
             Query::BondOrder(..) => "bond_order",
             Query::BondOrders(_) => "bond_orders",
             Query::Spins(_) => "spins",
@@ -182,7 +183,10 @@ impl Query {
                 first.collect_names(&mut names);
                 second.collect_names(&mut names);
             }
-            Query::Bonds(selector) | Query::BondOrders(selector) => {
+            Query::Bonds(selector)
+            | Query::BondOrders(selector)
+            | Query::Levels(selector)
+            | Query::Orbital(_, selector) => {
                 if let Some(selector) = selector {
                     selector.collect_names(&mut names);
                 }
@@ -204,8 +208,6 @@ impl Query {
             }
             Query::Composition
             | Query::Fragments
-            | Query::Levels
-            | Query::Orbital(_)
             | Query::Dipole
             | Query::Energy
             | Query::Temperature
@@ -388,6 +390,14 @@ const fn named(name: &'static [&'static str]) -> Field {
 }
 
 const SECOND_SET: &str = "the other set; not written: every atom that is not in `of`";
+
+/// The field of `levels` and `orbital` that asks for some atoms without the rest.
+const ON_THEIR_OWN: Field = Field::optional(
+    "of",
+    Kind::Defined(&SELECTOR),
+    "the atoms whose levels these are, computed on their own without the rest of the world: \
+     a molecule, a part of one, an atom; not written: the whole world",
+);
 
 const CONTACT: &[Field] = &[
     Field::required(
@@ -818,8 +828,8 @@ pub const QUERIES: &[QueryKind] = &[
                 which `orbital`, `bond_order`, `bond_orders`, `spins` and `dipole` share.",
         answer: "the levels, the lowest first, with their energies in eV",
         answer_kind: Kind::Object(electron_queries::LEVELS),
-        fields: &[named(&["levels"])],
-        example: "{}",
+        fields: &[named(&["levels"]), ON_THEIR_OWN],
+        example: "{ \"of\": { \"fragment_of\": \"N1\" } }",
     },
     QueryKind {
         name: "orbital",
@@ -835,6 +845,7 @@ pub const QUERIES: &[QueryKind] = &[
                 "which level: its number as `levels` gives it (1 is the lowest), or `homo` or \
                  `lumo`",
             ),
+            ON_THEIR_OWN,
         ],
         example: "{ \"level\": \"homo\" }",
     },
@@ -1071,8 +1082,11 @@ impl Query {
                 Query::Charges(chosen.unwrap_or(Selector::All))
             }
             "part" => Query::Part(fields.required("of")?),
-            "levels" => Query::Levels,
-            "orbital" => Query::Orbital(fields.required_with("level", which_level)?),
+            "levels" => Query::Levels(fields.optional("of")?),
+            "orbital" => {
+                let which = fields.required_with("level", which_level)?;
+                Query::Orbital(which, fields.optional("of")?)
+            }
             "bond_order" => {
                 let [first, second] = fields.required_with("between", pair_of_atoms)?;
                 Query::BondOrder(first, second)
@@ -1415,16 +1429,21 @@ pub fn ask(
             ))
         }
         Query::Part(selector) => answer_part(world, &reading, side, selector),
-        Query::Levels => {
-            let found = electron_queries::levels(world, side)?;
-            Ok(Answer::with_rule(
-                Found::Levels(found),
-                electron_queries::LEVELS_RULE,
-            ))
+        Query::Levels(selector) => {
+            let chosen = match selector {
+                Some(selector) => Some(resolve_some(world, &reading, selector)?),
+                None => None,
+            };
+            let (found, rule) = electron_queries::levels(world, side, chosen.as_deref())?;
+            Ok(Answer::with_rule(Found::Levels(found), &rule))
         }
-        Query::Orbital(which) => {
-            let found = electron_queries::orbital(world, side, *which)?;
-            let rule = electron_queries::orbital_rule();
+        Query::Orbital(which, selector) => {
+            let chosen = match selector {
+                Some(selector) => Some(resolve_some(world, &reading, selector)?),
+                None => None,
+            };
+            let (found, rule) =
+                electron_queries::orbital(world, side, *which, chosen.as_deref())?;
             Ok(Answer::with_rule(Found::Orbital(found), &rule))
         }
         Query::BondOrder(first, second) => {

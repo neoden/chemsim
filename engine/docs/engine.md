@@ -92,6 +92,12 @@ their order and what they are made of mean something, their energies are rough, 
 those of the empty levels, and sharing a level out among atoms (Mulliken) is a way of
 counting, not something that can be measured.
 
+The levels can also be asked of some atoms on their own, without the rest of the world: of
+one molecule beside another, to see which gives electrons and which takes them, and then of
+the two together, to see how their levels have mixed. Which atoms make a part is said by
+whoever asks. The world keeps no division into molecules, and a part that has bonded to
+another is still asked about by naming its atoms.
+
 **A frame is complete.** It says the atoms, the charge of the world, its unpaired electrons
 and the calculator with its settings. A viewer can compute what it draws from a frame alone,
 without asking the world.

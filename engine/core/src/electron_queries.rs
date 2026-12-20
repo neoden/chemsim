@@ -6,6 +6,12 @@
 //! [`crate::calculations`]). Asked one after another about a world that stands, they cost
 //! that one calculation between them.
 //!
+//! The levels can also be asked of some atoms of the world on their own, without the rest:
+//! of one molecule beside another, of a part of a molecule, of one atom. Which atoms is for
+//! whoever asks; the engine does not divide the world. They are computed with the charge
+//! and the unpaired electrons the world gives them, as the query `part` tells them, and that
+//! calculation is kept as any other.
+//!
 //! The charges of the atoms are not read from it. The query `charges` has a calculation of
 //! its own, without the orbitals, which comes to the same charges with other last digits.
 //! If `charges` took whichever of the two was there, its answer would depend on what was
@@ -23,7 +29,7 @@ use crate::calculator::Computed;
 use crate::electrons::{Character, Electrons, Level, Shell};
 use crate::error::{Error, Result};
 use crate::quantity::{Dipole, Energy};
-use crate::query::{centre_of_mass, compute_on_the_side, ByAtom};
+use crate::query::{centre_of_mass, compute_on_the_side, states_of_parts, ByAtom, PartState};
 use crate::shape::{Described, Field, Kind};
 use crate::vector::{length, scale, subtract, Vec3};
 use crate::world::World;
@@ -34,12 +40,15 @@ const SHARE_WORTH_TELLING: f64 = 0.01;
 /// Two atoms with a bond order below this are not listed among the bond orders.
 const BOND_ORDER_WORTH_TELLING: f64 = 0.05;
 
-const FROM_ONE_CALCULATION: &str =
-    "from a calculation of the whole world with its orbitals, from scratch";
-
-pub const LEVELS_RULE: &str = "from a calculation of the whole world with its orbitals, from \
-     scratch. homo: the highest level with at least half an electron; lumo: the lowest with \
-     room for at least half an electron more";
+/// The rule the answer of `levels` rests on. `of_what`: what was computed
+/// ([`WithOrbitals::of_what`]).
+fn levels_rule(of_what: &str) -> String {
+    format!(
+        "from a calculation with the orbitals, from scratch, of {of_what}. homo: the highest \
+         level with at least half an electron; lumo: the lowest with room for at least half \
+         an electron more"
+    )
+}
 
 pub const BOND_ORDER_RULE: &str = "Mayer bond order, from a calculation of the whole world \
      with its orbitals, from scratch";
@@ -54,11 +63,13 @@ pub const DIPOLE_RULE: &str = "from a calculation of the whole world with its or
      scratch; about the centre of mass, which matters only when the world has a charge; it \
      points from the negative end to the positive";
 
-/// The rule the answer of `orbital` rests on.
-pub fn orbital_rule() -> String {
+/// The rule the answer of `orbital` rests on. `of_what`: what was computed
+/// ([`WithOrbitals::of_what`]).
+fn orbital_rule(of_what: &str) -> String {
     format!(
-        "Mulliken shares and overlaps, {FROM_ONE_CALCULATION}; atoms and shells with a share \
-         below 0.01 and pairs with an overlap below 0.1 either way are left out. {}",
+        "Mulliken shares and overlaps, from a calculation with the orbitals, from scratch, of \
+         {of_what}; atoms and shells with a share below 0.01 and pairs with an overlap below \
+         0.1 either way are left out. {}",
         Character::RULE
     )
 }
@@ -266,14 +277,16 @@ pub struct DipoleFound {
     pub size: Dipole,
 }
 
-/// The calculation of the whole world with its orbitals.
-struct OfTheWorld {
+/// A calculation with its orbitals: of the whole world, or of some of its atoms on their own.
+struct WithOrbitals {
     computed: Arc<Computed>,
     /// The atoms of the world it has, in the order the calculator saw them.
     atoms: Vec<usize>,
+    /// What was computed, in the words a rule says it with.
+    of_what: String,
 }
 
-impl OfTheWorld {
+impl WithOrbitals {
     fn electrons(&self) -> &Electrons {
         let electrons = self.computed.electrons.as_ref();
         electrons.expect("it was checked when the calculation was taken")
@@ -286,28 +299,73 @@ impl OfTheWorld {
     }
 }
 
-fn electrons_of_the_world(world: &World, side: &mut SideCalculations) -> Result<OfTheWorld> {
-    let atoms = world.present_indices();
-    if atoms.is_empty() {
-        return Err(Error::selector(
-            "the world has no atoms, and no electrons to ask about",
-        ));
-    }
-    let with_orbitals = true;
+/// The calculation, with the orbitals, of these atoms of the world with this charge and
+/// these unpaired electrons.
+fn with_orbitals(
+    world: &World,
+    side: &mut SideCalculations,
+    atoms: Vec<usize>,
+    state: PartState,
+    of_what: String,
+) -> Result<WithOrbitals> {
+    let want_orbitals = true;
     let computed = compute_on_the_side(
         world,
         side,
         &atoms,
-        world.charge(),
-        Some(world.unpaired()),
-        with_orbitals,
+        state.charge,
+        Some(state.unpaired),
+        want_orbitals,
     )?;
     if computed.electrons.is_none() {
         return Err(Error::selector(
             "the calculator of this world cannot tell the orbitals",
         ));
     }
-    Ok(OfTheWorld { computed, atoms })
+    Ok(WithOrbitals {
+        computed,
+        atoms,
+        of_what,
+    })
+}
+
+fn electrons_of_the_world(world: &World, side: &mut SideCalculations) -> Result<WithOrbitals> {
+    let atoms = world.present_indices();
+    if atoms.is_empty() {
+        return Err(Error::selector(
+            "the world has no atoms, and no electrons to ask about",
+        ));
+    }
+    let of_the_world = PartState {
+        charge: world.charge(),
+        unpaired: world.unpaired(),
+    };
+    with_orbitals(world, side, atoms, of_the_world, "the whole world".into())
+}
+
+/// The electrons of some atoms of the world on their own, without the rest of it: with the
+/// charge and the unpaired electrons the world gives them. `chosen`: the atoms, in the order
+/// of the world; `None`, or all the atoms there are: the whole world.
+fn electrons_of(
+    world: &World,
+    side: &mut SideCalculations,
+    chosen: Option<&[usize]>,
+) -> Result<WithOrbitals> {
+    let Some(chosen) = chosen else {
+        return electrons_of_the_world(world, side);
+    };
+    let the_rest = world.indices_other_than(chosen);
+    if the_rest.is_empty() {
+        return electrons_of_the_world(world, side);
+    }
+    let (states, _) = states_of_parts(world, side, &[chosen, &the_rest])?;
+    let on_their_own = states[0];
+    let of_what = format!(
+        "these atoms on their own, with charge {} and {} unpaired, as `part` says they \
+         would leave the world",
+        on_their_own.charge, on_their_own.unpaired
+    );
+    with_orbitals(world, side, chosen.to_vec(), on_their_own, of_what)
 }
 
 /// A level as `levels` lists it. `place`: where it is among the levels, from 0.
@@ -320,10 +378,15 @@ fn level_found(place: usize, level: &Level) -> LevelFound {
     }
 }
 
-/// The levels of the world, with the two between which it gives and takes electrons.
-pub fn levels(world: &World, side: &mut SideCalculations) -> Result<LevelsFound> {
-    let of_the_world = electrons_of_the_world(world, side)?;
-    let electrons = of_the_world.electrons();
+/// The levels of the world, or of some of its atoms on their own (`chosen`), with the two
+/// between which they give and take electrons, and the rule the answer rests on.
+pub fn levels(
+    world: &World,
+    side: &mut SideCalculations,
+    chosen: Option<&[usize]>,
+) -> Result<(LevelsFound, String)> {
+    let computed = electrons_of(world, side, chosen)?;
+    let electrons = computed.electrons();
     let homo = electrons.highest_with_electrons();
     let lumo = electrons.lowest_with_room();
     let gap = match (homo, lumo) {
@@ -337,12 +400,13 @@ pub fn levels(world: &World, side: &mut SideCalculations) -> Result<LevelsFound>
     for (place, level) in electrons.levels.iter().enumerate() {
         listed.push(level_found(place, level));
     }
-    Ok(LevelsFound {
+    let found = LevelsFound {
         homo: homo.map(|place| place + 1),
         lumo: lumo.map(|place| place + 1),
         gap,
         levels: listed,
-    })
+    };
+    Ok((found, levels_rule(&computed.of_what)))
 }
 
 /// Where the level that is asked about is among the levels, from 0.
@@ -358,20 +422,20 @@ fn place_of_level(electrons: &Electrons, which: WhichLevel) -> Result<usize> {
             Ok(number - 1)
         }
         WhichLevel::Homo => electrons.highest_with_electrons().ok_or_else(|| {
-            Error::selector("no level holds an electron: the world has no homo")
+            Error::selector("no level holds an electron: there is no homo")
         }),
         WhichLevel::Lumo => electrons
             .lowest_with_room()
-            .ok_or_else(|| Error::selector("every level is full: the world has no lumo")),
+            .ok_or_else(|| Error::selector("every level is full: there is no lumo")),
     }
 }
 
 /// The atoms a level is on, the one with the largest share first.
-fn atoms_of_level(world: &World, of_the_world: &OfTheWorld, level: &Level) -> Vec<AtomInLevel> {
-    let electrons = of_the_world.electrons();
+fn atoms_of_level(world: &World, computed: &WithOrbitals, level: &Level) -> Vec<AtomInLevel> {
+    let electrons = computed.electrons();
     let shares = electrons.shares_of_functions(level);
     let mut on_atoms = Vec::new();
-    for (place, &atom) in of_the_world.atoms.iter().enumerate() {
+    for (place, &atom) in computed.atoms.iter().enumerate() {
         let mut share_of_atom = 0.0;
         let mut by_shell: Vec<(Shell, f64)> = Vec::new();
         for (function, &share) in electrons.functions.iter().zip(&shares) {
@@ -412,10 +476,10 @@ fn atoms_of_level(world: &World, of_the_world: &OfTheWorld, level: &Level) -> Ve
 /// character that gives the level.
 fn pairs_of_level(
     world: &World,
-    of_the_world: &OfTheWorld,
+    computed: &WithOrbitals,
     level: &Level,
 ) -> (Vec<PairInLevel>, Character) {
-    let electrons = of_the_world.electrons();
+    let electrons = computed.electrons();
     let between = electrons.overlap_between_atoms(level);
     let mut pairs = Vec::new();
     for (second_place, overlaps_of_second) in between.iter().enumerate() {
@@ -423,8 +487,8 @@ fn pairs_of_level(
             if overlap.abs() < Character::NOTICEABLE_OVERLAP {
                 continue;
             }
-            let first = of_the_world.atoms[first_place];
-            let second = of_the_world.atoms[second_place];
+            let first = computed.atoms[first_place];
+            let second = computed.atoms[second_place];
             pairs.push(PairInLevel {
                 atoms: [
                     world.atoms()[first].id.clone(),
@@ -438,20 +502,22 @@ fn pairs_of_level(
     (pairs, Character::of(&between))
 }
 
-/// What one level is made of.
+/// What one level is made of: a level of the world, or of some of its atoms on their own
+/// (`chosen`). With it, the rule the answer rests on.
 pub fn orbital(
     world: &World,
     side: &mut SideCalculations,
     which: WhichLevel,
-) -> Result<OrbitalFound> {
-    let of_the_world = electrons_of_the_world(world, side)?;
-    let electrons = of_the_world.electrons();
+    chosen: Option<&[usize]>,
+) -> Result<(OrbitalFound, String)> {
+    let computed = electrons_of(world, side, chosen)?;
+    let electrons = computed.electrons();
     let place = place_of_level(electrons, which)?;
     let level = &electrons.levels[place];
     let listed = level_found(place, level);
-    let on_atoms = atoms_of_level(world, &of_the_world, level);
-    let (between_atoms, character) = pairs_of_level(world, &of_the_world, level);
-    Ok(OrbitalFound {
+    let on_atoms = atoms_of_level(world, &computed, level);
+    let (between_atoms, character) = pairs_of_level(world, &computed, level);
+    let found = OrbitalFound {
         number: listed.number,
         energy: listed.energy,
         electrons: listed.electrons,
@@ -459,7 +525,8 @@ pub fn orbital(
         character: character.in_words(),
         on_atoms,
         between_atoms,
-    })
+    };
+    Ok((found, orbital_rule(&computed.of_what)))
 }
 
 /// The bond order of two atoms of the world.
@@ -640,7 +707,9 @@ pub(crate) mod tests {
     fn questions() -> Vec<Value> {
         vec![
             json!({ "query": "levels" }),
+            json!({ "query": "levels", "of": { "fragment_of": "N1" } }),
             json!({ "query": "orbital", "level": 1 }),
+            json!({ "query": "orbital", "level": "homo", "of": ["B1", "H4"] }),
             json!({ "query": "orbital", "level": "homo" }),
             json!({ "query": "orbital", "level": "lumo" }),
             json!({ "query": "bond_order", "between": ["N1", "H1"] }),
@@ -657,6 +726,10 @@ pub(crate) mod tests {
         let world = ammonia_and_borane();
         let (mut calculators, asked) = calculators_with_orbitals();
         for question in questions() {
+            if question.get("of").is_some() && question["query"] != json!("spins") {
+                // Asked of some atoms on their own: another calculation, see below.
+                continue;
+            }
             let query = Query::from_json(&question).unwrap();
             ask(&world, None, &mut calculators, &query).unwrap();
         }
@@ -666,6 +739,50 @@ pub(crate) mod tests {
         let charges = Query::from_json(&json!({ "query": "charges" })).unwrap();
         ask(&world, None, &mut calculators, &charges).unwrap();
         assert_eq!(asked.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn the_levels_of_some_atoms_on_their_own_are_another_calculation_of_those_atoms() {
+        let world = ammonia_and_borane();
+        let (mut calculators, asked) = calculators_with_orbitals();
+        let asked_so_far = || asked.load(Ordering::SeqCst);
+        let ammonia: Vec<usize> = (0..4).collect();
+
+        // What charge the atoms have on their own is read from the whole world, which is
+        // one calculation; the atoms with their orbitals are another.
+        let (found, rule) = levels(&world, &mut calculators.side, Some(&ammonia)).unwrap();
+        assert_eq!(asked_so_far(), 2);
+        assert_eq!(found.levels.len(), 4, "the made-up levels are one for each atom");
+        assert_eq!(
+            rule,
+            "from a calculation with the orbitals, from scratch, of these atoms on their \
+             own, with charge 0 and 0 unpaired, as `part` says they would leave the world. \
+             homo: the highest level with at least half an electron; lumo: the lowest with \
+             room for at least half an electron more"
+        );
+
+        // A level of theirs is told by the ids the atoms have in the world, and costs
+        // nothing more.
+        let lowest = WhichLevel::Number(1);
+        let borane: Vec<usize> = (4..8).collect();
+        let (of_ammonia, _) =
+            orbital(&world, &mut calculators.side, lowest, Some(&ammonia)).unwrap();
+        assert_eq!(of_ammonia.on_atoms[0].atom, "N1");
+        assert_eq!(asked_so_far(), 2);
+        let (of_borane, _) =
+            orbital(&world, &mut calculators.side, lowest, Some(&borane)).unwrap();
+        assert_eq!(of_borane.on_atoms[0].atom, "B1");
+        assert_eq!(asked_so_far(), 3, "borane with its orbitals");
+
+        // All the atoms there are, named one by one, are the whole world.
+        let everyone = world.present_indices();
+        let (_, rule) = levels(&world, &mut calculators.side, Some(&everyone)).unwrap();
+        assert!(rule.contains("of the whole world"), "{rule}");
+        assert_eq!(asked_so_far(), 4, "the world with its orbitals");
+        let (named, _) = levels(&world, &mut calculators.side, Some(&everyone)).unwrap();
+        let (not_named, _) = levels(&world, &mut calculators.side, None).unwrap();
+        assert_eq!(named, not_named);
+        assert_eq!(asked_so_far(), 4);
     }
 
     #[test]
@@ -687,7 +804,7 @@ pub(crate) mod tests {
     fn the_levels_are_numbered_from_one_and_the_two_at_the_gap_are_named() {
         let world = ammonia_and_borane();
         let (mut calculators, _) = calculators_with_orbitals();
-        let found = levels(&world, &mut calculators.side).unwrap();
+        let (found, _) = levels(&world, &mut calculators.side, None).unwrap();
         // Eight atoms, eight made-up levels, the lower four full.
         assert_eq!(found.levels.len(), 8);
         assert_eq!(found.levels[0].number, 1);
@@ -704,7 +821,9 @@ pub(crate) mod tests {
         let world = ammonia_and_borane();
         let (mut calculators, _) = calculators_with_orbitals();
         // The made-up level 5 is the function of the fifth atom alone, which is B1.
-        let found = orbital(&world, &mut calculators.side, WhichLevel::Lumo).unwrap();
+        let whole_world = None;
+        let (found, _) =
+            orbital(&world, &mut calculators.side, WhichLevel::Lumo, whole_world).unwrap();
         assert_eq!(found.number, 5);
         assert_eq!(found.character, "nonbonding");
         assert_eq!(found.on_atoms.len(), 1, "atoms without a share are left out");
@@ -719,12 +838,14 @@ pub(crate) mod tests {
         let hydrogen = without_a_hydrogen.index_of("H1").unwrap();
         without_a_hydrogen.atoms[hydrogen].gone = true;
         without_a_hydrogen.unpaired = 1;
-        let found = orbital(
+        let (found, _) = orbital(
             &without_a_hydrogen,
             &mut calculators.side,
             WhichLevel::Number(4),
-        );
-        assert_eq!(found.unwrap().on_atoms[0].atom, "B1");
+            whole_world,
+        )
+        .unwrap();
+        assert_eq!(found.on_atoms[0].atom, "B1");
         let orders = bond_orders(&without_a_hydrogen, &mut calculators.side, None).unwrap();
         assert_eq!(orders.len(), 1);
         assert_eq!(orders[0].atoms, ["N1".to_string(), "H2".to_string()]);
