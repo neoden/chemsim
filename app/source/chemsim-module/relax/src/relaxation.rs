@@ -1,7 +1,7 @@
 //! A molecule relaxed on the energy an axtb calculator gives it.
 
 use axtb::method::Want;
-use axtb::{Method, SinglePoint};
+use axtb::Method;
 
 use crate::model_hessian::inverse_of_the_model;
 use crate::walk::{Guess, Limits, Point, State, Surface, Walk};
@@ -31,9 +31,7 @@ struct EnergyOfMolecule {
 }
 
 impl Surface for EnergyOfMolecule {
-    type Found = SinglePoint;
-
-    fn evaluate(&mut self, coordinates: &[f64]) -> Result<Point<SinglePoint>, String> {
+    fn evaluate(&mut self, coordinates: &[f64]) -> Result<Point, String> {
         let positions = positions_of(coordinates);
         // Each calculation starts from the electrons of the one before. When that does not
         // settle, axtb itself makes one more attempt from scratch.
@@ -47,7 +45,6 @@ impl Surface for EnergyOfMolecule {
         Ok(Point {
             energy: found.energy,
             gradient,
-            found,
         })
     }
 }
@@ -174,13 +171,5 @@ impl Relaxation {
             Some(walk) => walk.steps(),
             None => 0,
         }
-    }
-
-    /// What axtb found where the atoms are now: the charges and multipoles of the atoms and
-    /// the energies of the levels. The orbitals are not there: a relaxation does not ask for
-    /// them.
-    pub fn electrons(&self) -> Option<&SinglePoint> {
-        let walk = self.walk.as_ref()?;
-        Some(&walk.point().found)
     }
 }

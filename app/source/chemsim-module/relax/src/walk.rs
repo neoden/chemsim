@@ -13,23 +13,17 @@
 //! about 90, oxytocin (135 atoms) not there after 600 and about 300.
 
 /// The energy at a point, and how it changes around it.
-pub struct Point<Found> {
+pub struct Point {
     pub energy: f64,
     /// The gradient of the energy: one number for each coordinate.
     pub gradient: Vec<f64>,
-    /// Whatever else the surface found at this point.
-    pub found: Found,
 }
 
 /// What the walk goes down: an energy that can be computed at any point with its gradient.
 pub trait Surface {
-    /// What the surface finds at a point besides the energy and the gradient. The walk
-    /// keeps it for the point it stands at.
-    type Found;
-
     /// The energy and the gradient at `coordinates`. `Err` with what went wrong: this point
     /// cannot be computed.
-    fn evaluate(&mut self, coordinates: &[f64]) -> Result<Point<Self::Found>, String>;
+    fn evaluate(&mut self, coordinates: &[f64]) -> Result<Point, String>;
 }
 
 /// A guess at the inverse Hessian at a point: a matrix of `n × n` numbers, row by row,
@@ -101,7 +95,7 @@ pub struct Walk<S: Surface> {
     guess: Option<Guess>,
     limits: Limits,
     coordinates: Vec<f64>,
-    point: Point<S::Found>,
+    point: Point,
     /// `n × n`, row by row.
     inverse_hessian: Vec<f64>,
     steps: usize,
@@ -150,7 +144,7 @@ impl<S: Surface> Walk<S> {
     }
 
     /// What the surface gave at the point the walk stands at.
-    pub fn point(&self) -> &Point<S::Found> {
+    pub fn point(&self) -> &Point {
         &self.point
     }
 
@@ -231,7 +225,7 @@ impl<S: Surface> Walk<S> {
     /// Goes along `direction` as far as the cap allows, and shortens the step while the
     /// energy rises. Gives the point it accepted. `None`: no point along the direction could
     /// be computed, and the walk has failed.
-    fn search_along(&mut self, direction: &[f64]) -> Option<(Vec<f64>, Point<S::Found>)> {
+    fn search_along(&mut self, direction: &[f64]) -> Option<(Vec<f64>, Point)> {
         let energy_here = self.point.energy;
         let mut part = f64::min(1.0, LARGEST_MOVE / largest_magnitude(direction));
         loop {
@@ -355,9 +349,7 @@ mod tests {
     }
 
     impl Surface for Bowl {
-        type Found = ();
-
-        fn evaluate(&mut self, coordinates: &[f64]) -> Result<Point<()>, String> {
+        fn evaluate(&mut self, coordinates: &[f64]) -> Result<Point, String> {
             self.evaluations += 1;
             let mut energy = 0.0;
             let mut gradient = Vec::new();
@@ -366,11 +358,7 @@ mod tests {
                 energy += 0.5 * self.stiffness[number] * from_bottom * from_bottom;
                 gradient.push(self.stiffness[number] * from_bottom);
             }
-            Ok(Point {
-                energy,
-                gradient,
-                found: (),
-            })
+            Ok(Point { energy, gradient })
         }
     }
 
@@ -451,9 +439,7 @@ mod tests {
     }
 
     impl Surface for BowlWithAnEdge {
-        type Found = ();
-
-        fn evaluate(&mut self, coordinates: &[f64]) -> Result<Point<()>, String> {
+        fn evaluate(&mut self, coordinates: &[f64]) -> Result<Point, String> {
             if coordinates[0] < self.edge {
                 return Err("beyond the edge".to_string());
             }
@@ -480,8 +466,7 @@ mod tests {
             calls: usize,
         }
         impl Surface for OnlyTheStart {
-            type Found = ();
-            fn evaluate(&mut self, coordinates: &[f64]) -> Result<Point<()>, String> {
+            fn evaluate(&mut self, coordinates: &[f64]) -> Result<Point, String> {
                 self.calls += 1;
                 if self.calls > 1 {
                     return Err("the electrons did not converge".to_string());
@@ -489,7 +474,6 @@ mod tests {
                 Ok(Point {
                     energy: 1.0,
                     gradient: vec![1.0; coordinates.len()],
-                    found: (),
                 })
             }
         }

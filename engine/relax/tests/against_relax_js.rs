@@ -166,9 +166,8 @@ fn a_relaxation_can_be_stepped_and_read_between_the_steps() {
     while relaxation.step() == &State::Going {
         assert!(relaxation.energy() <= energy_before + 1e-10);
         energy_before = relaxation.energy();
-        // What axtb found is there at every step.
-        let electrons = relaxation.electrons().unwrap();
-        assert_eq!(electrons.charges.len(), 3);
+        // Where the atoms are is there at every step.
+        assert_eq!(relaxation.positions().len(), 3);
     }
     assert_eq!(relaxation.state(), &State::Converged);
 }
@@ -192,7 +191,6 @@ fn a_molecule_that_cannot_be_computed_gives_a_relaxation_that_has_failed() {
     assert!(matches!(relaxation.step(), State::Failed(_)));
     assert_eq!(relaxation.steps(), 0);
     assert_eq!(relaxation.positions(), impossible.positions);
-    assert!(relaxation.electrons().is_none());
 }
 
 #[test]
@@ -205,7 +203,6 @@ fn a_molecule_no_calculator_could_be_made_of_reads_as_a_relaxation_that_has_fail
     assert_eq!(relaxation.steps(), 0);
     assert_eq!(relaxation.positions(), positions);
     assert!(relaxation.energy().is_nan());
-    assert!(relaxation.electrons().is_none());
 }
 
 #[test]
