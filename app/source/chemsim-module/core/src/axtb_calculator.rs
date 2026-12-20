@@ -8,6 +8,21 @@
 //! | `electronic_temperature` | the temperature the electrons are smeared at, a quantity in `K` |
 //! | `solvent` | the medium the molecules are in, one of [`SOLVENTS`] by its name, or `null`: vacuum |
 //!
+//! # Spin
+//!
+//! The energy of GFN2-xTB has no term that depends on spin. The number of unpaired electrons
+//! a request gives is taken as it is: it says how many of the electrons have spin up, and
+//! so how the levels are filled, and nothing more. A nitrogen atom with one unpaired electron
+//! and with three has the same levels with the same electrons in them, and energies 0.1 eV
+//! apart, the wrong way round (the real atom has three, by 2.4 eV); an oxygen molecule
+//! without unpaired electrons comes out 0.07 eV below the one with two (the real one is
+//! 1 eV above). Those small differences come from the smearing of the electrons at the
+//! electronic temperature, not from the spins.
+//!
+//! So the calculator cannot tell which spin state is the lower one, and whoever builds a
+//! world must say the number. Where the unpaired electrons sit, once their number is given,
+//! is found: on the levels that are half filled.
+//!
 //! # The solvent
 //!
 //! A solvent here is a continuous medium around the molecules (the ALPB model of xtb), with
@@ -54,7 +69,10 @@ impl CalculatorKind for Gfn2Xtb {
     fn about(&self) -> &str {
         "GFN2-xTB: a semiempirical quantum-chemical method for the elements H to Rn. It gives \
          energies, forces, atomic charges and, asked for the orbitals, the levels with what \
-         they are made of, the bond orders and the dipole moment"
+         they are made of, the bond orders and the dipole moment. Its energy does not depend \
+         on spin. The number of unpaired electrons is taken as it is given and only says how \
+         the levels are filled: the calculator cannot tell which spin state is the lower \
+         one, and does not object to a wrong number"
     }
 
     fn settings(&self) -> &'static [Field] {

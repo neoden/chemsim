@@ -92,6 +92,11 @@ their order and what they are made of mean something, their energies are rough, 
 those of the empty levels, and sharing a level out among atoms (Mulliken) is a way of
 counting, not something that can be measured.
 
+**How many electrons are unpaired is said, not found.** The world has a number of unpaired
+electrons, and whoever builds it gives that number. With GFN2-xTB the energy does not depend
+on spin at all, so the calculator cannot tell which spin state is the lower one and never
+objects to a wrong number. Given the number, it finds where those electrons sit.
+
 The levels can also be asked of some atoms on their own, without the rest of the world: of
 one molecule beside another, to see which gives electrons and which takes them, and then of
 the two together, to see how their levels have mixed. Which atoms make a part is said by

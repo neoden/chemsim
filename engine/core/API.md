@@ -1406,7 +1406,7 @@ A scenario names its calculator in `model.calculator.name` and gives it all its 
 
 ### GFN2-xTB
 
-GFN2-xTB: a semiempirical quantum-chemical method for the elements H to Rn. It gives energies, forces, atomic charges and, asked for the orbitals, the levels with what they are made of, the bond orders and the dipole moment.
+GFN2-xTB: a semiempirical quantum-chemical method for the elements H to Rn. It gives energies, forces, atomic charges and, asked for the orbitals, the levels with what they are made of, the bond orders and the dipole moment. Its energy does not depend on spin. The number of unpaired electrons is taken as it is given and only says how the levels are filled: the calculator cannot tell which spin state is the lower one, and does not object to a wrong number.
 
 | Field | | Takes | Meaning |
 |---|---|---|---|
