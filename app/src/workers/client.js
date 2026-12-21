@@ -12,6 +12,9 @@
 //   compute(request)        the electronic structure of a molecule at rest. Resolves with the
 //                           result, or with null when a newer request has made this one
 //                           obsolete.
+//
+// A picture, of a molecule at rest or of a frame of the run, says what it was asked to have
+// beside the orbitals: `asked`, the `also` of its order, or null.
 //   md(command, data)       a command of the dynamics; the frames come back through onFrame,
 //                           and every moment of the run, drawn or not, through onFilm.
 //   relax(command, data)    starts or stops the editor's relaxation; its frames come back
@@ -37,10 +40,10 @@ export function createEngineClient() {
   // A computed result answers its request; the requests before it were replaced by it and
   // resolve with null.
   function settleComputesUpTo(number, result) {
-    for (const [waiting, resolve] of computes) {
+    for (const [waiting, { resolve, also }] of computes) {
       if (waiting > number) continue;
       computes.delete(waiting);
-      resolve(waiting === number ? result : null);
+      resolve(waiting === number ? { ...result, asked: also } : null);
     }
   }
 
@@ -52,7 +55,7 @@ export function createEngineClient() {
     compute(request) {
       const id = nextNumber();
       return new Promise((resolve) => {
-        computes.set(id, resolve);
+        computes.set(id, { resolve, also: request.also ?? null });
         runWorker.postMessage({ type: 'compute', ...request, id });
       });
     },
@@ -97,8 +100,9 @@ export function createEngineClient() {
   // begun. So the page gets the frames in their order, and the picture skips frames when
   // the orbitals take longer than the steps.
   //
-  // Each waiting frame: { number, meta, pictured, result, dropped }. result: the picture,
-  // null if it could not be computed, undefined while it is awaited.
+  // Each waiting frame: { number, meta, pictured, also, result, dropped }. result: the
+  // picture, null if it could not be computed, undefined while it is awaited. also: what
+  // the picture was ordered to have beside the orbitals.
   const frames = [];
   // Pictures that came before their frames: the two travel by different ways.
   const picturesAhead = new Map();
@@ -113,12 +117,13 @@ export function createEngineClient() {
       const awaitsItsPicture = first.pictured && first.result === undefined;
       if (awaitsItsPicture) return;
       frames.shift();
+      if (first.result) first.result.asked = first.also;
       client.onFrame?.(first.pictured ? { ...first.meta, result: first.result } : first.meta);
     }
   }
 
-  function takeFrame({ number, meta, pictured }) {
-    const frame = { number, meta, pictured, result: undefined, dropped: false };
+  function takeFrame({ number, meta, pictured, also = null }) {
+    const frame = { number, meta, pictured, also, result: undefined, dropped: false };
     if (picturesAhead.has(number)) {
       frame.result = picturesAhead.get(number);
       picturesAhead.delete(number);
@@ -201,7 +206,7 @@ export function createEngineClient() {
 
   // Everything that waits for the threads is told that it will not come.
   function failWhatWaits(error) {
-    for (const [id, resolve] of computes) {
+    for (const [id, { resolve }] of computes) {
       computes.delete(id);
       resolve({ ok: false, converged: true, error });
     }

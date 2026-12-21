@@ -116,7 +116,7 @@ impl Module {
         molecule: &Molecule,
         calculator: &str,
         fresh: bool,
-        also: Also,
+        also: &Also,
     ) -> Result<Vec<f64>, Failure> {
         self.electrons.numbers_of(molecule, calculator, fresh, also)
     }
@@ -286,7 +286,7 @@ mod tests {
         };
         let calculator = frame["calculator"].to_string();
         let numbers = module
-            .electronic_structure(&molecule, &calculator, false, Also::default())
+            .electronic_structure(&molecule, &calculator, false, &Also::default())
             .unwrap();
         let unpacked = unpack(&numbers);
         assert_eq!(unpacked.atom_count, 8);
@@ -297,7 +297,7 @@ mod tests {
         let mut left_alone = started();
         for _ in 0..10 {
             module
-                .electronic_structure(&molecule, &calculator, false, Also::default())
+                .electronic_structure(&molecule, &calculator, false, &Also::default())
                 .unwrap();
             call(&mut module, "run", json!({ "for": femtoseconds(0.5) }));
             call(&mut left_alone, "run", json!({ "for": femtoseconds(0.5) }));
@@ -313,7 +313,7 @@ mod tests {
         let mut module = Module::new();
         let springs = json!({ "name": "springs", "settings": {} }).to_string();
         let failure = module
-            .electronic_structure(&ammonia_and_borane(), &springs, false, Also::default())
+            .electronic_structure(&ammonia_and_borane(), &springs, false, &Also::default())
             .unwrap_err();
         assert!(
             failure.message.contains("GFN2-xTB only"),
@@ -398,7 +398,7 @@ mod tests {
         for solvent in [Value::Null, json!("hexane"), json!("water")] {
             let calculator = in_solvent(solvent.clone());
             let drawn = module
-                .electronic_structure(&molecule, &calculator, true, Also::default())
+                .electronic_structure(&molecule, &calculator, true, &Also::default())
                 .unwrap();
             let state = module.start_relaxation(&molecule, &calculator, limits);
             assert_eq!(state, State::Going, "{solvent}");

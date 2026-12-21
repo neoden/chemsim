@@ -43,8 +43,13 @@ try {
   // spin by hand: two hydrogen atoms with parallel spins stay apart; set to 0 unpaired, they bond
   {
     list.value = 'hh-parallel'; list.dispatchEvent(new w.Event('change'));
-    await until(() => s.experiment?.key === 'hh-parallel' && s.unpaired === 2 && s.molecule?.key === 'h+h' && s.result?.nmo === 2 && d.querySelectorAll('#levels .tag').length === 2, 5000);
-    const marks = [...d.querySelectorAll('#levels .tag')].map((t) => t.textContent.trim()).join(' | ');
+    await until(() => s.experiment?.key === 'hh-parallel' && s.unpaired === 2 && s.molecule?.key === 'h+h' && s.result?.nmo === 2 && d.querySelectorAll('#levels .level-line:not([hidden])').length === 2, 5000);
+    // How much of the line of each level is bright: half, for one electron.
+    const marks = [...d.querySelectorAll('#levels .level-line:not([hidden])')].map((line) => (parseFloat(line.querySelector('.bright').style.width) / parseFloat(line.style.width)).toFixed(1)).join(' | ');
+    // The summary is at the top of the World tab of the left panel, which an experiment
+    // has opened on its own tab.
+    if (d.getElementById('left').hidden) d.getElementById('left-toggle').click();
+    d.querySelector('[data-tab="world"]').click();
     d.getElementById('md-speed').value = 100; d.getElementById('md-speed').dispatchEvent(new w.Event('input'));
     d.getElementById('md-run').click();
     await sleep(3000);
@@ -53,7 +58,7 @@ try {
     const options = [...pick.options].map((o) => o.value).join(',');
     pick.value = '0'; pick.dispatchEvent(new w.Event('change'));
     const bonded = await until(() => c.composition() === 'H₂', 15000);
-    if (apart !== '2 H' || !bonded || status.classList.contains('error') || !/Unpaired e⁻2/.test(info) || options !== '0,2' || !marks.includes('↑○'))
+    if (apart !== '2 H' || !bonded || status.classList.contains('error') || !/Unpaired e⁻2/.test(info) || options !== '0,2' || marks !== '0.5 | 0.5')
       out.problems.push(`spin by hand: with 2 unpaired the scene read ${apart}, after switching to 0 it reads ${c.composition()}; options ${options}; level marks ${marks}; ${status.textContent.slice(0, 60)}`);
     else out.rows.push(`spin by hand: 2 unpaired electrons -> ${apart} after 3 s (levels: ${marks}); switched to 0 -> ${c.composition()}`);
     d.getElementById('md-run').click();

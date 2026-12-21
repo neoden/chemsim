@@ -9,6 +9,7 @@ node tests/engines.test.mjs        # the calculator through the page's orbital c
 node tests/editor.test.mjs         # editor model: building by hydrogens, bonds, erasing, ring closure; relaxed energies match the library
 node tests/smiles.test.mjs         # SMILES in and out, geometries built from it, PubChem answers (played back, no network)
 node tests/esp.test.mjs            # potential: charge sites against the engine's multipoles, surface potential against the integrated density
+node tests/levels-layout.test.mjs  # the diagram of levels: where a line stands, the window, the columns, what is kept still while the nuclei move
 ```
 
 The calculator in these is the page's module (`engine/chemsim_page.wasm`), through `tools/calculator.mjs`.
@@ -24,6 +25,7 @@ node tests/run-browser.mjs esp-check.html          # potential: shader against C
 node tests/run-browser.mjs frame-check.html        # the frame: the top bar, the film strip, the left panel and its tabs, the panels of the top bar, the layers, the tools of the scene, the records
 node tests/run-browser.mjs film-check.html         # the film: every step kept, a past moment with its own numbers, the world changes only at now, an agent's run goes on meanwhile, back to now
 node tests/run-browser.mjs selection-check.html    # the selection: an atom, two atoms, a piece, in the scene and in the tree of the world; the Selected block now and in the past; the layers at the atoms; bond orders only while shown
+node tests/run-browser.mjs levels-check.html       # the diagram of levels: heights, colours by the selection, the shape of a line by the pair, the block of the level drawn against the engine's own answer, a run, a past moment, many levels, zoom
 node tests/run-browser.mjs md-check.html           # dynamics: start, pause, step, reset, speed, no orbital flicker, the wall
 node tests/run-browser.mjs solvent-check.html      # the solvent: chosen at rest and in a run, by a person and by an agent; the picture is in it; experiments start in vacuum
 node tests/run-browser.mjs agent-check.html        # the API for agents (window.chemsim): the engine's methods through the page, building and relaxing molecules (SMILES, PubChem played back), batches, pace, approval, the camera, loading a scenario

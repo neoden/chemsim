@@ -99,6 +99,66 @@ const onANewModule = (await loadPageModule(compiled)).electronicStructure(molecu
 check(afterOther.energy === onANewModule.energy && afterOther.coeff.every((value, index) => value === onANewModule.coeff[index]),
   'a picture computed from scratch is the same to the bit whatever was computed before it');
 
+// What a picture says of a level is what the engine answers the query `orbital` with, of
+// the same world at the same moment: one reading, the engine's.
+{
+  const ids = present.map((index) => frame.ids[index]);
+  const nitrogen = ids.indexOf('N1');
+  const boron = ids.indexOf('B1');
+  const close = (one, other) => Math.abs(one - other) < 1e-8;
+  let sharesAgree = true;
+  let shellsAgree = true;
+  let pairsAgree = true;
+  let charactersAgree = true;
+  let headerAgrees = true;
+  for (let place = 0; place < electrons.nmo; place++) {
+    const asked = module.call('ai', 'query', { ask: { query: 'orbital', level: place + 1 } }).answer;
+    const picture = module.electronicStructure(molecule, frame.calculator, true, { levelInFull: place, sharesOn: [[nitrogen], [boron]] });
+    const told = picture.levelInFull;
+    headerAgrees &&= told.level === place && picture.bondOrders === null;
+    charactersAgree &&= told.character === asked.character;
+
+    // The engine leaves out atoms and shells with less than 0.01 of the level.
+    const shellNames = picture.shells.map((shell, index) => `${told.principalOfShell[index]}${'spd'[shell.l]}`);
+    for (let atom = 0; atom < ids.length; atom++) {
+      let shareOfAtom = 0;
+      const byShell = {};
+      picture.shells.forEach((shell, index) => {
+        if (shell.atom !== atom) return;
+        shareOfAtom += told.shareOfShell[index];
+        byShell[shellNames[index]] = told.shareOfShell[index];
+      });
+      const listed = asked.on_atoms.find((one) => one.atom === ids[atom]);
+      sharesAgree &&= listed ? close(listed.share, shareOfAtom) : shareOfAtom < 0.01;
+      for (const [name, share] of Object.entries(listed?.shells ?? {})) {
+        shellsAgree &&= close(share, byShell[name]);
+      }
+      if (atom === nitrogen) sharesAgree &&= close(picture.sharesOn.first[place], shareOfAtom);
+      if (atom === boron) sharesAgree &&= close(picture.sharesOn.second[place], shareOfAtom);
+    }
+
+    pairsAgree &&= told.pairs.length === asked.between_atoms.length;
+    told.pairs.forEach((pair, index) => {
+      const listed = asked.between_atoms[index];
+      pairsAgree &&= listed.atoms[0] === ids[pair.first] && listed.atoms[1] === ids[pair.second] && close(listed.overlap, pair.overlap);
+    });
+    // The overlap of the two chosen atoms is the one the level tells of them, when it does.
+    const ofTheTwo = told.pairs.find((pair) => [pair.first, pair.second].includes(nitrogen) && [pair.first, pair.second].includes(boron));
+    if (ofTheTwo) pairsAgree &&= close(ofTheTwo.overlap, picture.sharesOn.between[place]);
+    else pairsAgree &&= Math.abs(picture.sharesOn.between[place]) < 0.1;
+  }
+  check(headerAgrees, 'a picture asked for a level in full says which level it tells, and brings no bond orders');
+  check(charactersAgree, 'a picture names the character of each level as the query `orbital` does');
+  check(sharesAgree, 'the shares of the atoms in each level are those the query `orbital` answers');
+  check(shellsAgree, 'so are the shares of the shells, with their names');
+  check(pairsAgree, 'so are the pairs of atoms a level holds together or pushes apart, in the same order');
+
+  const plain = module.electronicStructure(molecule, frame.calculator, true);
+  check(plain.sharesOn === null && plain.levelInFull === null, 'a picture asked for nothing more has neither');
+  const beyond = module.electronicStructure(molecule, frame.calculator, true, { sharesOn: [[ids.length], []] });
+  check(beyond.ok === false && beyond.error.includes('no atom at place'), 'shares on an atom the molecule does not have are refused', JSON.stringify(beyond).slice(0, 200));
+}
+
 const springs = module.electronicStructure(molecule, { name: 'springs', settings: {} });
 check(springs.ok === false && springs.converged === true && springs.error.includes('GFN2-xTB only'),
   'a calculator the module does not know is refused by name', JSON.stringify(springs));

@@ -649,6 +649,28 @@ main {
   padding: 0 12px;
 }
 
+/* the summary of the world, over its tree */
+#info {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 3px 10px;
+  margin: 6px 12px 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+#info dt {
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+#info dd {
+  margin: 0;
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
 .tree {
   display: flex;
   flex-direction: column;
@@ -958,15 +980,6 @@ main {
   border-left: 1px solid var(--line);
 }
 
-.right h2 {
-  margin: 14px 8px 6px;
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--muted);
-  text-transform: uppercase;
-  letter-spacing: .05em;
-}
-
 /* what is selected in the world */
 #selected {
   display: flex;
@@ -1031,64 +1044,277 @@ main {
   color: var(--muted);
 }
 
-#info {
-  display: grid;
-  grid-template-columns: auto 1fr;
-  gap: 3px 10px;
-  margin: 0 8px;
-}
-
-#info dt {
-  color: var(--muted);
-  white-space: nowrap;
-}
-
-#info dd {
-  margin: 0;
-  text-align: right;
-  white-space: nowrap;
-  font-variant-numeric: tabular-nums;
-}
+/* ---- the diagram of the energy levels */
 
 #levels {
   flex: 1 1 0;
   display: flex;
   flex-direction: column;
-  gap: 1px;
-  min-height: 0;
-  overflow-y: auto;
+  min-height: 150px;
 }
 
-#levels button {
+.levels-head {
   flex: none;
   display: flex;
-  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  height: 28px;
+  padding: 0 8px;
+}
+
+.levels-key {
+  display: inline-flex;
   align-items: center;
   gap: 6px;
-  width: 100%;
-  height: auto;
-  padding: 3px 8px;
-  border: none;
-  background: transparent;
-  font-variant-numeric: tabular-nums;
-}
-
-#levels button:hover {
-  background: var(--control);
-}
-
-#levels button .tag {
+  margin-left: auto;
   font-size: 12px;
   color: var(--muted);
 }
 
-#levels button[aria-pressed="true"] {
-  background: var(--accent-bg);
+.levels-key i {
+  width: 44px;
+  height: 6px;
+  border-radius: 3px;
+}
+
+.levels-key i.of-two {
+  background: linear-gradient(to right, var(--first), var(--second));
+}
+
+.levels-key i.of-one {
+  background: linear-gradient(to right, #7f8796, var(--first));
+}
+
+.levels-diagram {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 0;
+  margin: 0 8px;
+  overflow: hidden;
+  touch-action: none;
+  user-select: none;
+}
+
+.levels-diagram.over-a-line {
+  cursor: pointer;
+}
+
+.levels-diagram.dragged {
+  cursor: grabbing;
+}
+
+/* the gap: a band on the axis, in the column of its numbers. --axis: how wide that column
+   is, set by ui/levels.js */
+.levels-gap {
+  position: absolute;
+  left: 0;
+  width: var(--axis);
+  background: #c79bf2;
+  opacity: .2;
+}
+
+/* no gap: a thin mark where a level is half full */
+.levels-gap.half-full {
+  height: 2px;
+  opacity: .6;
+}
+
+.levels-mark {
+  position: absolute;
+  left: 0;
+  width: calc(var(--axis) - 6px);
+  text-align: right;
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.levels-grid {
+  position: absolute;
+  left: calc(var(--axis) + 4px);
+  right: 0;
+  height: 1px;
+  background: #1f2430;
+}
+
+.levels-band {
+  position: absolute;
+  left: calc(var(--axis) + 8px);
+  top: 0;
+  right: 0;
+  bottom: 0;
+}
+
+/* A level: a button 12 px high with its line in the middle. The pointer goes through to
+   the diagram, which picks the nearest line (ui/levels.js). */
+.level-line {
+  position: absolute;
+  height: 12px;
+  padding: 0;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  pointer-events: none;
+}
+
+.level-line .stroke {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(6px - var(--thickness) / 2);
+  height: var(--thickness);
+}
+
+.level-line .stroke i {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  border-radius: 2px;
+}
+
+.level-line .pale {
+  right: 0;
+  opacity: .3;
+}
+
+/* a level that pushes the two selected atoms apart: its line is broken in the middle */
+.level-line.pushes .stroke {
+  --from: calc(50% - var(--break) / 2);
+  --to: calc(50% + var(--break) / 2);
+  -webkit-mask-image: linear-gradient(to right, #000 var(--from), transparent var(--from), transparent var(--to), #000 var(--to));
+  mask-image: linear-gradient(to right, #000 var(--from), transparent var(--from), transparent var(--to), #000 var(--to));
+}
+
+/* in a world of many levels, one that is neither at the gap nor on what is selected */
+.level-line.dim .stroke {
+  opacity: .35;
+}
+
+.level-line.hover .pale {
+  opacity: .65;
+}
+
+/* the ring of the level that is drawn in the scene, and of the one the keys are on */
+.level-line[aria-pressed="true"]::after,
+.level-line:focus-visible::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(6px - var(--thickness) / 2);
+  height: var(--thickness);
+  border-radius: 2px;
+  box-shadow: 0 0 0 2px var(--panel), 0 0 0 4px var(--accent);
+}
+
+.level-line:focus-visible {
+  outline: none;
+}
+
+.level-line:focus-visible::after {
+  box-shadow: 0 0 0 2px var(--panel), 0 0 0 4px var(--text);
+}
+
+/* how many levels are beyond an edge of the window */
+.levels-beyond {
+  position: absolute;
+  left: calc(var(--axis) + 8px);
+  padding: 0 4px;
+  font-size: 11px;
+  color: var(--muted);
+  background: var(--panel);
+}
+
+.levels-beyond.above {
+  top: 0;
+}
+
+.levels-beyond.below {
+  bottom: 0;
+}
+
+.levels-beyond.has-drawn {
   color: var(--accent);
 }
 
-#levels button[aria-pressed="true"] .tag {
-  color: var(--accent);
+/* the numbers of the level under the pointer */
+.levels-tip {
+  position: absolute;
+  left: 4px;
+  right: 4px;
+  z-index: 3;
+  padding: 4px 8px;
+  font-size: 12px;
+  white-space: pre-line;
+  font-variant-numeric: tabular-nums;
+  background: var(--control);
+  border: 1px solid #3a4256;
+  border-radius: 6px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, .45);
+  pointer-events: none;
+}
+
+/* ---- the level that is drawn in the scene: what is known of it. The block keeps its
+   height whatever it says, so that the diagram over it does not move. */
+
+#level-drawn {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin: 0 -4px;
+  padding: 8px 12px 0;
+  border-top: 1px solid var(--line);
+}
+
+.level-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.level-name {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.level-energy {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+/* two lines */
+.level-does {
+  height: 2.7em;
+  overflow: hidden;
+}
+
+.level-bar {
+  display: flex;
+  gap: 1px;
+  height: 12px;
+  border-radius: 3px;
+  overflow: hidden;
+}
+
+.level-bar i {
+  min-width: 0;
+}
+
+.level-bar-said {
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.level-bar.absent,
+.level-bar-said.absent {
+  visibility: hidden;
 }
 
 /* ---- dialogs */

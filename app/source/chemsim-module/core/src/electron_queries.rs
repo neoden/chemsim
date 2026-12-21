@@ -482,23 +482,17 @@ fn pairs_of_level(
     let electrons = computed.electrons();
     let between = electrons.overlap_between_atoms(level);
     let mut pairs = Vec::new();
-    for (second_place, overlaps_of_second) in between.iter().enumerate() {
-        for (first_place, &overlap) in overlaps_of_second[..second_place].iter().enumerate() {
-            if overlap.abs() < Character::NOTICEABLE_OVERLAP {
-                continue;
-            }
-            let first = computed.atoms[first_place];
-            let second = computed.atoms[second_place];
-            pairs.push(PairInLevel {
-                atoms: [
-                    world.atoms()[first].id.clone(),
-                    world.atoms()[second].id.clone(),
-                ],
-                overlap,
-            });
-        }
+    for (first_place, second_place, overlap) in Character::noticeable_pairs(&between) {
+        let first = computed.atoms[first_place];
+        let second = computed.atoms[second_place];
+        pairs.push(PairInLevel {
+            atoms: [
+                world.atoms()[first].id.clone(),
+                world.atoms()[second].id.clone(),
+            ],
+            overlap,
+        });
     }
-    pairs.sort_by(|first, second| second.overlap.abs().total_cmp(&first.overlap.abs()));
     (pairs, Character::of(&between))
 }
 

@@ -357,10 +357,12 @@ impl Calculator for AxtbCalculator {
         let calculator = self.calculator_for(request)?;
         // The orbitals and the bond orders are worked out from the electrons once they are
         // found: asking for them takes time and changes nothing else. A run never asks.
+        // The overlap of the functions is asked for with the orbitals: they are read with it.
         let want = Want {
             gradient: true,
             orbitals: request.orbitals,
             bond_orders: request.orbitals,
+            overlap: request.orbitals,
             ..Want::ENERGY
         };
         if request.fresh {
@@ -456,11 +458,13 @@ fn make_nothing_zero(calculator: &mut axtb::Calculator) {
 
 /// The electrons in full, as the engine takes them, from what axtb found with its orbitals.
 ///
-/// axtb gives the orbitals by their coefficients in its functions. How far the functions
-/// overlap is not asked of it here: the orbitals say it themselves. They are orthonormal
-/// under the overlap, so the overlap is the inverse of the matrix of coefficients times its
-/// own transpose.
-fn electrons_of(
+/// `found` has to have its orbitals and the overlap of its functions
+/// ([`Want::orbitals`], [`Want::overlap`]). If it has no bond orders, the electrons have
+/// none ([`Electrons::bond_orders`] is empty); everything else is read the same.
+///
+/// It is public for whoever computes with axtb beside a world (the module of the page, for
+/// its pictures) and reads the levels the way the engine does.
+pub fn electrons_of(
     found: &axtb::SinglePoint,
     atomic_numbers: &[usize],
 ) -> std::result::Result<Electrons, Failure> {
@@ -476,10 +480,10 @@ fn electrons_of(
         .orbitals
         .as_ref()
         .ok_or_else(|| cannot_tell("axtb did not keep them"))?;
-    let bond_orders = electronic
-        .bond_orders
+    let overlap_of_functions = electronic
+        .overlap
         .as_ref()
-        .ok_or_else(|| cannot_tell("axtb did not work out the bond orders"))?;
+        .ok_or_else(|| cannot_tell("axtb did not keep the overlap of its functions"))?;
 
     // The functions, atom by atom and shell by shell. A shell has 2l + 1 of them.
     let mut functions = Vec::new();
@@ -512,22 +516,14 @@ fn electrons_of(
     if orbital_count != function_count {
         return Err(cannot_tell("there are fewer orbitals than functions"));
     }
-
-    // coefficients[orbital * n + function], and inverse[function * n + orbital].
-    let inverse = inverse_of(&first_set.coefficients, function_count)
-        .ok_or_else(|| cannot_tell("the orbitals are not independent"))?;
-    let mut overlap = vec![vec![0.0; function_count]; function_count];
-    for first in 0..function_count {
-        for second in 0..=first {
-            let mut sum = 0.0;
-            for orbital in 0..orbital_count {
-                sum += inverse[first * function_count + orbital]
-                    * inverse[second * function_count + orbital];
-            }
-            overlap[first][second] = sum;
-            overlap[second][first] = sum;
-        }
+    if overlap_of_functions.len() != function_count * function_count {
+        return Err(cannot_tell("the overlap is not of these functions"));
     }
+
+    let overlap = overlap_of_functions
+        .chunks(function_count.max(1))
+        .map(|overlaps_of_function| overlaps_of_function.to_vec())
+        .collect();
 
     let mut levels = Vec::with_capacity(orbital_count);
     for orbital in 0..orbital_count {
@@ -550,10 +546,13 @@ fn electrons_of(
     }
 
     let atom_count = atomic_numbers.len();
-    let bond_orders = bond_orders
-        .chunks(atom_count)
-        .map(|orders_of_atom| orders_of_atom.to_vec())
-        .collect();
+    let bond_orders = match &electronic.bond_orders {
+        Some(orders) => orders
+            .chunks(atom_count.max(1))
+            .map(|orders_of_atom| orders_of_atom.to_vec())
+            .collect(),
+        None => Vec::new(),
+    };
 
     Ok(Electrons {
         functions,
@@ -564,74 +563,9 @@ fn electrons_of(
     })
 }
 
-/// The inverse of a square matrix of `size × size` numbers, row by row, by Gauss–Jordan
-/// elimination with the largest pivot of each column. `None`: the matrix has no inverse.
-fn inverse_of(matrix: &[f64], size: usize) -> Option<Vec<f64>> {
-    let mut left = matrix.to_vec();
-    let mut right = vec![0.0; size * size];
-    for diagonal in 0..size {
-        right[diagonal * size + diagonal] = 1.0;
-    }
-
-    for column in 0..size {
-        let mut pivot_row = column;
-        for row in (column + 1)..size {
-            if left[row * size + column].abs() > left[pivot_row * size + column].abs() {
-                pivot_row = row;
-            }
-        }
-        let pivot = left[pivot_row * size + column];
-        if pivot.abs() < 1e-12 {
-            return None;
-        }
-        if pivot_row != column {
-            for k in 0..size {
-                left.swap(column * size + k, pivot_row * size + k);
-                right.swap(column * size + k, pivot_row * size + k);
-            }
-        }
-        for k in 0..size {
-            left[column * size + k] /= pivot;
-            right[column * size + k] /= pivot;
-        }
-        for row in 0..size {
-            if row == column {
-                continue;
-            }
-            let factor = left[row * size + column];
-            if factor == 0.0 {
-                continue;
-            }
-            for k in 0..size {
-                left[row * size + k] -= factor * left[column * size + k];
-                right[row * size + k] -= factor * right[column * size + k];
-            }
-        }
-    }
-    Some(right)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_inverse_of_a_matrix_undoes_it() {
-        let matrix = [2.0, 1.0, 0.0, 0.0, 0.0, 3.0, 1.0, 0.0, 1.0];
-        let inverse = inverse_of(&matrix, 3).unwrap();
-        for row in 0..3 {
-            for column in 0..3 {
-                let mut product = 0.0;
-                for k in 0..3 {
-                    product += matrix[row * 3 + k] * inverse[k * 3 + column];
-                }
-                let expected = if row == column { 1.0 } else { 0.0 };
-                assert!((product - expected).abs() < 1e-12, "{row}, {column}");
-            }
-        }
-        // Two equal rows: no inverse.
-        assert!(inverse_of(&[1.0, 2.0, 1.0, 2.0], 2).is_none());
-    }
 
     #[test]
     fn a_lone_atom_computed_many_times_in_a_row_keeps_its_energy() {

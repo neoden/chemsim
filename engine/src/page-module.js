@@ -245,21 +245,30 @@ export const PICTURE_KINDS = ['at_rest', 'of_the_run'];
 export const RELAXATION_KINDS = ['shown', 'hidden'];
 
 // How many numbers the header of an electronic structure has (engine/page/src/electrons.rs).
-const ELECTRONS_HEADER = 7;
+const ELECTRONS_HEADER = 9;
 
-// What a picture can be asked to have beside the orbitals, and the bit of each in the whole
-// number the module takes (Also in engine/page/src/electrons.rs). Each takes time to work
-// out: ask for what is shown.
-//   bondOrders   the bond order of each two atoms (Mayer)
-const ALSO_BITS = { bondOrders: 1 };
+// What a level does between atoms, in the words of the engine (Character in
+// engine/core/src/electrons.rs), by the number the module gives.
+export const LEVEL_CHARACTERS = ['bonding', 'antibonding', 'bonding and antibonding', 'nonbonding'];
 
-// also: { bondOrders: true } and the like, or nothing.
-function bitsOf(also) {
-  let bits = 0;
-  for (const [name, bit] of Object.entries(ALSO_BITS)) {
-    if (also?.[name]) bits |= bit;
-  }
-  return bits;
+// What a picture can be asked to have beside the orbitals (Also in
+// engine/page/src/electrons.rs). Each takes time to work out: ask for what is shown.
+//   bondOrders    true: the bond order of each two atoms (Mayer)
+//   sharesOn      [first, second], two lists of places of atoms (the second may be empty):
+//                 of every level, its share on each of the two sets of atoms and the
+//                 overlap of the two sets in it
+//   levelInFull   a level, to be told what it is made of: its place among the levels, the
+//                 lowest being 0, or 'homo' (the highest with electrons) or 'lumo' (the
+//                 lowest with room)
+// also: an object with some of these, or nothing. Answers the JSON text the module takes.
+function writtenForModule(also) {
+  const asked = {};
+  if (also?.bondOrders) asked.bond_orders = true;
+  if (also?.sharesOn) asked.shares_on = also.sharesOn;
+  const level = also?.levelInFull;
+  const isAPlace = Number.isInteger(level) && level >= 0;
+  if (isAPlace || level === 'homo' || level === 'lumo') asked.level_in_full = level;
+  return JSON.stringify(asked);
 }
 
 // An electronic structure from the flat list of numbers the module gives. The layout is
@@ -272,7 +281,21 @@ function bitsOf(also) {
 //   coeff (nmo x nao, orbital by orbital), nao, nmo, iterations,
 //   shells: [{ atom, l, alpha, coeff }], the radial part of a shell being
 //   sum_k coeff[k] exp(-alpha[k] r^2);
-//   bondOrders (atoms x atoms, row by row), or null when they were not asked for.
+//   bondOrders (atoms x atoms, row by row), or null when they were not asked for;
+//   sharesOn, or null when it was not asked for: of every level, as the engine reads it
+//     (Mulliken's way), { first, second, between }: its share on the first set of atoms
+//     that was asked about, on the second, and the overlap of the two sets in it (above
+//     zero: the level holds them together; below: it pushes them apart);
+//   levelInFull, or null when no level was asked for: what one level is made of, as the
+//     engine answers the query `orbital`:
+//       level              its place among the levels, the lowest being 0
+//       principalOfShell   the principal number of each shell: 2 for 2p
+//       shareOfShell       the share of each shell in the level; they add up to one
+//       character          a word of LEVEL_CHARACTERS
+//       pairs              the pairs of atoms it holds together or pushes apart:
+//                          [{ first, second, overlap }], the strongest first; first and
+//                          second are places among the atoms. Pairs with an overlap below
+//                          0.1 either way are left out.
 export function unpackElectrons(numbers) {
   const energy = numbers[0];
   const atomCount = numbers[1];
@@ -281,6 +304,8 @@ export function unpackElectrons(numbers) {
   const shellCount = numbers[4];
   const iterations = numbers[5];
   const hasBondOrders = numbers[6] === 1;
+  const hasSharesOn = numbers[7] === 1;
+  const levelInFullPlace = numbers[8] - 1;
 
   let position = ELECTRONS_HEADER;
   const take = (count) => {
@@ -306,6 +331,33 @@ export function unpackElectrons(numbers) {
   }
   const bondOrders = hasBondOrders ? take(atomCount * atomCount) : null;
 
+  let sharesOn = null;
+  if (hasSharesOn) {
+    const first = take(orbitalCount);
+    const second = take(orbitalCount);
+    const between = take(orbitalCount);
+    sharesOn = { first, second, between };
+  }
+
+  let levelInFull = null;
+  if (levelInFullPlace >= 0) {
+    const principalOfShell = take(shellCount);
+    const shareOfShell = take(shellCount);
+    const [characterNumber, pairCount] = take(2);
+    const pairs = [];
+    for (let pair = 0; pair < pairCount; pair++) {
+      const [first, second, overlap] = take(3);
+      pairs.push({ first, second, overlap });
+    }
+    levelInFull = {
+      level: levelInFullPlace,
+      principalOfShell,
+      shareOfShell,
+      character: LEVEL_CHARACTERS[characterNumber],
+      pairs,
+    };
+  }
+
   return {
     energy,
     charges,
@@ -320,6 +372,8 @@ export function unpackElectrons(numbers) {
     shells,
     iterations,
     bondOrders,
+    sharesOn,
+    levelInFull,
   };
 }
 
@@ -425,18 +479,22 @@ export async function loadPageModule(source, { startThread = null } = {}) {
   }
 
   // Writes a molecule and a calculator, runs `use` with their addresses, and frees them.
-  function withMolecule(molecule, calculator, use) {
+  // also: what a picture is asked to have beside the orbitals (see writtenForModule); its
+  // text is written too and handed to `use` last.
+  function withMolecule(molecule, calculator, use, also = null) {
     const numbers = writeNumbers(molecule.numbers);
     const positions = writeNumbers(molecule.positions);
     const calculatorText = writeText(JSON.stringify(calculator));
+    const alsoText = writeText(writtenForModule(also));
     // Negative: the lowest number of unpaired electrons the electron count allows.
     const unpaired = molecule.unpaired ?? -1;
     try {
-      return guarded(() => use(numbers, positions, molecule.charge, unpaired, calculatorText));
+      return guarded(() => use(numbers, positions, molecule.charge, unpaired, calculatorText, alsoText));
     } finally {
       free(numbers);
       free(positions);
       free(calculatorText);
+      free(alsoText);
     }
   }
 
@@ -498,13 +556,14 @@ export async function loadPageModule(source, { startThread = null } = {}) {
     // { ok: false, converged, error }: converged is false when it was the electrons that did
     // not settle, which a higher electronic temperature may cure.
     // fresh: start from scratch and not from the electrons computed before.
-    // also: what to work out beside the orbitals, { bondOrders: true }; nothing unless said.
+    // also: what to work out beside the orbitals (see writtenForModule); nothing unless said.
     electronicStructure(molecule, calculator, fresh = false, also = null) {
-      const status = withMolecule(molecule, calculator, (numbers, positions, charge, unpaired, calculatorText) =>
+      const status = withMolecule(molecule, calculator, (numbers, positions, charge, unpaired, calculatorText, alsoText) =>
         exports.electrons_compute(
           numbers.address, numbers.length, positions.address, charge, unpaired,
-          calculatorText.address, calculatorText.length, fresh ? 1 : 0, bitsOf(also),
-        ));
+          calculatorText.address, calculatorText.length, fresh ? 1 : 0,
+          alsoText.address, alsoText.length,
+        ), also);
       if (status !== STATUS_OK) {
         return { ok: false, converged: status !== STATUS_NOT_CONVERGED, error: lastError() };
       }
@@ -553,12 +612,13 @@ export async function loadPageModule(source, { startThread = null } = {}) {
     // also: as for electronicStructure.
     orderPicture(kind, number, molecule, calculator, fresh = false, also = null) {
       withThreadOf('pictures', () =>
-        withMolecule(molecule, calculator, (numbers, positions, charge, unpaired, calculatorText) =>
+        withMolecule(molecule, calculator, (numbers, positions, charge, unpaired, calculatorText, alsoText) =>
           exports.picture_order(
             PICTURE_KINDS.indexOf(kind), number,
             numbers.address, numbers.length, positions.address, charge, unpaired,
-            calculatorText.address, calculatorText.length, fresh ? 1 : 0, bitsOf(also),
-          )));
+            calculatorText.address, calculatorText.length, fresh ? 1 : 0,
+            alsoText.address, alsoText.length,
+          ), also));
     },
 
     // Takes back the order of this kind that waits, if it has not been begun. Answers its

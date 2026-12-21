@@ -21,6 +21,8 @@
 //! | 4 | the number of shells |
 //! | 5 | how many iterations the electrons took |
 //! | 6 | 1 if the bond orders are there, 0 if they were not asked for |
+//! | 7 | 1 if the shares of the levels on chosen atoms are there, 0 if they were not asked for |
+//! | 8 | one more than the place of the level that is told in full (its number as `levels` numbers them), 0 if none is |
 //!
 //! Then, one after another:
 //!
@@ -36,6 +38,27 @@
 //! | for each shell | the atom it is on, its angular momentum (0 s, 1 p, 2 d), the number of its Gaussians, their exponents, their contractions |
 //! | atoms × atoms | if they were asked for: the bond order of each two atoms (Mayer), row by row; an atom has none with itself |
 //!
+//! Then, if the shares on two sets of chosen atoms were asked for ([`Also::shares_on`]):
+//!
+//! | How many | |
+//! |---|---|
+//! | orbitals | the share of each level on the atoms of the first set, all of them together |
+//! | orbitals | the same on the second set |
+//! | orbitals | the overlap of the two sets in each level: above zero the level holds them together, below zero it pushes them apart |
+//!
+//! Then, if a level was asked for in full ([`Also::level_in_full`]), what it is made of:
+//!
+//! | How many | |
+//! |---|---|
+//! | shells | the principal number of each shell: 2 for `2p` |
+//! | shells | the share of each shell in the level; they add up to one |
+//! | 1 | what the level does between atoms: 0 bonding, 1 antibonding, 2 bonding and antibonding, 3 nonbonding |
+//! | 1 | the number of pairs of atoms it holds together or pushes apart |
+//! | 3 × pairs | of each pair the two atoms and their overlap in the level, the strongest first; pairs with an overlap below 0.1 either way are left out |
+//!
+//! Both are read by the engine's own code (`chemsim_engine::electrons`, Mulliken's way): a
+//! picture says of a level what the engine answers the query `orbital` with.
+//!
 //! What takes time to work out and is not drawn is there only when it is asked for
 //! ([`Also`]): whoever draws asks for what it shows.
 //!
@@ -48,35 +71,118 @@
 
 use axtb::method::Want;
 use axtb::{Method, SinglePoint};
-use chemsim_engine::axtb_calculator::AxtbSettings;
+use chemsim_engine::axtb_calculator::{electrons_of, AxtbSettings};
+use chemsim_engine::electrons::Character;
+use serde_json::Value;
 
 use crate::molecule::Molecule;
 use crate::settings::read_calculator;
 
 /// How many numbers the header of the list has.
-pub const HEADER: usize = 7;
+pub const HEADER: usize = 9;
 
 /// What a picture is asked to have beside the orbitals and the multipoles of the atoms.
 /// Each of these takes time to work out from the electrons once they are found, and none
 /// changes anything else: it is asked for only while it is shown.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Also {
     /// The bond order of each two atoms (Mayer), the same the engine answers `bond_orders`
     /// with.
     pub bond_orders: bool,
+    /// Two sets of atoms, by their places in the molecule: of every level, its share on
+    /// each set and the overlap of the two sets in it. The second set may be empty.
+    pub shares_on: Option<[Vec<usize>; 2]>,
+    /// A level to tell in full: what it is made of, as the engine answers `orbital`.
+    pub level_in_full: Option<WhichLevel>,
+}
+
+/// Which level is told in full.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WhichLevel {
+    /// By its place among the levels, the lowest being 0. A place beyond the last level
+    /// asks for nothing.
+    Place(usize),
+    /// The highest level with at least half an electron; if no level has electrons, the
+    /// lowest one: the level a molecule is first drawn with.
+    Homo,
+    /// The lowest level with room for at least half an electron more; none if every level
+    /// is full.
+    Lumo,
 }
 
 impl Also {
-    /// The bit of [`Also::bond_orders`] in the whole number the flat interface takes.
-    pub const BOND_ORDERS: i32 = 1;
-
-    /// From the whole number the flat interface takes: the sum of the bits of what is
-    /// asked for.
-    pub fn from_bits(bits: i32) -> Also {
-        Also {
-            bond_orders: bits & Also::BOND_ORDERS != 0,
+    /// From JSON text, as the flat interface takes it:
+    /// `{ "bond_orders": true, "shares_on": [[0], [4]], "level_in_full": 6 }`. The level is
+    /// its place, the lowest being 0, or `"homo"` or `"lumo"`. Every field may be left out;
+    /// empty text asks for nothing.
+    pub fn read(written: &str) -> Result<Also, String> {
+        if written.trim().is_empty() {
+            return Ok(Also::default());
         }
+        let value: Value = match serde_json::from_str(written) {
+            Ok(value) => value,
+            Err(error) => return Err(format!("also: not JSON: {error}")),
+        };
+        let Some(fields) = value.as_object() else {
+            return Err("also: expected an object".to_string());
+        };
+
+        let mut also = Also::default();
+        for (name, written) in fields {
+            match name.as_str() {
+                "bond_orders" => {
+                    let Some(asked) = written.as_bool() else {
+                        return Err("also.bond_orders: expected true or false".to_string());
+                    };
+                    also.bond_orders = asked;
+                }
+                "shares_on" => {
+                    if written.is_null() {
+                        continue;
+                    }
+                    let sets = written.as_array().filter(|sets| sets.len() == 2);
+                    let Some(sets) = sets else {
+                        return Err("also.shares_on: expected two lists of atoms".to_string());
+                    };
+                    let first = places_written(&sets[0], "also.shares_on[0]")?;
+                    let second = places_written(&sets[1], "also.shares_on[1]")?;
+                    also.shares_on = Some([first, second]);
+                }
+                "level_in_full" => {
+                    if written.is_null() {
+                        continue;
+                    }
+                    let which = match (written.as_u64(), written.as_str()) {
+                        (Some(place), _) => WhichLevel::Place(place as usize),
+                        (None, Some("homo")) => WhichLevel::Homo,
+                        (None, Some("lumo")) => WhichLevel::Lumo,
+                        _ => {
+                            let expected = "a whole number, \"homo\" or \"lumo\"";
+                            return Err(format!("also.level_in_full: expected {expected}"));
+                        }
+                    };
+                    also.level_in_full = Some(which);
+                }
+                unknown => return Err(format!("also: unknown field `{unknown}`")),
+            }
+        }
+        Ok(also)
     }
+}
+
+/// A list of places of atoms from JSON. `path`: what the list is called in a refusal.
+fn places_written(written: &Value, path: &str) -> Result<Vec<usize>, String> {
+    let Some(listed) = written.as_array() else {
+        return Err(format!("{path}: expected a list of atoms"));
+    };
+    let mut places = Vec::with_capacity(listed.len());
+    for one in listed {
+        let Some(place) = one.as_u64() else {
+            return Err(format!("{path}: expected whole numbers, the places of atoms"));
+        };
+        places.push(place as usize);
+    }
+    Ok(places)
 }
 
 /// A calculation that gave no electronic structure.
@@ -126,7 +232,7 @@ impl Electrons {
         molecule: &Molecule,
         settings: &AxtbSettings,
         fresh: bool,
-        also: Also,
+        also: &Also,
     ) -> Result<SinglePoint, Failure> {
         let calculator = self.calculator_for(molecule, settings)?;
         if fresh {
@@ -135,9 +241,12 @@ impl Electrons {
 
         // When the iterations started from the electrons of the geometry before do not
         // settle, axtb itself makes one more attempt from scratch.
+        // The levels are read with the overlap of the functions, which axtb has anyway.
+        let reads_levels = also.shares_on.is_some() || also.level_in_full.is_some();
         let want = Want {
             orbitals: true,
             bond_orders: also.bond_orders,
+            overlap: reads_levels,
             ..Want::ENERGY
         };
         let found = calculator.singlepoint(&molecule.positions, &want);
@@ -164,7 +273,7 @@ impl Electrons {
         molecule: &Molecule,
         calculator: &str,
         fresh: bool,
-        also: Also,
+        also: &Also,
     ) -> Result<Vec<f64>, Failure> {
         let not_computed = |message: String| Failure {
             message,
@@ -172,7 +281,7 @@ impl Electrons {
         };
         let settings = read_calculator(calculator).map_err(not_computed)?;
         let found = self.compute(molecule, &settings, fresh, also)?;
-        as_numbers(&found).map_err(not_computed)
+        as_numbers(&found, &molecule.atomic_numbers, also).map_err(not_computed)
     }
 
     /// The axtb calculator for this molecule with these settings: the one already there if
@@ -218,8 +327,14 @@ impl Electrons {
 }
 
 /// What axtb found in a calculation asked for the orbitals, as the flat list of numbers
-/// described at the top of this file.
-pub fn as_numbers(found: &SinglePoint) -> Result<Vec<f64>, String> {
+/// described at the top of this file. `atomic_numbers`: of the atoms of the calculation.
+/// `also`: what the list is to have beside the orbitals; the calculation has to have been
+/// asked for the same.
+pub fn as_numbers(
+    found: &SinglePoint,
+    atomic_numbers: &[usize],
+    also: &Also,
+) -> Result<Vec<f64>, String> {
     let Some(electronic) = &found.electronic else {
         return Err("the calculator found no electrons".to_string());
     };
@@ -277,12 +392,99 @@ pub fn as_numbers(found: &SinglePoint) -> Result<Vec<f64>, String> {
     }
     numbers[4] = shell_count as f64;
 
-    // The bond orders are there when the calculation was asked for them.
-    if let Some(bond_orders) = &electronic.bond_orders {
+    if also.bond_orders {
+        let Some(bond_orders) = &electronic.bond_orders else {
+            return Err("the calculator did not work out the bond orders".to_string());
+        };
         numbers[6] = 1.0;
         numbers.extend(bond_orders);
     }
+
+    if also.shares_on.is_none() && also.level_in_full.is_none() {
+        return Ok(numbers);
+    }
+    // The engine's own reading of the levels.
+    let electrons = electrons_of(found, atomic_numbers).map_err(|failure| failure.message)?;
+    if let Some([first, second]) = &also.shares_on {
+        numbers[7] = 1.0;
+        add_shares_on(&mut numbers, &electrons, first, second)?;
+    }
+    let place_in_full = match also.level_in_full {
+        Some(WhichLevel::Place(place)) => Some(place).filter(|&place| place < orbital_count),
+        Some(WhichLevel::Homo) => electrons
+            .highest_with_electrons()
+            .or(if orbital_count > 0 { Some(0) } else { None }),
+        Some(WhichLevel::Lumo) => electrons.lowest_with_room(),
+        None => None,
+    };
+    if let Some(place) = place_in_full {
+        numbers[8] = (place + 1) as f64;
+        add_level_in_full(&mut numbers, &electrons, place);
+    }
     Ok(numbers)
+}
+
+/// Adds the share of every level on each of two sets of atoms and the overlap of the two
+/// sets in it (the layout is at the top of this file).
+fn add_shares_on(
+    numbers: &mut Vec<f64>,
+    electrons: &chemsim_engine::electrons::Electrons,
+    first: &[usize],
+    second: &[usize],
+) -> Result<(), String> {
+    let atom_count = electrons.atom_count();
+    let as_marks = |places: &[usize]| {
+        let mut is_in_set = vec![false; atom_count];
+        for &place in places {
+            if place >= atom_count {
+                return Err(format!(
+                    "also.shares_on: there is no atom at place {place}: the molecule has {atom_count}"
+                ));
+            }
+            is_in_set[place] = true;
+        }
+        Ok(is_in_set)
+    };
+    let is_in_first = as_marks(first)?;
+    let is_in_second = as_marks(second)?;
+
+    for level in &electrons.levels {
+        numbers.push(electrons.share_of_atoms(level, &is_in_first));
+    }
+    for level in &electrons.levels {
+        numbers.push(electrons.share_of_atoms(level, &is_in_second));
+    }
+    for level in &electrons.levels {
+        numbers.push(electrons.overlap_between_sets(level, &is_in_first, &is_in_second));
+    }
+    Ok(())
+}
+
+/// Adds what one level is made of (the layout is at the top of this file).
+fn add_level_in_full(
+    numbers: &mut Vec<f64>,
+    electrons: &chemsim_engine::electrons::Electrons,
+    place: usize,
+) {
+    let level = &electrons.levels[place];
+    for (_atom, shell) in electrons.shells() {
+        numbers.push(shell.principal as f64);
+    }
+    numbers.extend(electrons.shares_of_shells(level));
+
+    let between = electrons.overlap_between_atoms(level);
+    let character = match Character::of(&between) {
+        Character::Bonding => 0.0,
+        Character::Antibonding => 1.0,
+        Character::BondingAndAntibonding => 2.0,
+        Character::Nonbonding => 3.0,
+    };
+    numbers.push(character);
+    let pairs = Character::noticeable_pairs(&between);
+    numbers.push(pairs.len() as f64);
+    for (first, second, overlap) in pairs {
+        numbers.extend([first as f64, second as f64, overlap]);
+    }
 }
 
 /// For every function in the order given here (p as x, y, z), where axtb has it (p as
@@ -408,20 +610,57 @@ pub(crate) mod tests {
         }
     }
 
+    /// The flat list of a molecule computed from scratch, with this beside the orbitals.
+    fn numbers_with(molecule: &Molecule, also: &Also) -> Vec<f64> {
+        let found = Electrons::new()
+            .compute(molecule, &settings(), true, also)
+            .unwrap();
+        as_numbers(&found, &molecule.atomic_numbers, also).unwrap()
+    }
+
+    /// The list as it is with nothing asked for beside the orbitals.
+    fn plain_numbers(found: &SinglePoint, molecule: &Molecule) -> Vec<f64> {
+        as_numbers(found, &molecule.atomic_numbers, &Also::default()).unwrap()
+    }
+
+    #[test]
+    fn what_is_asked_for_beside_the_orbitals_is_read_from_json() {
+        assert_eq!(Also::read("").unwrap(), Also::default());
+        assert_eq!(Also::read("{}").unwrap(), Also::default());
+        let all = r#"{ "bond_orders": true, "shares_on": [[0], [4, 5]], "level_in_full": 6 }"#;
+        let read = Also::read(all).unwrap();
+        assert_eq!(
+            read,
+            Also {
+                bond_orders: true,
+                shares_on: Some([vec![0], vec![4, 5]]),
+                level_in_full: Some(WhichLevel::Place(6)),
+            }
+        );
+        let nothing = r#"{ "shares_on": null, "level_in_full": null }"#;
+        assert_eq!(Also::read(nothing).unwrap(), Also::default());
+
+        for refused in [
+            "[]",
+            r#"{ "bond_order": true }"#,
+            r#"{ "shares_on": [[0]] }"#,
+            r#"{ "shares_on": [[0], ["N1"]] }"#,
+            r#"{ "level_in_full": -1 }"#,
+        ] {
+            assert!(Also::read(refused).is_err(), "{refused}");
+        }
+    }
+
     #[test]
     fn the_bond_orders_come_when_they_are_asked_for() {
         let molecule = ammonia_and_borane();
         let atom_count = molecule.atomic_numbers.len();
-        let mut electrons = Electrons::new();
-        let asked = Also { bond_orders: true };
-        let without = as_numbers(
-            &electrons
-                .compute(&molecule, &settings(), true, Also::default())
-                .unwrap(),
-        )
-        .unwrap();
-        let with = as_numbers(&electrons.compute(&molecule, &settings(), true, asked).unwrap())
-            .unwrap();
+        let asked = Also {
+            bond_orders: true,
+            ..Also::default()
+        };
+        let without = numbers_with(&molecule, &Also::default());
+        let with = numbers_with(&molecule, &asked);
 
         assert_eq!(without[6], 0.0);
         assert_eq!(with[6], 1.0);
@@ -441,13 +680,156 @@ pub(crate) mod tests {
         assert_eq!(order(0, 0), 0.0);
     }
 
+    /// Ammonia and borane 1.66 A apart, as in their adduct: nitrogen first, boron fifth.
+    fn the_adduct() -> Molecule {
+        let mut molecule = ammonia_and_borane();
+        for atom in 4..8 {
+            molecule.positions[atom][0] -= (3.2 - 1.66) * ANGSTROM;
+        }
+        molecule
+    }
+
+    #[test]
+    fn the_shares_of_the_levels_on_chosen_atoms_come_when_they_are_asked_for() {
+        let molecule = ammonia_and_borane();
+        let level_count = 14;
+        let on_nitrogen_and_boron = Also {
+            shares_on: Some([vec![0], vec![4]]),
+            ..Also::default()
+        };
+        let without = numbers_with(&molecule, &Also::default());
+        let with = numbers_with(&molecule, &on_nitrogen_and_boron);
+
+        // Asking changes nothing else, and brings no bond orders with it.
+        assert_eq!((with[6], with[7], with[8]), (0.0, 1.0, 0.0));
+        assert_eq!(with[..6], without[..6]);
+        assert_eq!(with[HEADER..without.len()], without[HEADER..]);
+        assert_eq!(with.len(), without.len() + 3 * level_count);
+
+        let read = &with[without.len()..];
+        let on_nitrogen = &read[..level_count];
+        let on_boron = &read[level_count..2 * level_count];
+        let between = &read[2 * level_count..];
+        // The highest level with electrons is the lone pair of the nitrogen; the lowest
+        // empty one is the empty 2p of the boron. 3.2 A apart, no level joins the two.
+        assert!(on_nitrogen[6] > 0.9 && on_boron[6] < 0.01, "{}", on_nitrogen[6]);
+        assert!(on_boron[7] > 0.9 && on_nitrogen[7] < 0.01, "{}", on_boron[7]);
+        assert!(between.iter().all(|overlap| overlap.abs() < 0.1), "{between:?}");
+
+        // In the adduct a level with electrons holds the two together.
+        let adduct = numbers_with(&the_adduct(), &on_nitrogen_and_boron);
+        let between = &adduct[adduct.len() - level_count..];
+        let holding = between[..7].iter().cloned().fold(f64::MIN, f64::max);
+        assert!(holding > 0.1, "{between:?}");
+
+        // A molecule as one set: every level is on it whole. An empty set has nothing.
+        let whole = Also {
+            shares_on: Some([(0..8).collect(), Vec::new()]),
+            ..Also::default()
+        };
+        let of_whole = numbers_with(&molecule, &whole);
+        let read = &of_whole[without.len()..];
+        assert!(read[..level_count].iter().all(|share| (share - 1.0).abs() < 1e-9));
+        assert!(read[level_count..].iter().all(|&number| number == 0.0));
+
+        // An atom the molecule does not have is refused.
+        let beyond = Also {
+            shares_on: Some([vec![8], Vec::new()]),
+            ..Also::default()
+        };
+        let found = Electrons::new()
+            .compute(&molecule, &settings(), true, &beyond)
+            .unwrap();
+        assert!(as_numbers(&found, &molecule.atomic_numbers, &beyond).is_err());
+    }
+
+    #[test]
+    fn a_level_is_told_in_full_when_it_is_asked_for() {
+        let molecule = the_adduct();
+        let shell_count = 2 + 3 + 2 + 3;
+        let without = numbers_with(&molecule, &Also::default());
+        let read_level = |place: usize| {
+            let asked = Also {
+                level_in_full: Some(WhichLevel::Place(place)),
+                ..Also::default()
+            };
+            let with = numbers_with(&molecule, &asked);
+            assert_eq!((with[6], with[7]), (0.0, 0.0));
+            assert_eq!(with[HEADER..without.len()], without[HEADER..]);
+            with[without.len()..].to_vec()
+        };
+
+        // Nitrogen and boron have a 2s and a 2p shell each, a hydrogen its 1s.
+        let lowest = read_level(0);
+        assert_eq!(lowest[..shell_count], [2.0, 2.0, 1.0, 1.0, 1.0, 2.0, 2.0, 1.0, 1.0, 1.0]);
+        let shares = &lowest[shell_count..2 * shell_count];
+        let whole: f64 = shares.iter().sum();
+        assert!((whole - 1.0).abs() < 1e-9, "{whole}");
+        // The lowest level is the 2s of the nitrogen with its hydrogens: bonding.
+        assert!(shares[0] > 0.4, "{shares:?}");
+        const BONDING: f64 = 0.0;
+        assert_eq!(lowest[2 * shell_count], BONDING);
+        let pair_count = lowest[2 * shell_count + 1] as usize;
+        assert!(pair_count >= 3);
+        assert_eq!(lowest.len(), 2 * shell_count + 2 + 3 * pair_count, "the layout is as described");
+        let pairs = &lowest[2 * shell_count + 2..];
+        let mut strongest = f64::INFINITY;
+        for pair in pairs.chunks(3) {
+            assert!(pair[0] < pair[1]);
+            assert!(pair[2].abs() >= 0.1 && pair[2].abs() <= strongest);
+            strongest = pair[2].abs();
+        }
+
+        // The header says which level it is; a level the molecule does not have is none.
+        let asked = Also {
+            level_in_full: Some(WhichLevel::Place(3)),
+            ..Also::default()
+        };
+        assert_eq!(numbers_with(&molecule, &asked)[8], 4.0);
+        let beyond = Also {
+            level_in_full: Some(WhichLevel::Place(14)),
+            ..Also::default()
+        };
+        let none = numbers_with(&molecule, &beyond);
+        assert_eq!(none[8], 0.0);
+        assert_eq!(none.len(), without.len());
+
+        // By name: the highest level with electrons is the seventh, the lowest with room
+        // the eighth.
+        let named = |which: WhichLevel| {
+            let asked = Also {
+                level_in_full: Some(which),
+                ..Also::default()
+            };
+            numbers_with(&molecule, &asked)[8]
+        };
+        assert_eq!(named(WhichLevel::Homo), 7.0);
+        assert_eq!(named(WhichLevel::Lumo), 8.0);
+        assert_eq!(
+            Also::read(r#"{ "level_in_full": "homo" }"#).unwrap().level_in_full,
+            Some(WhichLevel::Homo)
+        );
+        assert!(Also::read(r#"{ "level_in_full": "highest" }"#).is_err());
+
+        // Everything at once: the bond orders, then the shares, then the level.
+        let everything = Also {
+            bond_orders: true,
+            shares_on: Some([vec![0], vec![4]]),
+            level_in_full: Some(WhichLevel::Place(0)),
+        };
+        let all = numbers_with(&molecule, &everything);
+        assert_eq!((all[6], all[7], all[8]), (1.0, 1.0, 1.0));
+        assert_eq!(all.len(), without.len() + 64 + 3 * 14 + lowest.len());
+        assert_eq!(all[all.len() - lowest.len()..], lowest[..]);
+    }
+
     #[test]
     fn the_numbers_have_the_orbitals_and_the_functions_they_are_built_of() {
         let mut electrons = Electrons::new();
         let found = electrons
-            .compute(&ammonia_and_borane(), &settings(), false, Also::default())
+            .compute(&ammonia_and_borane(), &settings(), false, &Also::default())
             .unwrap();
-        let numbers = as_numbers(&found).unwrap();
+        let numbers = plain_numbers(&found, &ammonia_and_borane());
         let unpacked = unpack(&numbers);
         assert_eq!(unpacked.read, numbers.len(), "the layout is as described");
         assert_eq!(unpacked.atom_count, 8);
@@ -490,9 +872,9 @@ pub(crate) mod tests {
             unpaired: None,
         };
         let found = Electrons::new()
-            .compute(&nitrogen, &settings(), false, Also::default())
+            .compute(&nitrogen, &settings(), false, &Also::default())
             .unwrap();
-        let unpacked = unpack(&as_numbers(&found).unwrap());
+        let unpacked = unpack(&plain_numbers(&found, &nitrogen));
         assert_eq!(unpacked.function_count, 8);
 
         let mut sigma_count = 0;
@@ -522,9 +904,9 @@ pub(crate) mod tests {
             unpaired: Some(2),
         };
         let found = Electrons::new()
-            .compute(&oxygen, &settings(), false, Also::default())
+            .compute(&oxygen, &settings(), false, &Also::default())
             .unwrap();
-        let unpacked = unpack(&as_numbers(&found).unwrap());
+        let unpacked = unpack(&plain_numbers(&found, &oxygen));
         let both: f64 = unpacked.occupations.iter().sum();
         let up: f64 = unpacked.occupations_up.iter().sum();
         assert!((both - 12.0).abs() < 1e-6, "{both}");
@@ -536,7 +918,7 @@ pub(crate) mod tests {
         let mut impossible = ammonia_and_borane();
         impossible.unpaired = Some(1);
         let failure = Electrons::new()
-            .compute(&impossible, &settings(), false, Also::default())
+            .compute(&impossible, &settings(), false, &Also::default())
             .unwrap_err();
         assert!(failure.converged, "it is not the iterations that failed");
         assert!(!failure.message.is_empty());
@@ -546,9 +928,9 @@ pub(crate) mod tests {
     fn frames_of_one_molecule_are_computed_one_from_another_and_a_fresh_one_from_scratch() {
         let mut electrons = Electrons::new();
         let molecule = ammonia_and_borane();
-        let first = electrons.compute(&molecule, &settings(), false, Also::default()).unwrap();
-        let second = electrons.compute(&molecule, &settings(), false, Also::default()).unwrap();
-        let fresh = electrons.compute(&molecule, &settings(), true, Also::default()).unwrap();
+        let first = electrons.compute(&molecule, &settings(), false, &Also::default()).unwrap();
+        let second = electrons.compute(&molecule, &settings(), false, &Also::default()).unwrap();
+        let fresh = electrons.compute(&molecule, &settings(), true, &Also::default()).unwrap();
         let started_from = |found: &SinglePoint| found.scf().unwrap().start;
         assert_eq!(started_from(&first), started_from(&fresh));
         assert_eq!(started_from(&second), "previous");
@@ -575,9 +957,9 @@ pub(crate) mod tests {
             unpaired: None,
         };
         let mut electrons = Electrons::new();
-        let in_vacuum = electrons.compute(&ammonium, &settings(), true, Also::default()).unwrap();
+        let in_vacuum = electrons.compute(&ammonium, &settings(), true, &Also::default()).unwrap();
         let in_water = electrons
-            .compute(&ammonium, &settings_in("water"), true, Also::default())
+            .compute(&ammonium, &settings_in("water"), true, &Also::default())
             .unwrap();
         assert!(in_water.energy < in_vacuum.energy - 0.1);
         let highest_occupied = 3;
@@ -597,7 +979,7 @@ pub(crate) mod tests {
         // forth, never from scratch: each answer is the one a new calculator gives.
         let molecule = ammonia_and_borane();
         let alone = |settings: &AxtbSettings| {
-            let found = Electrons::new().compute(&molecule, settings, true, Also::default());
+            let found = Electrons::new().compute(&molecule, settings, true, &Also::default());
             found.unwrap().energy
         };
         let in_vacuum = alone(&settings());
@@ -615,7 +997,7 @@ pub(crate) mod tests {
             (settings_in("water"), in_water),
         ];
         for (settings, expected) in asked {
-            let found = electrons.compute(&molecule, &settings, false, Also::default()).unwrap();
+            let found = electrons.compute(&molecule, &settings, false, &Also::default()).unwrap();
             assert!(
                 (found.energy - expected).abs() < 1e-8,
                 "{:?}: {} Eh, alone {expected} Eh",
@@ -634,10 +1016,10 @@ pub(crate) mod tests {
             ..settings()
         };
         let mut electrons = Electrons::new();
-        let cold = electrons.compute(&molecule, &settings(), false, Also::default()).unwrap();
+        let cold = electrons.compute(&molecule, &settings(), false, &Also::default()).unwrap();
         let cold_energy = cold.energy;
-        let hot_energy = electrons.compute(&molecule, &hot, false, Also::default()).unwrap().energy;
-        let alone = Electrons::new().compute(&molecule, &hot, true, Also::default()).unwrap().energy;
+        let hot_energy = electrons.compute(&molecule, &hot, false, &Also::default()).unwrap().energy;
+        let alone = Electrons::new().compute(&molecule, &hot, true, &Also::default()).unwrap().energy;
         assert!((hot_energy - cold_energy).abs() > 1e-6);
         assert!((hot_energy - alone).abs() < 1e-8);
     }

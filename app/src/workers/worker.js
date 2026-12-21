@@ -29,7 +29,8 @@
 //        n (step): how many steps. byAgent: an agent asked, through the page (see below).
 //   { type: 'md', cmd: 'stop', session }                   the world is let go of
 //   { type: 'md', cmd: 'set', session, params?, etemp?, solvent?, speed?, unpaired?, wall?, pictures?, also?, frame? }
-//        also: what the pictures of the frames have beside the orbitals, { bondOrders }: the
+//        also: what the pictures of the frames have beside the orbitals, { bondOrders,
+//        sharesOn, levelInFull } (engine/src/page-module.js, writtenForModule): the
 //        page asks for what it shows (engine/src/page-module.js, electronicStructure).
 //        pictures: false while the page looks at a past moment of its film and does not draw
 //        the world as it is now: the frames then go out without orbitals. frame: true asks
@@ -54,7 +55,7 @@
 //        a molecule an agent builds, taken to its minimum without being shown.
 //
 // Frames out, to the page, numbered in their order:
-//   { type: 'frame', number, meta, pictured }
+//   { type: 'frame', number, meta, pictured, also? }
 // meta is the frame as the page reads it:
 //   { type: 'md-frame', session, seq, running, time (fs), steps, epot, ekin, etot (hartree),
 //     temperature (K), positions (bohr, flat), fragmentOf, bonds, rate (steps per second),
@@ -301,10 +302,11 @@ function toPage(meta, molecule = null) {
     postMessage({ type: 'frame-not-pictured', number: replaced.number, shown });
   }
 
-  postMessage({ type: 'frame', number, meta, pictured: true });
+  const also = run.also;
+  postMessage({ type: 'frame', number, meta, pictured: true, also });
   orderedFrame = { number, meta };
   const { calculator, ...ofTheMolecule } = molecule;
-  engine.orderPicture('of_the_run', number, ofTheMolecule, calculator, FROM_SCRATCH, run.also);
+  engine.orderPicture('of_the_run', number, ofTheMolecule, calculator, FROM_SCRATCH, also);
 }
 
 // ---- the film

@@ -190,7 +190,7 @@ fn compute_pictures(orders: &(Mutex<PicturesWaiting>, Condvar), tell: &TellOfPic
             &order.molecule,
             &order.calculator,
             order.fresh,
-            order.also,
+            &order.also,
         );
         let milliseconds = started.elapsed().as_secs_f64() * 1000.0;
         // The order is no longer in hand once its picture is told of, and not before: a
@@ -423,7 +423,7 @@ mod tests {
         assert_eq!((kind, number), (PictureKind::OfTheRun, 7));
 
         let here = Electrons::new()
-            .numbers_of(&ammonia_and_borane(), GFN2, true, Also::default())
+            .numbers_of(&ammonia_and_borane(), GFN2, true, &Also::default())
             .unwrap();
         assert_eq!(numbers.unwrap(), here);
         assert_eq!(pictures.in_hand(), None);

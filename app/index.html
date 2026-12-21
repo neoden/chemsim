@@ -156,7 +156,10 @@
       <button type="button" role="tab" data-tab="journal" aria-selected="false" aria-controls="tab-journal">Journal</button>
     </div>
     <div class="tab-pane" id="tab-experiment" role="tabpanel"></div>
-    <div class="tab-pane" id="tab-world" role="tabpanel" hidden></div>
+    <div class="tab-pane" id="tab-world" role="tabpanel" hidden>
+      <dl id="info"></dl>
+      <div id="world-tree"></div>
+    </div>
     <div class="tab-pane" id="tab-journal" role="tabpanel" hidden>
       <p class="note">Everything that happens in the world will be listed here, with its time.</p>
     </div>
@@ -249,9 +252,8 @@
 
   <aside class="right" id="right">
     <section id="selected" aria-label="Selected"></section>
-    <dl id="info"></dl>
-    <h2>Energy levels</h2>
-    <div id="levels"></div>
+    <section id="levels" aria-label="Energy levels"></section>
+    <section id="level-drawn" aria-label="Level drawn in the scene"></section>
   </aside>
 </main>
 <dialog id="about">

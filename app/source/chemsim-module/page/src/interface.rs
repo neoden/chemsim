@@ -220,12 +220,12 @@ pub extern "C" fn answer_ptr() -> *const u8 {
 /// `positions` are in bohr. `unpaired`: the number of unpaired electrons, negative for the
 /// lowest the electron count allows. `calculator`: the calculator of a frame as JSON text.
 /// `fresh` not zero: start from scratch and not from the electrons computed before.
-/// `also`: what to work out beside the orbitals, as the sum of the bits of
-/// [`Also`](crate::electrons::Also): 1, the bond orders.
+/// `also`: what to work out beside the orbitals, as JSON text
+/// ([`Also::read`](crate::electrons::Also::read)); no text asks for nothing.
 ///
 /// # Safety
-/// `atomic_numbers` points at `atom_count` floats, `positions` at three times as many, and
-/// `calculator` at `calculator_length` bytes.
+/// `atomic_numbers` points at `atom_count` floats, `positions` at three times as many,
+/// `calculator` at `calculator_length` bytes and `also` at `also_length` bytes.
 #[no_mangle]
 pub unsafe extern "C" fn electrons_compute(
     atomic_numbers: *const f64,
@@ -236,14 +236,22 @@ pub unsafe extern "C" fn electrons_compute(
     calculator: *const u8,
     calculator_length: usize,
     fresh: i32,
-    also: i32,
+    also: *const u8,
+    also_length: usize,
 ) -> i32 {
     let molecule = molecule_at(atomic_numbers, atom_count, positions, charge, unpaired);
     let calculator = text_at(calculator, calculator_length);
+    let also = match Also::read(&text_at(also, also_length)) {
+        Ok(also) => also,
+        Err(message) => {
+            set_error(message);
+            return status::FAILED;
+        }
+    };
     with_loaded(|loaded| {
         let computed = loaded
             .module
-            .electronic_structure(&molecule, &calculator, fresh != 0, Also::from_bits(also));
+            .electronic_structure(&molecule, &calculator, fresh != 0, &also);
         match computed {
             Ok(numbers) => {
                 loaded.numbers = numbers;
@@ -521,14 +529,22 @@ pub unsafe extern "C" fn picture_order(
     calculator: *const u8,
     calculator_length: usize,
     fresh: i32,
-    also: i32,
+    also: *const u8,
+    also_length: usize,
 ) -> i32 {
+    let also = match Also::read(&text_at(also, also_length)) {
+        Ok(also) => also,
+        Err(message) => {
+            set_error(message);
+            return status::FAILED;
+        }
+    };
     let order = PictureOrder {
         number,
         molecule: molecule_at(atomic_numbers, atom_count, positions, charge, unpaired),
         calculator: text_at(calculator, calculator_length),
         fresh: fresh != 0,
-        also: Also::from_bits(also),
+        also,
     };
     status_of(pictures().order(picture_kind_of(kind), order))
 }

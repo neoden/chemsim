@@ -33,7 +33,12 @@ try {
     note(`water runs: ${s.md.steps} steps, ${(s.md.time / 1000).toFixed(2)} ps in 3 s; ${s.frames} frames shown`, s.md.running && s.md.steps > 500 && s.frames > 50);
     out.speed.push(`H2O: ${Math.round(s.md.rate)} steps/s (full speed, frames drawn at the same time)`);
     note(`without thermostat the total energy moved by ${Math.abs(s.md.etot - e0).toExponential(1)} Eh over ${(s.md.time / 1000).toFixed(2)} ps`, Math.abs(s.md.etot - e0) < 5e-5);
-    note(`the info panel shows time, temperature and the three energies: "${d.getElementById('info').textContent.slice(0, 60)}…"`, /Time.*Temperature.*E potential.*E kinetic.*E total/.test(d.getElementById('info').textContent));
+    // The summary is at the top of the World tab of the left panel, written while in sight.
+    d.getElementById('left-toggle').click();
+    d.querySelector('[data-tab="world"]').click();
+    await sleep(200);
+    note(`the summary of the World tab shows time, temperature and the three energies: "${d.getElementById('info').textContent.slice(0, 60)}…"`, /Time.*Temperature.*E potential.*E kinetic.*E total/.test(d.getElementById('info').textContent));
+    d.getElementById('left-toggle').click();
     d.getElementById('md-run').click();
     await until(() => !s.md.running);
     await sleep(200);

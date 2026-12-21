@@ -13,7 +13,9 @@ import { BOHR_ANGSTROM, HARTREE_EV, NUMBERS, VALENCE, SYMBOLS } from '../engine/
 import { createAgent } from './agent.js';
 import { createRun } from './run.js';
 import { createCanvasInput, local, unproject, atomAt } from './canvas-input.js';
-import { createLevels } from './ui/levels.js';
+import { createLevels, nameOfLevel } from './ui/levels.js';
+import { createLevelDrawn } from './ui/level-drawn.js';
+import { atTheGap } from './levels-layout.js';
 import { createInfo } from './ui/info.js';
 import { createLayers } from './ui/layers.js';
 import { createFrame } from './ui/frame.js';
@@ -220,29 +222,61 @@ const sceneNote = () => {
 const failure = (res) => (res.converged === false ? `The electronic problem did not converge: ${res.error}` : `Calculation error: ${res.error}`);
 
 // ---- what a picture is asked to have beside the orbitals: what is shown of it now
-// The bond orders are shown in the tree of the world, and of selected atoms. Nothing is
-// worked out for a panel that is closed.
-function pictureAlso() {
+// (engine/src/page-module.js, writtenForModule). Nothing is worked out that is not shown.
+//   bondOrders    shown in the tree of the world while it is in sight, and of selected atoms
+//   sharesOn      the diagram of levels is coloured by the shares of the levels on what is
+//                 selected: its atoms, as two sets of places among the atoms of the molecule
+//   levelInFull   the block under the diagram says what the level that is drawn is made of
+// molecule, fragmentOf: the atoms the picture is of, and the fragment of each. level: the
+// level that will be drawn: its place, or 'homo' or 'lumo' while its place is not known.
+function pictureAlsoOf(molecule, fragmentOf, level = view.orbital) {
+  const found = inScene(view.selection, idsOf(molecule), fragmentOf);
+  let sharesOn = null;
+  if (found.kind === 'atom' || found.kind === 'piece') {
+    sharesOn = [found.places, []];
+  }
+  if (found.kind === 'pair') {
+    sharesOn = [[found.places[0]], [found.places[1]]];
+  }
   const showsBondOrders = layout.left.shows('world') || Boolean(view.selection?.atoms);
-  return { bondOrders: showsBondOrders };
+  const isALevel = typeof level === 'string' || level >= 0;
+  return { bondOrders: showsBondOrders, sharesOn, levelInFull: isALevel ? level : null };
+}
+
+// The same for what is on the screen.
+function pictureAlso() {
+  return pictureAlsoOf(shownMolecule(), fragmentsShown().fragmentOf);
+}
+
+// Whether a picture has everything of what is asked of the pictures now. A picture says
+// what it was asked to have (`asked`, workers/client.js).
+function hasAllOf(result, also) {
+  if (also.bondOrders && !result.bondOrders) return false;
+  if (also.sharesOn) {
+    const wasAsked = JSON.stringify(result.asked?.sharesOn ?? null);
+    if (!result.sharesOn || wasAsked !== JSON.stringify(also.sharesOn)) return false;
+  }
+  if (also.levelInFull !== null && result.levelInFull?.level !== also.levelInFull) return false;
+  return true;
 }
 
 // What was asked for last, as text, to tell a change by.
 let alsoAsked = '';
 
-// Called when what is shown may have changed (a tab, the selection). The frames of a run
-// are asked for the new set from now on; and if what is on the screen lacks something that
-// is shown now, its picture is computed again.
+// Called when what is shown may have changed (a tab, the selection, the level that is
+// drawn). The frames of a run are asked for the new set from now on; and if what is on the
+// screen lacks something that is shown now, its picture is computed again.
 function askPicturesForWhatIsShown() {
+  if (!shownMolecule()) return;
   const also = pictureAlso();
   const asText = JSON.stringify(also);
   if (asText === alsoAsked) return;
   alsoAsked = asText;
   if (edit.active) return;
   const md = state.md;
-  const lacksBondOrders = also.bondOrders && shownResult() && !shownResult().bondOrders;
-  if (md) engine.md('set', { session: md.session, also, frame: lacksBondOrders && !md.running && !past });
-  if (!lacksBondOrders) return;
+  const lacks = Boolean(shownResult()) && !hasAllOf(shownResult(), also);
+  if (md) engine.md('set', { session: md.session, also, frame: lacks && !md.running && !past });
+  if (!lacks) return;
   if (past) {
     lookAt(past.number, true);
   } else if (!md) {
@@ -257,7 +291,13 @@ async function recompute() {
   if (freshScene || scene.key !== state.molecule?.key) state.unpaired = state.experiment?.unpaired ?? scene.unpaired;
   freshScene = false;
   setStatus('Calculating…');
-  const res = await engine.compute({ numbers: scene.numbers, positions: scene.positions, charge: scene.charge, etemp: state.settings.etemp, solvent: state.settings.solvent, unpaired: state.unpaired, also: pictureAlso() });
+  // The level the scene will be drawn with, as the address asks: by its number, or the
+  // lowest empty one, or the highest with electrons.
+  const want = params.get('orb');
+  const wantsNumber = Boolean(want) && !/^(homo|lumo)$/.test(want);
+  const levelAsked = wantsNumber ? Math.max(0, +want) : (want === 'lumo' ? 'lumo' : 'homo');
+  const also = pictureAlsoOf(scene, fragments(scene).fragmentOf, levelAsked);
+  const res = await engine.compute({ numbers: scene.numbers, positions: scene.positions, charge: scene.charge, etemp: state.settings.etemp, solvent: state.settings.solvent, unpaired: state.unpaired, also });
   if (!res) return; // superseded by a newer request
   if (!res.ok) { setStatus(failure(res), true); return; }
   fixSigns(res);
@@ -273,8 +313,7 @@ async function recompute() {
     return;
   }
   const { lumo } = frontier(res);
-  const want = params.get('orb');
-  const orbital = want === 'lumo' && lumo >= 0 ? lumo : want && !/^(homo|lumo)$/.test(want) ? Math.min(res.nmo - 1, Math.max(0, +want)) : firstShown(res);
+  const orbital = want === 'lumo' && lumo >= 0 ? lumo : wantsNumber ? Math.min(res.nmo - 1, Math.max(0, +want)) : firstShown(res);
   renderer.select(orbital); // the renderer has a new scene: it is told the orbital even if its number stays
   setView({ orbital });
   if (scene.key !== lastMolKey) {
@@ -284,13 +323,14 @@ async function recompute() {
   }
   showLegendOfTwo(reading);
   buildLabels();
-  levels.build(state.result);
+  showLevels(true);
   buildInfo();
   setStatus(sceneNote());
   dirty = true;
   setCut({}); // the cut stays inside the disc of the new scene
   cutPanel.refresh();
   refreshMd();
+  askPicturesForWhatIsShown();
   resolveReady();
 }
 
@@ -340,9 +380,11 @@ function drawShown(before, isJump = false) {
   renderer.select(orbital);
   setView({ orbital });
   refreshPotential();
-  levels.update(res);
+  showLevels();
   buildInfo();
   dirty = true;
+  // The level that is drawn may have another place now, and a piece other atoms.
+  askPicturesForWhatIsShown();
 }
 
 // nuclei placed by hand while nothing is running
@@ -424,8 +466,10 @@ function showTopBar() {
   showFilmStrip();
 }
 
-// The summary of what is on the screen. Of a past moment: what was measured at it.
-const buildInfo = () => {
+// The summary of what is on the screen, at the top of the "World" tab: written only while
+// the tab is in sight. Of a past moment: what was measured at it.
+function showInfo() {
+  if (!layout.left.shows('world')) return;
   const drawn = past?.drawn;
   if (drawn) {
     const moment = drawn.moment;
@@ -435,9 +479,113 @@ const buildInfo = () => {
   } else {
     info.show({ result: state.result, md: state.md, formula: compositionNow(), unpaired: state.unpaired, solvent: state.settings.solvent });
   }
+}
+
+const buildInfo = () => {
+  showInfo();
   showTopBar();
   showSelection();
 };
+
+// ---- the diagram of levels (ui/levels.js) and the block of the level that is drawn
+// (ui/level-drawn.js)
+
+// How many of the atoms of a level the block is told of: the largest.
+const ATOMS_OF_A_LEVEL_TOLD = 4;
+
+// What the block says of the level that is drawn. told: the reading of the level that came
+// with the picture, or null while there is none of this level. found: what is selected, as
+// inScene answers.
+function describeLevelDrawn(res, levelsShown, told, ids, found, pieceName) {
+  const place = view.orbital;
+  const level = levelsShown[place];
+  const described = {
+    name: nameOfLevel(place, atTheGap(levelsShown)),
+    energy: level.energy,
+    electrons: level.electrons,
+    madeOf: null,
+    selected: [],
+  };
+  if (!told) return described;
+
+  // The share of an atom is the sum of the shares of its shells.
+  const atoms = ids.map((name) => ({ name, share: 0, shells: [] }));
+  res.shells.forEach((shell, index) => {
+    const atom = atoms[shell.atom];
+    const share = told.shareOfShell[index];
+    atom.share += share;
+    atom.shells.push({ name: `${told.principalOfShell[index]}${'spd'[shell.l]}`, share });
+  });
+
+  if (found.kind === 'atom') {
+    described.selected = [atoms[found.places[0]]];
+  }
+  if (found.kind === 'pair') {
+    described.selected = found.places.map((atom) => ({ name: atoms[atom].name, share: atoms[atom].share }));
+  }
+  if (found.kind === 'piece') {
+    let share = 0;
+    for (const atom of found.places) share += atoms[atom].share;
+    described.selected = [{ name: pieceName, share }];
+  }
+
+  const largestFirst = [...atoms].sort((one, other) => other.share - one.share);
+  described.madeOf = {
+    character: told.character,
+    pairs: told.pairs.map((pair) => ({ names: [ids[pair.first], ids[pair.second]], overlap: pair.overlap })),
+    atoms: largestFirst.slice(0, ATOMS_OF_A_LEVEL_TOLD),
+  };
+  return described;
+}
+
+// Shows the levels of what is on the screen. isAnother: they are of another world than
+// those shown before, and the diagram keeps nothing of its layout.
+function showLevels(isAnother = false) {
+  const res = shownResult();
+  if (!res) {
+    levels.clear();
+    levelDrawn.show(null);
+    return;
+  }
+  const molecule = shownMolecule();
+  const ids = idsOf(molecule);
+  const reading = fragmentsShown();
+  const found = inScene(view.selection, ids, reading.fragmentOf);
+  const also = pictureAlso();
+  let pieceName = '';
+  if (found.kind === 'piece') {
+    const inThePiece = molecule.elements.filter((_, atom) => found.places.includes(atom));
+    pieceName = pretty(formulaOf(inThePiece));
+  }
+
+  const levelsShown = Array.from(res.eps, (energy, place) => ({ energy: energy * HARTREE_EV, electrons: res.occ[place] }));
+
+  // The shares that came with the picture colour the diagram if they are of what is
+  // selected now.
+  let selected = null;
+  const sharesAreOfIt = also.sharesOn && res.sharesOn && JSON.stringify(res.asked?.sharesOn ?? null) === JSON.stringify(also.sharesOn);
+  if (sharesAreOfIt && found.kind === 'pair') {
+    selected = {
+      names: [ids[found.places[0]], ids[found.places[1]]],
+      onFirst: res.sharesOn.first,
+      onSecond: res.sharesOn.second,
+      between: res.sharesOn.between,
+    };
+  } else if (sharesAreOfIt) {
+    selected = {
+      names: [found.kind === 'atom' ? ids[found.places[0]] : pieceName],
+      onFirst: res.sharesOn.first,
+    };
+  }
+  levels.show({ levels: levelsShown, drawn: view.orbital, selected, isAnother });
+
+  const told = res.levelInFull?.level === view.orbital ? res.levelInFull : null;
+  if (view.orbital >= 0 && view.orbital < levelsShown.length) {
+    levelDrawn.show(describeLevelDrawn(res, levelsShown, told, ids, found, pieceName));
+  } else {
+    levelDrawn.show(null);
+  }
+}
 
 // ---- what is selected (selection.js), and the tree of the world
 
@@ -702,7 +850,7 @@ async function lookAt(number, again = false) {
     charge: molecule.charge,
     unpaired: molecule.unpaired,
     calculator: moment.head.calculator,
-    also: pictureAlso(),
+    also: pictureAlsoOf(molecule, moment.fragmentOf),
   });
   // A newer moment was asked for meanwhile, or the page has come back to now.
   if (!res || past?.moment !== moment) return;
@@ -743,7 +891,7 @@ function backToNow() {
     drawShown(before, true);
   } else {
     buildLabels();
-    levels.clear();
+    showLevels();
     buildInfo();
     dirty = true;
   }
@@ -983,10 +1131,18 @@ function frame(ts) {
 }
 
 // ---- what follows a change of the view
-onView(['orbital'], () => renderer.select(view.orbital));
+onView(['orbital'], () => {
+  renderer.select(view.orbital);
+  showLevels();
+  askPicturesForWhatIsShown();
+});
 onView(['mode'], () => refreshPotential());
 onView(['names', 'charges'], () => writeLabels());
-onView(['selection'], () => { showSelection(); askPicturesForWhatIsShown(); });
+onView(['selection'], () => {
+  showSelection();
+  showLevels();
+  askPicturesForWhatIsShown();
+});
 onView(null, () => { dirty = true; });
 
 // ---- controls
@@ -1070,7 +1226,11 @@ const refreshMd = () => {
 const layout = createFrame({
   popoverChanged: () => { dirty = true; },
   // The tree of the world is made when it comes into sight, and its numbers are asked for.
-  leftChanged: () => { showSelection(); askPicturesForWhatIsShown(); },
+  leftChanged: () => {
+    showInfo();
+    showSelection();
+    askPicturesForWhatIsShown();
+  },
 });
 layout.popovers.add('scene', $('scene-open'), $('scene-popover'));
 layout.popovers.add('layers', $('layers-open'), $('layers-popover'));
@@ -1088,11 +1248,12 @@ $('film-back').addEventListener('click', () => lookBy(-1));
 $('past-back').addEventListener('click', () => backToNow());
 const experimentTab = createExperimentTab($('tab-experiment'));
 const selectedBlock = createSelected($('selected'), { clear: () => setView({ selection: null }) });
-const worldTree = createWorldTree($('tab-world'), { atom: selectAtom, piece: selectPiece, pair: selectPair });
+const worldTree = createWorldTree($('world-tree'), { atom: selectAtom, piece: selectPiece, pair: selectPair });
 const sceneMarks = createSceneMarks($('marks'));
 const tools = createTools($('tools'), { view, set: setView, onView });
 const info = createInfo($('info'));
-const levels = createLevels($('levels'), { view, onView, select: selectOrbital });
+const levels = createLevels($('levels'), { select: selectOrbital });
+const levelDrawn = createLevelDrawn($('level-drawn'));
 createLayers({ view, set: setView, onView });
 const cutPanel = createCutPanel({ view, onView, setCut, limit: cutLimit });
 // While the page looks back, the buttons of time mean the film: "one step forward" looks at
@@ -1135,7 +1296,7 @@ async function showEdited(scene, { follow } = {}) {
   if (!res || seq !== shows) return false; // a newer state is on its way
   if (!res.ok) {
     state.result = null;
-    levels.clear();
+    showLevels();
     buildInfo();
     refreshMd();
     setStatus(`${failure(res)}. The cloud is hidden until the structure can be calculated; the structure itself can still be edited.`, true);
@@ -1160,7 +1321,7 @@ async function showEdited(scene, { follow } = {}) {
   }
   renderer.select(orbital);
   setView({ orbital });
-  if (same) levels.update(state.result); else levels.build(state.result);
+  showLevels(!same);
   buildInfo();
   refreshMd();
   dirty = true;
@@ -1180,7 +1341,7 @@ function showSkeleton(scene) {
   state.molecule = scene;
   state.result = null;
   buildLabels();
-  levels.clear();
+  showLevels();
   buildInfo();
   refreshMd();
   dirty = true;
@@ -1380,7 +1541,8 @@ window.chemsim = {
   past: () => past,
   lookAt,
   backToNow,
-  // What the pictures are asked to have beside the orbitals now: { bondOrders }.
+  // What the pictures are asked to have beside the orbitals now: { bondOrders, sharesOn,
+  // levelInFull }.
   pictureAlso: () => pictureAlso(),
   // Selects in the world, as a click would: null, { atoms: [id] }, { atoms: [id, id] }, { pieceOf: id }.
   setSelection: (selection) => setView({ selection }),

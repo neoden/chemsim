@@ -4,10 +4,10 @@
 
 - **The top bar.** The button of the left panel; the name of the experiment with what is in the scene under it, which opens the lists of experiments and molecules, **New** and **Find…**; start or pause, one step, reset; the time; the thermostat's temperature and the speed, a word each; **Layers**; the settings of the run; **Agent**.
 - **The film strip** under it: how long the run is, the moment that is looked at, and marks where a bond formed or broke.
-- **The left panel**, closed at first, with three tabs. **Experiment** says what a ready-made experiment is about; **World** is the tree of what is in the world; **Journal** is empty so far.
+- **The left panel**, closed at first, with three tabs. **Experiment** says what a ready-made experiment is about; **World** is the summary of the world (the method and the energy, or the time, temperature and energies of a run; the gap, what is in the scene, the unpaired electrons, the solvent) over the tree of what is in it; **Journal** is empty so far.
 - **The scene**, with the tools of the pointer at its left edge: **Look**, **Select**, **Carry**, and the button of the molecule editor.
 - **The records** under the scene: the plot of the energies of a run. They fold to their heading.
-- **The right column**: what is selected, the summary of the scene and the energy levels.
+- **The right column**: what is selected, the diagram of the energy levels, and what is known of the level drawn in the scene.
 
 **Layers** is what is drawn. One picture of the electrons: **Level cloud**, **Surface potential**, **Equipotentials**, or **None** (the body, if it is on, and the nuclei). On top of it, any of: **Molecule body**, **Skeleton** (a line for every bond), **Atom names** (N1, B1: the ids the engine knows the atoms by), **Atom charges**, **Cut**, **Wall** (the circle of the wall; the wall itself is a setting of the run). The settings of a layer stand under it. The number on the button is how many things are drawn on top.
 
@@ -22,6 +22,26 @@ One thing in the world is selected at a time: an atom, two atoms (bonded or not)
 **Selected**, at the top of the right column, says what is known of it. Of an atom: its charge and what it is bonded to, with the bond orders. Of two atoms: the distance, whether they are bonded and since when (from the events of the film: "Bonded since 199.5 fs"), the bond order. Of a piece: how many atoms and its charge. An atom that is not in the world at the moment looked at is said to be so.
 
 **World** lists the pieces with their formulas, in each its atoms with their charges, and under them the bonds with their orders. What is bonded is the engine's reading (distance against covalent radii); the charges (Mulliken) and the bond orders (Mayer) come with the calculation of the picture, so they are those of the moment that is on the screen, now or in the past. The bond orders are asked of that calculation only while something shows them: the tree in sight, or selected atoms.
+
+## The energy levels
+
+The right column has a diagram: one line per level at the height of its energy.
+
+- **The scale** is the same for every world, 10.6 px to the eV, so a gap of 3 eV looks the same everywhere. The diagram shows a window of energies with the gap in its middle; if the whole spectrum fits, the window holds all of it. How many levels are beyond an edge, and up to what energy, is written at that edge.
+- **Levels too close to draw one above another stand side by side**: each takes the first column where it does not touch the level below it. Where a line stands sideways means nothing else. A dense spectrum has narrower lines.
+- **The bright part of a line** is how full the level is: all of it for two electrons, half for one, none for an empty level.
+- **The gap** is a pale band on the axis, in the column of its numbers; its size comes with the pointer. A world with a half-full level has no gap: a thin mark on the axis at that level.
+- **Nothing is written at the lines.** The pointer on a line gives the number of the level, whether it is the highest with electrons (HOMO) or the lowest with room (LUMO), its energy and its electrons. A click draws that level in the scene; the arrow keys go a level up or down. The selection stays what it is.
+- **The colour follows what is selected.** One atom or one piece: from grey to its colour by the share of the level on it. Two atoms: from the colour of one to the colour of the other by how the level is divided between the two, and to grey by its share on the other atoms. The key over the diagram names them. With nothing selected the lines have one colour.
+- **With two atoms selected the shape of a line says what the level does to the pair**: a thick line holds the two together, a line broken in the middle pushes them apart, a thin line does neither. The threshold is an overlap of 0.1 either way, the engine's.
+- **In a world of more than 40 levels** only the three levels on each side of the gap, the level that is drawn and the levels with at least 15 % on what is selected are bright; the rest are a background.
+- **The wheel moves the window** along the energies, as it scrolls a page, and so does a drag; **the wheel with Ctrl** (a pinch on a touchpad) zooms about the energy under the pointer, from half the usual scale to eight times. The button that appears in the heading puts the window back.
+
+While the nuclei move, the diagram keeps still where it can: a level keeps its column as long as it does not touch the level below it there, the lines only get narrower, and the window is placed for the energies the levels have lain between since the world was first shown, so it moves a few times at the start of a run and then no more.
+
+Under the diagram stands the level that is drawn in the scene: its number and energy, its electrons, what it does between atoms ("Bonding: holds B1 and N1 together (overlap +0.22)"), and a bar of what it is made of, with the shares of what is selected or, with nothing selected, of its largest atoms; of a single atom also the shares of its shells ("N1 97 % (2p 83, 2s 15)").
+
+The shares, the overlaps and the character of a level are the engine's own reading (Mulliken's), computed by the code that answers an agent's query `orbital`, from the same calculation as the picture: so they are those of the moment on the screen, now or in the past, and an agent asked about the same level gets the same numbers. They are asked of that calculation only for what is shown: the shares of the levels on the selected atoms while something is selected, and the full reading of the one level that is drawn. When another level is drawn or the selection changes on a world that stands, the picture is computed once more with what is now shown.
 
 ## The film
 

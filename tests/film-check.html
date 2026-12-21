@@ -118,7 +118,11 @@ try {
   const lineOfThePast = $('past-banner').textContent.replace(/\s+/g, ' ').trim();
   note(`a line over the scene says where the world stands: "${lineOfThePast}"`,
     !$('past-banner').hidden && lineOfThePast.startsWith(`You are looking at ${timeOf(moment)}. The world stands at 400.0 fs.`));
+  // The summary is at the top of the World tab of the left panel, written while in sight.
+  $('left-toggle').click();
+  page.querySelector('[data-tab="world"]').click();
   const summary = $('info').textContent;
+  $('left-toggle').click();
   note(`the summary has what was measured at the moment: "${summary.slice(0, 48)}…"`,
     summary.includes(`Time${timeOf(moment)}`) && summary.includes(`Temperature${moment.temperature.toFixed(0)} K`) && summary.includes(moment.epot.toFixed(5).replace('-', '−')));
   const cursorText = page.querySelector('.film-cursor-text');

@@ -1,0 +1,345 @@
+<!doctype html><meta charset="utf-8"><title>levels check</title>
+<style>body{margin:0;background:#222}iframe{border:0;display:block}</style>
+<iframe id="app" width="1100" height="720"></iframe>
+<script type="module">
+// The diagram of the energy levels and the block of the level that is drawn: a line per
+// level at the height of its energy, coloured by what is selected, shaped by what the level
+// does to two selected atoms; what the block says of a level is the engine's own reading,
+// which comes with the picture and only for what is shown; the diagram keeps still in a
+// run, follows the film into the past, dims most levels of a large molecule, zooms.
+const report = (name, body) => fetch('/__report/' + name, { method: 'POST', body });
+const appFrame = document.getElementById('app');
+const out = { ok: true, checks: [] };
+
+function note(text, good) {
+  out.checks.push(`${good ? 'ok   ' : 'WRONG'} ${text}`);
+  if (!good) out.ok = false;
+}
+
+const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+
+async function until(condition, milliseconds = 30000) {
+  const startedAt = performance.now();
+  while (!condition()) {
+    if (performance.now() - startedAt > milliseconds) return false;
+    await sleep(20);
+  }
+  return true;
+}
+
+async function openApp(query) {
+  const loaded = new Promise((resolve) => appFrame.addEventListener('load', resolve, { once: true }));
+  appFrame.src = '/app/index.html?wobble=0&' + query;
+  await loaded;
+  const appWindow = appFrame.contentWindow;
+  while (!appWindow.chemsim) await sleep(20);
+  await appWindow.chemsim.ready;
+  return appWindow;
+}
+
+const HARTREE_IN_VOLTS = 27.211386245988;
+const PIXELS_PER_VOLT = 10.6;
+const femtoseconds = (amount) => ({ unit: 'fs', amount });
+
+// What a page shows of its levels, read from its elements.
+function readerOf(appWindow) {
+  const page = appWindow.document;
+  const diagram = page.querySelector('#levels .levels-diagram');
+  const lineOf = (place) => page.querySelector(`#levels .level-line[data-orbital="${place}"]`);
+  const shownLines = () => [...page.querySelectorAll('#levels .level-line')].filter((line) => !line.hidden);
+  const centreOf = (place) => parseFloat(lineOf(place).style.top) + 6;
+  // The colour of a line as three numbers.
+  const colourOf = (place) => lineOf(place).querySelector('.bright').style.background.match(/\d+/g).map(Number);
+  const shapeOf = (place) => ['holds', 'pushes', 'neither', 'whole'].find((shape) => lineOf(place).classList.contains(shape));
+  const filledPart = (place) => parseFloat(lineOf(place).querySelector('.bright').style.width) / parseFloat(lineOf(place).style.width);
+  const drawnPlace = () => Number(page.querySelector('#levels .level-line[aria-pressed="true"]')?.dataset.orbital ?? -1);
+  const block = () => ({
+    name: page.querySelector('.level-name').textContent,
+    energy: page.querySelector('.level-energy').textContent,
+    does: page.querySelector('.level-does').textContent,
+    bar: page.querySelector('.level-bar-said').textContent,
+    hasReading: !page.querySelector('.level-bar').classList.contains('absent'),
+  });
+  const key = () => {
+    const element = page.querySelector('.levels-key');
+    return element.hidden ? null : element.textContent;
+  };
+  // The pointer over a point of the diagram, px from its left and top.
+  function pointer(type, x, y, extra = {}) {
+    const box = diagram.getBoundingClientRect();
+    diagram.dispatchEvent(new appWindow.PointerEvent(type, { clientX: box.left + x, clientY: box.top + y, pointerId: 1, button: 0, bubbles: true, ...extra }));
+  }
+  // The middle of the line of a level, px from the left and top of the diagram.
+  function middleOf(place) {
+    const line = lineOf(place);
+    const bandFrom = page.querySelector('#levels .levels-band').offsetLeft;
+    return [bandFrom + parseFloat(line.style.left) + parseFloat(line.style.width) / 2, centreOf(place)];
+  }
+  function clickLine(place) {
+    const [x, y] = middleOf(place);
+    pointer('pointerdown', x, y);
+    pointer('pointerup', x, y);
+  }
+  return { page, diagram, lineOf, shownLines, centreOf, colourOf, shapeOf, filledPart, drawnPlace, block, key, pointer, middleOf, clickLine };
+}
+
+const FIRST = [46, 196, 182];
+const SECOND = [242, 212, 92];
+const ELSEWHERE = [127, 135, 150];
+const near = (colour, other, within = 12) => colour.every((channel, index) => Math.abs(channel - other[index]) <= within);
+
+try {
+  // ---- borane and ammonia apart, nothing selected
+  {
+    const appWindow = await openApp('mol=bh3&second=nh3&seed=7');
+    const chemsim = appWindow.chemsim;
+    const state = chemsim.state;
+    const view = chemsim.pageView;
+    const film = chemsim.film;
+    const shows = readerOf(appWindow);
+    const { page } = shows;
+    const eV = (place) => chemsim.shown().result.eps[place] * HARTREE_IN_VOLTS;
+    const BORON = 0;
+    const NITROGEN = 4;
+    const HOMO = 6;
+    const LUMO = 7;
+
+    note(`a line for each of the 14 levels (${shows.shownLines().length} drawn)`, shows.shownLines().length === 14 && page.querySelectorAll('.levels-beyond:not([hidden])').length === 0);
+    const apart = shows.centreOf(HOMO) - shows.centreOf(LUMO);
+    note(`a level stands at the height of its energy: the two at the gap are ${apart.toFixed(1)} px apart for ${(eV(LUMO) - eV(HOMO)).toFixed(2)} eV`,
+      Math.abs(apart - (eV(LUMO) - eV(HOMO)) * PIXELS_PER_VOLT) < 0.2);
+    const gapBand = page.querySelector('.levels-gap');
+    note(`the gap is a band on the axis between them, and says its size: "${gapBand.title}"`,
+      !gapBand.hidden && Math.abs(parseFloat(gapBand.style.top) - shows.centreOf(LUMO)) < 0.2 && Math.abs(parseFloat(gapBand.style.height) - apart) < 0.2
+      && gapBand.title.includes(`${(eV(LUMO) - eV(HOMO)).toFixed(2)} eV`));
+    note('the bright part of a line is how full the level is: all of it below the gap, none above',
+      [0, 3, HOMO].every((place) => shows.filledPart(place) === 1) && [LUMO, 10, 13].every((place) => shows.filledPart(place) === 0));
+    note('levels too close to stand one above another stand side by side',
+      parseFloat(shows.lineOf(2).style.left) > 0 && Math.abs(shows.centreOf(2) - shows.centreOf(1)) < 6);
+    note('the line of the level drawn in the scene is marked', shows.drawnPlace() === HOMO && view.orbital === HOMO);
+    note('with nothing selected the diagram has no key and one colour', shows.key() === null && new Set(shows.shownLines().map((line) => line.querySelector('.bright').style.background)).size === 1);
+    note('nothing is written at the lines', shows.shownLines().every((line) => line.textContent === ''));
+
+    let said = shows.block();
+    note(`the block under the diagram names the level and its energy: "${said.name}", "${said.energy}"`,
+      said.name === 'Level 7 · HOMO' && said.energy === `${eV(HOMO).toFixed(2).replace('-', '−')} eV`);
+    note(`and says what it does and what it is made of: "${said.does}" "${said.bar}"`,
+      said.hasReading && said.does === '2 electrons. Nonbonding: on N1 alone.' && /^N1 9\d % \(2p \d\d, 2s \d\d\), others \d %$/.test(said.bar));
+    const asked = chemsim.pictureAlso();
+    note(`the picture was asked for that level alone, and for no shares: ${JSON.stringify(asked)}`,
+      asked.levelInFull === HOMO && asked.sharesOn === null && state.result.levelInFull.level === HOMO && state.result.sharesOn === null);
+
+    // ---- the pointer
+    const [x, y] = shows.middleOf(LUMO);
+    shows.pointer('pointermove', x, y);
+    const tip = page.querySelector('.levels-tip');
+    note(`the numbers of a level come with the pointer: "${tip.textContent}"`,
+      !tip.hidden && tip.textContent === `Level 8 · LUMO · ${eV(LUMO).toFixed(2).replace('-', '−')} eV · empty`);
+    shows.pointer('pointermove', 20, 5);
+    note('and go when it leaves the line', tip.hidden);
+    shows.clickLine(LUMO);
+    await until(() => shows.block().hasReading && shows.block().name === 'Level 8 · LUMO', 5000);
+    said = shows.block();
+    note(`a click on a line draws that level, and the block follows: "${said.name}", "${said.does}" "${said.bar}"`,
+      view.orbital === LUMO && shows.drawnPlace() === LUMO && said.does === 'Empty. Nonbonding: on B1 alone.' && said.bar.startsWith('B1 100 % (2p 100)'));
+    shows.lineOf(LUMO).focus();
+    shows.lineOf(LUMO).dispatchEvent(new appWindow.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    await until(() => shows.block().hasReading && shows.block().name === 'Level 7 · HOMO', 5000);
+    note('the arrow keys go a level down or up', view.orbital === HOMO && page.activeElement === shows.lineOf(HOMO));
+    page.activeElement.blur();
+
+    // ---- what is selected colours the diagram
+    chemsim.setSelection({ atoms: ['N1'] });
+    await until(() => shows.key() !== null, 5000);
+    note(`one atom selected: the key names it ("${shows.key()}"), a level on it has its colour, a level elsewhere is grey`,
+      shows.key() === 'N1' && near(shows.colourOf(HOMO), FIRST) && near(shows.colourOf(LUMO), ELSEWHERE));
+    note(`the picture was asked for the shares on that atom: ${JSON.stringify(state.result.asked.sharesOn)}`,
+      JSON.stringify(state.result.asked.sharesOn) === `[[${NITROGEN}],[]]` && Math.abs(state.result.sharesOn.first[HOMO] - 0.97) < 0.02);
+    note(`the block's bar is of the atom: "${shows.block().bar}"`, /^N1 9\d % \(2p \d\d, 2s \d\d\), others \d %$/.test(shows.block().bar));
+
+    chemsim.setSelection({ atoms: ['N1', 'B1'] });
+    await until(() => shows.key() === 'N1B1', 5000);
+    note('two atoms selected: the key names both, a level on the first has its colour, one on the second the other colour',
+      near(shows.colourOf(HOMO), FIRST) && near(shows.colourOf(LUMO), SECOND));
+    note('apart, no level holds the two together or pushes them apart: every line is thin',
+      shows.shownLines().every((line) => line.classList.contains('neither')));
+    shows.pointer('pointermove', ...shows.middleOf(HOMO));
+    note(`with the pointer on a line: "${tip.textContent.replace('\n', ' / ')}"`, /\/ 9\d % on N1, 0 % on B1$/.test(tip.textContent.replace('\n', ' / ')));
+    shows.pointer('pointermove', 20, 5);
+
+    chemsim.setSelection({ pieceOf: 'H4' });
+    await until(() => shows.key() === 'NH₃', 5000);
+    note(`a piece selected: the key names it ("${shows.key()}"), the levels of ammonia have its colour, those of borane are grey`,
+      near(shows.colourOf(HOMO), FIRST) && near(shows.colourOf(0), FIRST) && near(shows.colourOf(LUMO), ELSEWHERE) && near(shows.colourOf(3), ELSEWHERE));
+    note(`the block: "${shows.block().bar}"`, /^NH₃ (100|9\d) %/.test(shows.block().bar));
+    await report('levels-piece.png', chemsim.snapshot());
+
+    // ---- the run of the mock-up, with the two atoms selected
+    chemsim.setSelection({ atoms: ['N1', 'B1'] });
+    await until(() => shows.key() === 'N1B1', 5000);
+    // Of every frame that is shown: where each line stands and how wide it is, and where
+    // the marks of the axis stand.
+    const frames = [];
+    chemsim.onShown = () => {
+      const lines = {};
+      for (const line of shows.shownLines()) {
+        lines[line.dataset.orbital] = { left: parseFloat(line.style.left), width: parseFloat(line.style.width) };
+      }
+      const marks = [...page.querySelectorAll('.levels-mark')].map((mark) => `${mark.textContent}@${mark.style.top}`).join(' ');
+      frames.push({ lines, marks });
+    };
+    page.querySelector('#agent-pace [data-v="fast"]').click();
+    await chemsim.act({ do: { action: 'push', what: { fragment_of: 'N1' }, toward: { fragment_of: 'B1' }, energy: { unit: 'kcal_mol', amount: 5 } } });
+    await chemsim.run({ for: femtoseconds(400) }, { wait_s: 120, speed: { unit: 'fs_per_s', amount: 100 } });
+    await until(() => state.md.time === 400 && !state.md.running && state.result);
+    await sleep(400);
+    chemsim.onShown = null;
+
+    let widthGrew = 0;
+    let columnChanges = 0;
+    let windowMoves = 0;
+    for (let index = 1; index < frames.length; index += 1) {
+      const before = frames[index - 1];
+      const now = frames[index];
+      if (now.marks !== before.marks) windowMoves += 1;
+      for (const [place, line] of Object.entries(now.lines)) {
+        const was = before.lines[place];
+        if (!was) continue;
+        if (line.width > was.width) widthGrew += 1;
+        if (Math.round(line.left / (line.width + 3)) !== Math.round(was.left / (was.width + 3))) columnChanges += 1;
+      }
+    }
+    note(`over the ${frames.length} frames of the run no line got wider again`, frames.length > 100 && widthGrew === 0);
+    note(`the lines changed their columns ${columnChanges} times in all, and the window moved ${windowMoves} times: the diagram keeps still`,
+      columnChanges <= 12 && windowMoves <= 6);
+
+    // The level that holds the pair together: the one with the largest overlap of the two.
+    const between = state.result.sharesOn.between;
+    const holding = between.indexOf(Math.max(...between));
+    const pushing = between.indexOf(Math.min(...between));
+    note(`bonded, the level that holds the two together (level ${holding + 1}, overlap ${between[holding].toFixed(2)}) has a thick line, and one that pushes them apart (level ${pushing + 1}, ${between[pushing].toFixed(2)}) a broken one`,
+      holding === 3 && shows.shapeOf(holding) === 'holds' && shows.lineOf(holding).style.getPropertyValue('--thickness') === '7px'
+      && shows.shapeOf(pushing) === 'pushes' && between[pushing] < -0.1);
+    const shapes = shows.shownLines().map((line) => shows.shapeOf(Number(line.dataset.orbital)));
+    note('the others are thin, or broken where their overlap is below −0.1',
+      shapes.filter((shape) => shape === 'holds').length === 1 && shapes.every((shape, index) => {
+        const place = Number(shows.shownLines()[index].dataset.orbital);
+        const expected = between[place] >= 0.1 ? 'holds' : between[place] <= -0.1 ? 'pushes' : 'neither';
+        return shape === expected;
+      }));
+    const shared = shows.colourOf(holding);
+    note(`its colour is between those of the two atoms (${shared.join(', ')})`, !near(shared, FIRST) && !near(shared, SECOND) && !near(shared, ELSEWHERE, 30));
+
+    chemsim.selectOrbital(holding);
+    await until(() => shows.block().hasReading && shows.block().name === 'Level 4', 5000);
+    said = shows.block();
+    note(`the block of that level: "${said.energy}" "${said.does}" "${said.bar}"`,
+      said.energy === '−13.82 eV' && said.does === '2 electrons. Bonding: holds B1 and N1 together (overlap +0.22).' && said.bar === 'N1 65 %, B1 26 %, others 9 %');
+    // The engine itself, asked as an agent asks.
+    const fromTheEngine = (await chemsim.query({ ask: { query: 'orbital', level: holding + 1 } })).answer;
+    const ofThePair = fromTheEngine.between_atoms.find((pair) => pair.atoms.includes('N1') && pair.atoms.includes('B1'));
+    const onNitrogen = fromTheEngine.on_atoms.find((one) => one.atom === 'N1').share;
+    note(`the engine answers an agent the same of it: ${fromTheEngine.character}, overlap ${ofThePair.overlap.toFixed(4)}, ${(100 * onNitrogen).toFixed(1)} % on N1`,
+      fromTheEngine.character === 'bonding' && Math.abs(ofThePair.overlap - between[holding]) < 1e-6 && Math.abs(onNitrogen - state.result.sharesOn.first[holding]) < 1e-6);
+    await report('levels-bonded.png', chemsim.snapshot());
+
+    // ---- a past moment has its own levels
+    chemsim.lookAt(film.nearest(30));
+    await until(() => chemsim.past()?.drawn && shows.block().hasReading, 10000);
+    await sleep(300);
+    const then = chemsim.shown().result;
+    note('at 30 fs, before the bond, no line is thick: the shares and overlaps are those of that moment',
+      shows.shownLines().every((line) => !line.classList.contains('holds')) && then.sharesOn.between.every((overlap) => overlap < 0.1)
+      && JSON.stringify(then.asked.sharesOn) === `[[${NITROGEN}],[${BORON}]]`);
+    said = shows.block();
+    note(`the block speaks of the level drawn there: "${said.name}", "${said.does}"`,
+      said.hasReading && then.levelInFull.level === view.orbital && !said.does.includes('holds B1 and N1'));
+    chemsim.backToNow();
+    await until(() => !chemsim.past() && shows.shapeOf(holding) === 'holds', 10000);
+    note('back at now the thick line is there again', shows.shapeOf(holding) === 'holds');
+
+    // ---- the wheel moves the window, with Ctrl it zooms, a drag moves the window, the
+    // button puts it back
+    const fit = page.querySelector('.levels-head button');
+    const spanBefore = shows.centreOf(HOMO) - shows.centreOf(LUMO);
+    const wheel = (deltaY, y, extra = {}) => {
+      const box = shows.diagram.getBoundingClientRect();
+      shows.diagram.dispatchEvent(new appWindow.WheelEvent('wheel', { deltaY, clientX: box.left + 150, clientY: box.top + y, bubbles: true, cancelable: true, ...extra }));
+    };
+    const unscrolled = shows.centreOf(HOMO);
+    wheel(30, 100);
+    note(`the wheel moves the window along the energies as it scrolls a page: 30 px down, and the lines go ${(unscrolled - shows.centreOf(HOMO)).toFixed(1)} px up, on the same scale`,
+      Math.abs(unscrolled - shows.centreOf(HOMO) - 30) < 0.2 && Math.abs(shows.centreOf(HOMO) - shows.centreOf(LUMO) - spanBefore) < 0.2 && !fit.hidden);
+    wheel(-100000, 100);
+    const fromTheBottom = shows.diagram.clientHeight - shows.centreOf(13);
+    note(`however far it is turned up, some of the levels stay in the window (the highest is ${fromTheBottom.toFixed(0)} px over its lower edge)`,
+      Math.abs(fromTheBottom - 40) < 0.2 && !shows.lineOf(13).hidden);
+    fit.click();
+    note('the button in the heading puts the window back', fit.hidden && Math.abs(shows.centreOf(HOMO) - unscrolled) < 0.2);
+    const [, yOfHomo] = shows.middleOf(HOMO);
+    wheel(-100, yOfHomo, { ctrlKey: true });
+    const spanZoomed = shows.centreOf(HOMO) - shows.centreOf(LUMO);
+    note(`with Ctrl a notch of the wheel makes a volt 1.25 times as high (${spanBefore.toFixed(1)} → ${spanZoomed.toFixed(1)} px), about the energy under the pointer`,
+      Math.abs(spanZoomed / spanBefore - 1.25) < 0.01 && Math.abs(shows.centreOf(HOMO) - yOfHomo) < 0.2 && !fit.hidden);
+    const before = shows.centreOf(HOMO);
+    shows.pointer('pointerdown', 30, 100);
+    shows.pointer('pointermove', 30, 140);
+    shows.pointer('pointerup', 30, 140);
+    note(`a drag moves the window along the energies (${(shows.centreOf(HOMO) - before).toFixed(1)} px for 40), and draws no other level`,
+      Math.abs(shows.centreOf(HOMO) - before - 40) < 0.2 && view.orbital === holding);
+    fit.click();
+    note('and the button puts back the scale too', fit.hidden && Math.abs(shows.centreOf(HOMO) - shows.centreOf(LUMO) - spanBefore) < 0.2);
+
+    note('the summary of the world is at the top of the World tab, not in the right column',
+      page.getElementById('tab-world').contains(page.getElementById('info')) && !page.getElementById('right').contains(page.getElementById('info')));
+  }
+
+  // ---- a molecule of many levels: most of them are a background
+  {
+    const appWindow = await openApp('mol=ferrocene');
+    const chemsim = appWindow.chemsim;
+    const state = chemsim.state;
+    const shows = readerOf(appWindow);
+    const { page } = shows;
+    const isDim = (place) => shows.lineOf(place).classList.contains('dim');
+    const homo = 28;
+    const lumo = 29;
+    const above = page.querySelector('.levels-beyond.above');
+    note(`ferrocene, 59 levels: ${shows.shownLines().length} are drawn, the rest is counted at the edge: "${above.textContent}"`,
+      !above.hidden && /^\d+ more above, up to \d+\.\d\d eV$/.test(above.textContent)
+      && shows.shownLines().length + Number(above.textContent.split(' ')[0]) === 59);
+    const bright = shows.shownLines().map((line) => Number(line.dataset.orbital)).filter((place) => !isDim(place));
+    note(`with nothing selected only the three levels on each side of the gap are bright (levels ${bright.map((place) => place + 1).join(', ')})`,
+      bright.join() === [homo - 2, homo - 1, homo, lumo, lumo + 1, lumo + 2].join());
+
+    chemsim.setSelection({ atoms: ['Fe1'] });
+    await until(() => shows.key() === 'Fe1', 5000);
+    const onIron = state.result.sharesOn.first;
+    const expected = shows.shownLines().map((line) => Number(line.dataset.orbital))
+      .filter((place) => onIron[place] >= 0.15 || (place >= homo - 2 && place <= lumo + 2));
+    const brightNow = shows.shownLines().map((line) => Number(line.dataset.orbital)).filter((place) => !isDim(place));
+    note(`with the iron selected, so are the levels with at least 15 % on it: ${brightNow.length} bright`,
+      brightNow.join() === expected.join() && brightNow.length > 6);
+    const widths = new Set(shows.shownLines().map((line) => line.style.width));
+    note(`its lines are narrower, all of one width (${[...widths].join()})`, widths.size === 1 && parseFloat([...widths][0]) < 56);
+    await report('levels-many.png', chemsim.snapshot());
+  }
+
+  // ---- a radical: no gap
+  {
+    const appWindow = await openApp('mol=ch3');
+    const shows = readerOf(appWindow);
+    const { page } = shows;
+    const gapBand = page.querySelector('.levels-gap');
+    const said = shows.block();
+    const halfFull = shows.drawnPlace();
+    note(`the methyl radical: the level with one electron is half bright, and the axis has a thin mark in place of the gap ("${gapBand.title}")`,
+      shows.filledPart(halfFull) === 0.5 && gapBand.classList.contains('half-full') && Math.abs(parseFloat(gapBand.style.top) + 1 - shows.centreOf(halfFull)) < 0.2);
+    note(`the block: "${said.name}", "${said.does}"`, said.name === `Level ${halfFull + 1} · HOMO, half full` && said.does.startsWith('1 electron.'));
+  }
+} catch (error) {
+  out.ok = false;
+  out.error = String(error.stack || error);
+}
+await report('done.json', JSON.stringify(out, null, 1));
+</script>

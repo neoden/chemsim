@@ -40,6 +40,9 @@ try {
     const chemsim = page.chemsim;
     const state = chemsim.state;
     const select = page.document.getElementById('md-solvent');
+    // The summary is at the top of the World tab of the left panel, written while in sight.
+    page.document.getElementById('left-toggle').click();
+    page.document.querySelector('[data-tab="world"]').click();
     const summary = () => page.document.getElementById('info').textContent;
     const choose = async (value) => {
       const before = state.result;
@@ -107,6 +110,9 @@ try {
     await until(() => select.value === 'dmso', 5000);
     note('an agent puts the world into DMSO, and the settings show it',
       !reply.error && state.settings.solvent === 'dmso' && select.value === 'dmso');
+    page.document.getElementById('left-toggle').click();
+    page.document.querySelector('[data-tab="world"]').click();
+    await sleep(300);
     note(`the summary too: "…${page.document.getElementById('info').textContent.slice(-30)}"`,
       page.document.getElementById('info').textContent.includes('SolventDMSO'));
 
