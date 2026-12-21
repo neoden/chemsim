@@ -40,7 +40,7 @@
 //        the world as it is now: the frames then go out without orbitals. frame: true asks
 //        for a frame of the world as it stands (with pictures: true, when the page comes back).
 //   { type: 'md', cmd: 'shift', session, atoms, by }       a molecule moved by hand: by a vector, bohr
-//   { type: 'md', cmd: 'turn', session, atoms, turns }     and turned about its centroid: [[axis, angle in rad], ...]
+//   { type: 'md', cmd: 'turn', session, atoms, axis, angle }   and turned about its centroid: about a unit axis, by an angle in rad
 //   { type: 'md', cmd: 'drop', session, keep }             the atoms that are not in `keep` leave the world
 //   { type: 'api', id, session, method, arguments, glideMs? }
 //        a method of the engine called by an agent in the page (window.chemsim, agent.js);
@@ -85,7 +85,8 @@
 // with the first moment and with a moment at which they have changed, and hold until the next.
 // A moment with the step of the one before takes its place: the world was changed while
 // time stood. anew: the world is another one, and what the page has of the film is void.
-// events: what the engine's `run` reported since the last message, as it reports them.
+// events: what the engine reported since the last message, as it reports them: what its
+// `run` noticed on the steps, and the bonds an action made or broke.
 // done: what was done to the world since the last message, [{ at, by, do }]: the boundary
 // (as the engine writes a moment), the author as the journal has it, and the action as it
 // was asked for; for what a replayed journal did, the resolved action it has.
@@ -244,7 +245,7 @@ function ask(query) {
 // reports: none is worked out.
 function act(caller, action) {
   const reply = must(caller, 'act', { do: action, report: false });
-  noteDone(caller, action, reply.at);
+  noteDone(caller, action, reply);
   return reply;
 }
 
@@ -254,8 +255,11 @@ function act(caller, action) {
 // it was asked for, with its author and the boundary it was done at, and goes to the page
 // with the film: the page lists it in its journal. The engine's own journal keeps what an
 // action came to (the velocity of every atom), not what was asked (a push with an energy).
-function noteDone(by, action, at) {
-  run.film.done.push({ at, by, do: action });
+// reply: what the engine answered to the action. The bonds the action made or broke are
+// in it, and nowhere else: a step that follows reports only what the step did.
+function noteDone(by, action, reply) {
+  run.film.done.push({ at: reply.at, by, do: action });
+  noteEvents(reply.events);
 }
 
 // ---- the run
@@ -421,7 +425,8 @@ function putOnFilm(frame = must(PERSON, 'frame'), numbers = measured(frame), bon
   film.owed = false;
 }
 
-// What the engine reported of a run: kept for the page, which marks the film with it.
+// What the engine reported, of a run or of an action: kept for the page, which marks the
+// film with it.
 function noteEvents(events) {
   const film = run.film;
   for (const event of events) {
@@ -949,9 +954,7 @@ function turn(message) {
     }
   }
   const ids = idsAt(message.atoms, atoms);
-  for (const [axis, angle] of message.turns) {
-    act(PERSON, { action: 'rotate', atoms: ids, center: bohr(center), axis, angle: radians(angle) });
-  }
+  act(PERSON, { action: 'rotate', atoms: ids, center: bohr(center), axis: message.axis, angle: radians(message.angle) });
   if (!run.running) sendFrame();
 }
 
@@ -967,7 +970,7 @@ function drop(message) {
   const part = ask({ query: 'part', of: leaving });
   const removal = { action: 'remove', what: leaving, charge: part.charge, unpaired: part.unpaired };
   const done = must(PAGE, 'act', { do: removal });
-  noteDone(PAGE, removal, done.at);
+  noteDone(PAGE, removal, done);
   sendFrame({ kept: message.keep, charge: done.report.world_charge, unpaired: done.report.world_unpaired });
 }
 
@@ -1085,7 +1088,7 @@ async function actByAgent(methodArguments, glideMs) {
   const before = presentAtoms(must(PERSON, 'frame'));
   const reply = engine.call(AGENT, 'act', methodArguments);
   if (isRefusal(reply)) return { reply };
-  noteDone(AGENT, methodArguments.do, reply.at);
+  noteDone(AGENT, methodArguments.do, reply);
 
   const after = presentAtoms(must(PERSON, 'frame'));
   const sameAtoms = after.ids.join(' ') === before.ids.join(' ');
@@ -1115,7 +1118,7 @@ function startByAgent(methodArguments) {
   run.film = newFilm();
   // What the scenario builds its world with was written by the agent, as actions are.
   for (const action of methodArguments.scenario?.setup ?? []) {
-    noteDone(AGENT, action, reply.at);
+    run.film.done.push({ at: reply.at, by: AGENT, do: action });
   }
   // What a journal that the scenario replays did at its first boundary.
   for (const entry of must(AGENT, 'journal').scenario.replay ?? []) {

@@ -156,7 +156,7 @@ person asked for is journalled as `user`, what the page does by a rule of its ow
 |---|---|---|
 | thermal velocities at the start | the action `thermalize` | `auto` |
 | thermostat, wall, time step, electronic temperature, solvent, spin | the action `set` | `user` |
-| a molecule moved or turned by hand | the resolved actions `translate`, `rotate` | `user` |
+| a molecule moved or turned by hand | the resolved action `translate` or `rotate`, once, when it is let go | `user` |
 | the wall fitted around a molecule that was moved by hand or added by an agent | the action `set` | `auto` |
 | a fragment that flew 10 Å away from everything else | the query `part` for the charge and the unpaired electrons it takes along, then the action `remove` | `auto` |
 | energies and temperature to show | the queries `energy`, `temperature` | not journalled |
@@ -169,7 +169,11 @@ The world's coordinates never move. The page looks at a point of its own — the
 nuclei, approached gradually so that a jump becomes a glide — and converts at one place:
 world minus that point for drawing, plus it for what the hand does. While a molecule is
 dragged the point stays, so that the picture does not slide away under the cursor; and the
-run's clock stops until the molecule is let go.
+run's clock stops until the molecule is let go. While it is held the page moves it by
+itself and computes the scene where the hand has it; the engine is told once, when it is
+let go, with one `translate` or one `rotate` that is everything done to it. So one carrying
+is one entry of the journal, not one for every movement of the pointer; the same goes for
+a slider, whose value the world is told when it is let go.
 
 An agent in the page (`window.chemsim`, `app/src/agent.js`) calls the methods of the engine
 as they are, journalled as `ai`. What the page adds is its own: time passes at a pace the

@@ -15,7 +15,7 @@ import { BOHR_ANGSTROM, NUMBERS, VALENCE } from '../engine/src/units.js';
 // setStatus(text, error), sceneNote() (what the status line says about the scene), pretty(formula);
 // planeRadius() (the radius of the drawn region of the scene at rest), holding() (a molecule is
 // being moved by hand: the view keeps still); what the run tells the page: redraw(),
-// runChanged() (the run or its settings changed: their panel), chart(history) (the energies),
+// runChanged() (the run or its settings changed: their panel), chart() (the plot of the energies),
 // showFrame(positions, result), select(orbital), info() (the summary), atomsChanged() (the
 // atoms of the scene were left out or added and are numbered anew), runStopped();
 // fragments() (the fragments the scene is in now: { fragmentOf, count });
@@ -93,7 +93,6 @@ export function createRun(page) {
     };
     state.unpaired = f.unpaired;
     state.result = null; // the orbitals of the smaller scene are new ones
-    for (const k of ['t', 'etot', 'epot']) md.history[k] = []; // its energy is another energy
     page.atomsChanged();
     setStatus(`${md.dropping} has flown 10 Å away from the rest and is taken out of the scene. “Reset” brings everything back.`);
     md.dropping = null;
@@ -110,7 +109,6 @@ export function createRun(page) {
     };
     state.unpaired = sc.unpaired;
     state.result = null; // the orbitals of another set of atoms are new ones
-    for (const k of ['t', 'etot', 'epot']) md.history[k] = []; // its energy is another energy
     page.atomsChanged();
     md.extent = Math.max(md.extent, 1.3 * (farthest(f.positions) + 1));
   }
@@ -124,7 +122,6 @@ export function createRun(page) {
     state.md = {
       session: ++sessions, running: false, wallRadius, wallCenter: [0, 0, 0], origin: [0, 0, 0], extent: wallRadius + 1, planeRadius: page.planeRadius(),
       time: 0, steps: 0, epot: state.result.energy, ekin: 0, etot: state.result.energy, temperature: 0, rate: 0,
-      history: { t: [], etot: [], epot: [] },
     };
     engine.md('init', {
       session: state.md.session, numbers: m.numbers, positions: p, charge: m.charge, unpaired: state.unpaired,
@@ -199,14 +196,11 @@ export function createRun(page) {
     if (f.kept) applyDrop(f);
     if (f.scene) applyScene(f);
     Object.assign(md, { time: f.time, steps: f.steps, epot: f.epot, ekin: f.ekin, etot: f.etot, temperature: f.temperature, rate: f.rate });
-    const hist = md.history;
-    if (!hist.t.length || f.time > hist.t[hist.t.length - 1]) {
-      hist.t.push(f.time); hist.etot.push(f.etot); hist.epot.push(f.epot);
-      if (hist.t.length > 1500) for (const k of ['t', 'etot', 'epot']) hist[k] = hist[k].filter((_, i) => i % 2 === 0); // keep it light
-    }
-    page.chart(hist);
+    page.chart();
     if (!state.settings.wall) followFragments(f);
-    if (f.result?.coeff) { f.result.ms = 0; page.showFrame(f.positions, f.result); }
+    // While a molecule is held the page has its nuclei where the hand put them: a frame of
+    // the world, which does not know of it yet, does not put them back.
+    if (f.result?.coeff && !held) { f.result.ms = 0; page.showFrame(f.positions, f.result); }
     // (a frame that came without its picture, while the page looks back, has no levels to choose from)
     if (f.kept || f.scene) { if (state.result) page.select(firstShown(state.result)); page.runChanged(); }
     page.info();
@@ -263,23 +257,54 @@ export function createRun(page) {
     },
   };
 
-  // A molecule put somewhere else by hand: positions are where its nuclei go as the page sees
-  // them now. In a run the dynamics is told what to do, not where to put them (shift by, turn
-  // by), since the run has gone on since the frame on the screen: the change applies to the
-  // nuclei where they are by then, and the other molecules are left alone.
-  function place(positions, change) {
-    for (let k = 0; k < positions.length; k += 3) if (Math.hypot(positions[k], positions[k + 1], positions[k + 2]) > 16) return; // not out of sight
-    if (!state.md) return page.recomputeAt(positions);
-    // Until time first goes the wall is fitted to where the molecules are put, as it is to a
-    // scene that is loaded; later it only grows.
-    const md = state.md, R = md.steps === 0 ? wallFor(positions) : Math.max(md.wallRadius, wallFor(positions));
-    state.molecule = { ...state.molecule, positions };
+  // A molecule carried by hand. While it is held, the page moves it by itself: the scene is
+  // computed with its nuclei where the hand has them (time stands meanwhile), and the world
+  // of the engine is not touched. When it is let go, the engine is told once what was done
+  // with it. So one carrying is one action in the engine's journal, not one for every
+  // movement of the pointer.
+  //   wallRadius   the radius of the wall the engine has, bohr
+  let held = null;
+
+  // Whether the nuclei at these positions are all in sight.
+  function inSight(positions) {
+    for (let k = 0; k < positions.length; k += 3) {
+      if (Math.hypot(positions[k], positions[k + 1], positions[k + 2]) > 16) return false;
+    }
+    return true;
+  }
+
+  // The molecule is held at these positions (of all nuclei, as the page sees them). Answers
+  // false if that would be out of sight: then nothing is moved.
+  function hold(positions) {
+    if (!inSight(positions)) return false;
+    const md = state.md;
+    if (md) {
+      if (!held) held = { wallRadius: md.wallRadius };
+      // Until time first goes the wall is fitted to where the molecules are put, as it is
+      // to a scene that is loaded; later it only grows.
+      md.wallRadius = md.steps === 0 ? wallFor(positions) : Math.max(md.wallRadius, wallFor(positions));
+      md.extent = md.steps === 0 ? md.wallRadius + 1 : Math.max(md.extent, md.wallRadius + 1);
+    }
+    page.recomputeAt(positions);
+    return true;
+  }
+
+  // The molecule is let go. change: what was done with it since it was taken, for the
+  // engine: { cmd: 'shift', atoms, by } or { cmd: 'turn', atoms, axis, angle }, or null if
+  // it was not moved.
+  function letGo(change) {
+    const md = state.md;
+    const wasHeld = held;
+    held = null;
+    if (!md || !change) return;
     // (the wall follows by the page's own rule: nobody asked for it)
-    if (R !== md.wallRadius) { md.wallRadius = R; if (state.settings.wall) engine.md('set', { session: md.session, wall: wallSent(), byPage: true }); }
-    md.extent = md.steps === 0 ? md.wallRadius + 1 : Math.max(md.extent, md.wallRadius + 1);
+    const wallMoved = wasHeld && wasHeld.wallRadius !== md.wallRadius;
+    if (wallMoved && state.settings.wall) {
+      engine.md('set', { session: md.session, wall: wallSent(), byPage: true });
+    }
     engine.md(change.cmd, { session: md.session, ...change });
     page.redraw();
   }
 
-  return { start, command, stop, place, onFrame, controls, wallFor, wallInView };
+  return { start, command, stop, hold, letGo, onFrame, controls, wallFor, wallInView };
 }

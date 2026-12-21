@@ -98,6 +98,12 @@ try {
   note('describe("push"), describe(["look", "distance"]) and help("run") work as the written-out forms do',
     JSON.stringify(byNameAlone) === JSON.stringify(described) && byList.described?.map((one) => one.name).sort().join(',') === 'distance,look'
       && topicAlone.title === 'How a run goes' && json(await chemsim.describe('look')).described?.[0]?.name === 'look');
+  // "query" is a tool and the family of the kinds of query: the answer has the tool, which
+  // says that a question goes into `ask`, beside the family.
+  const ofQuery = json(await chemsim.describe('query'));
+  note(`describe("query") says how the tool is called (${JSON.stringify(ofQuery.described?.[0]?.written?.required)}) and writes out the kinds of query (${ofQuery.$defs?.query?.anyOf?.length})`,
+    ofQuery.described?.[0]?.is === 'a tool' && ofQuery.described[0].written.required.join() === 'ask' && ofQuery.described[0].example.ask.query === 'distance'
+    && ofQuery.$defs.query.anyOf.length > 10);
   const notAName = json(await chemsim.describe(7));
   note(`what is none of these is refused with an example of the form: "${notAName.error}"`, /like \{ "names": \["distance", "push"\] \}/.test(notAName.error ?? ''));
   const everyPageName = json(await chemsim.describe({ names: names.names.page }));

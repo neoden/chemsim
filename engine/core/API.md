@@ -344,7 +344,7 @@ Answers the frame:
 
 #### `describe`
 
-Describes what is named: a kind of query, an action, a tool. For each: what it does, how it is written, an example, and what it answers. Ask about the few you are about to use. A whole family is described by its name ("query", "action", "condition", "scenario"). With nothing named, it lists the names there are.
+Describes what is named: a kind of query, an action, a tool. For each: what it does, how it is written, an example, and what it answers. Ask about the few you are about to use. A whole family is described by its name ("query", "action", "condition", "scenario"); "query" is also a tool, and is described as both. With nothing named, it lists the names there are.
 
 | Field | | Takes | Meaning |
 |---|---|---|---|

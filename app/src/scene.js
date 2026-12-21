@@ -185,6 +185,36 @@ export function translated(scene, member, delta) {
   return p;
 }
 
+// Turns put together into one. A turn is kept as a quaternion [w, x, y, z]; NO_TURN is the
+// turn that turns nothing. The turns are right-handed, as those of `rotated` below and of
+// the engine's action `rotate`.
+export const NO_TURN = [1, 0, 0, 0];
+
+// The turn that is `before` followed by a turn about the unit axis by the angle, radians.
+export function thenTurned(before, axis, angle) {
+  const half = angle / 2;
+  const sine = Math.sin(half);
+  const [w2, x2, y2, z2] = [Math.cos(half), axis[0] * sine, axis[1] * sine, axis[2] * sine];
+  const [w1, x1, y1, z1] = before;
+  // the product of the two quaternions, the later turn on the left
+  return [
+    w2 * w1 - x2 * x1 - y2 * y1 - z2 * z1,
+    w2 * x1 + x2 * w1 + y2 * z1 - z2 * y1,
+    w2 * y1 - x2 * z1 + y2 * w1 + z2 * x1,
+    w2 * z1 + x2 * y1 - y2 * x1 + z2 * w1,
+  ];
+}
+
+// A turn as one turn about an axis: { axis (unit), angle (radians, not negative) }.
+export function asOneTurn(turn) {
+  const [w, x, y, z] = turn;
+  const sine = Math.hypot(x, y, z);
+  const angle = 2 * Math.atan2(sine, w);
+  // a turn by nothing has no axis of its own
+  if (sine < 1e-12) return { axis: [0, 0, 1], angle: 0 };
+  return { axis: [x / sine, y / sine, z / sine], angle };
+}
+
 // positions with the atoms for which member(k) is true rotated about their own centroid:
 // by `a` about unit axis u, then by `b` about unit axis w
 export function rotated(scene, member, u, a, w, b) {

@@ -168,7 +168,7 @@ try {
     // velocities as when the page is opened with that temperature.
     const slider = d.getElementById('md-temp');
     slider.value = 1500;
-    slider.dispatchEvent(new w.Event('input'));
+    slider.dispatchEvent(new w.Event('change'));
     d.getElementById('md-step').click();
     await until(() => s.md.steps === 1, 5000);
     const setAtZero = { ekin: s.md.ekin, temperature: s.md.temperature };

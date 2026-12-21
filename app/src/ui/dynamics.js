@@ -15,8 +15,9 @@ const sliderFromSpeed = (fs) => (fs <= 0 ? 100 : Math.round(100 * Math.log10(fs 
 // controls do: toggle() (start or pause), step(), reset(), set(key, value) for a setting of
 // state.settings, wall(on), wallRadius(angstrom), unpaired(n), wallRadiusNow() (bohr, for the
 // field).
-// refresh() after the run or its settings change; chart(history, lookedAt) with every frame,
-// and when the moment that is looked at changes (lookedAt: its time, fs, or null for now).
+// refresh() after the run or its settings change; chart(energies, lookedAt) with every frame,
+// and when the moment that is looked at changes (energies: the moments to plot, as chart.js
+// takes them; lookedAt: the time of the moment looked at, fs, or null for now).
 export function createDynamicsPanel({ state, run }) {
   const $ = (id) => document.getElementById(id);
   // the media a scene can be in: vacuum first, then the solvents
@@ -62,13 +63,22 @@ export function createDynamicsPanel({ state, run }) {
   $('md-step').addEventListener('click', () => run.step());
   $('md-reset').addEventListener('click', () => run.reset());
   // while a slider moves
-  for (const [id, key, read] of [['md-temp', 'temperature', (t) => +t.value], ['md-thermo', 'thermostat', (t) => t.checked], ['md-speed', 'speed', (t) => speedFromSlider(+t.value)]]) {
+  for (const [id, key, read] of [['md-thermo', 'thermostat', (t) => t.checked], ['md-speed', 'speed', (t) => speedFromSlider(+t.value)]]) {
     $(id).addEventListener('input', (e) => {
       const v = read(e.target);
       if (typeof v === 'number' && !Number.isFinite(v)) return;
       run.set(key, v);
     });
   }
+  // The temperature changes the world, which is told once, when the slider is let go;
+  // while it moves, the number beside it follows.
+  $('md-temp').addEventListener('input', (event) => {
+    $('md-temp-out').textContent = `${+event.target.value} K`;
+  });
+  $('md-temp').addEventListener('change', (event) => {
+    const temperature = +event.target.value;
+    if (Number.isFinite(temperature)) run.set('temperature', temperature);
+  });
   // once a number is typed in, kept within its limits
   for (const [id, key, lo, hi] of [['md-dt', 'dt', 0.05, 2], ['md-tau', 'tau', 5, 5000], ['md-etemp', 'etemp', 0, 30000]]) {
     $(id).addEventListener('change', (e) => run.set(key, Math.max(lo, Math.min(hi, +e.target.value || state.settings[key]))));
@@ -86,10 +96,10 @@ export function createDynamicsPanel({ state, run }) {
 
   return {
     refresh,
-    chart(history, lookedAt = null) {
-      const hasGone = history.t.length > 1;
+    chart(energies, lookedAt = null) {
+      const hasGone = energies.to - energies.from > 1;
       showChart(hasGone);
-      if (hasGone) drawEnergy($('md-chart'), history, lookedAt);
+      if (hasGone) drawEnergy($('md-chart'), energies, lookedAt);
     },
   };
 }

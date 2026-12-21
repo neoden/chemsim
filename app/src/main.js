@@ -2,7 +2,7 @@ import { registerTools } from './agent-webmcp.js';
 import { createEngineClient } from './workers/client.js';
 import { FogRenderer, project, cameraBasis, turnCamera } from './render/fog.js';
 import * as P from './plane.js';
-import { buildScene, translated, rotated, fragments, readingOf, marksOfTwo, composition, bondsOf, idsOf, formulaOf } from './scene.js';
+import { buildScene, translated, rotated, NO_TURN, thenTurned, asOneTurn, fragments, readingOf, marksOfTwo, composition, bondsOf, idsOf, formulaOf } from './scene.js';
 import { afterClickOnAtom, inScene } from './selection.js';
 import { createEditMode, savedMolecules } from './editmode.js';
 import { createView, viewFromUrl, espFull } from './view.js';
@@ -1004,10 +1004,14 @@ function takeFilm(message) {
   if (!state.md || message.session !== state.md.session) return;
   if (message.anew) {
     film.clear();
+    plotted = { from: 0, atoms: null, head: null };
     forgetTheJournal();
     forgetThePast();
   }
+  // (the last moment may be taken the place of: it is looked into again)
+  const momentsBefore = film.count();
   film.add(message.frames);
+  findWhatToPlot(momentsBefore - 1);
   film.addEvents(message.events);
   takeIntoJournal(message.done, message.events);
   // What was done while time stands comes without a frame: the strip and the journal show it.
@@ -1136,10 +1140,29 @@ function forgetTheJournal() {
   closeNote();
 }
 
-// The plot of the energies, with a line at the moment that is looked at.
+// The plot of the energies is drawn from the film: of the moments since the atoms of the
+// world last changed (the energy of other atoms is another energy), with a line at the
+// moment that is looked at.
+//   from    the number of the first of those moments
+//   atoms   the atoms the world has had since, as text, to tell a change by
+//   head    the head of the last moment that was looked into
+let plotted = { from: 0, atoms: null, head: null };
+
+// Finds where the stretch to plot begins, among the moments from `number` on.
+function findWhatToPlot(number) {
+  for (let one = Math.max(0, number); one < film.count(); one += 1) {
+    const head = film.moment(one).head;
+    if (head === plotted.head) continue;
+    const atoms = head.ids.filter((_, atom) => head.present[atom]).join(' ');
+    if (atoms !== plotted.atoms) plotted = { from: one, atoms, head };
+    plotted.head = head;
+  }
+}
+
 function drawChart() {
   if (!state.md) return;
-  dynamics.chart(state.md.history, past ? past.moment.time : null);
+  const energies = { from: plotted.from, to: film.count(), at: film.moment };
+  dynamics.chart(energies, past ? past.moment.time : null);
 }
 const selectOrbital = (m) => setView({ orbital: m });
 
@@ -1420,6 +1443,7 @@ const run = createRun({
   runStopped() {
     // The film was of the run that is over, and so was the journal.
     film.clear();
+    plotted = { from: 0, atoms: null, head: null };
     forgetTheJournal();
     forgetThePast();
     agent.wake(null);
@@ -1672,9 +1696,29 @@ let lastClick = { id: null, at: 0 };
 const membersOf = (member) => state.molecule.elements.map((_, k) => k).filter(member);
 const nucleusAt = (x, y) => (state.result ? atomAt(canvas, shownCamera, state.molecule.positions, x, y, 18) : -1);
 
+// A turn smaller than this, radians, is no turn: the molecule was not turned.
+const NO_TURN_UNDER = 1e-9;
+
+// What was done with the molecule that was carried, for the engine (run.js, letGo): one
+// shift by everything it was moved, or one turn that is all its turns together. null: it
+// was taken and let go where it was.
+function carried(drag) {
+  const atoms = membersOf(drag.member);
+  if (drag.mode === 'move') {
+    const wasMoved = Math.hypot(...drag.shift) > 0;
+    return wasMoved ? { cmd: 'shift', atoms, by: drag.shift } : null;
+  }
+  const { axis, angle } = asOneTurn(drag.turn);
+  return angle > NO_TURN_UNDER ? { cmd: 'turn', atoms, axis, angle } : null;
+}
+
 // The page's hands: dragging turns the view; with the Carry tool (ui/tools.js), dragging a
 // nucleus moves the fragment it is in, and with Shift turns it about its centre. drag: what
-// they hold while the button is down, null otherwise.
+// they hold while the button is down, null otherwise. Of a molecule that is carried it has
+//   positions   where the nuclei of the scene are with the molecule where the hand has it
+//   shift       how far it was moved since it was taken, bohr
+//   turn        how it was turned since it was taken (scene.js, thenTurned)
+// The world hears of it once, when the molecule is let go (run.js, hold and letGo).
 const hands = {
   drag: null,
   down(e) {
@@ -1689,6 +1733,9 @@ const hands = {
       drag.depth = project(atomPosition(k), shownCamera, canvas.clientWidth, canvas.clientHeight)[2];
       drag.mode = e.shiftKey ? 'turn' : 'move';
       drag.member = (a) => parts.fragmentOf[a] === parts.fragmentOf[k];
+      drag.positions = state.molecule.positions;
+      drag.shift = [0, 0, 0];
+      drag.turn = NO_TURN;
       // A molecule is put somewhere else with the clock stopped, and the run goes on when it is
       // let go: moved while time runs, it would be thrown into the others at every movement of
       // the mouse.
@@ -1707,12 +1754,24 @@ const hands = {
     const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
     drag.x = e.clientX; drag.y = e.clientY; drag.moved += Math.abs(dx) + Math.abs(dy);
     const cam = cameraBasis(shownCamera);
+    // the scene with the molecule where the hand has it now
+    const held = { elements: state.molecule.elements, positions: drag.positions };
     if (drag.mode === 'move') {
       const perPixel = drag.depth / (2.3 * canvas.clientHeight / 2);
       const by = [0, 1, 2].map((c) => (cam.rt[c] * dx - cam.up[c] * dy) * perPixel);
-      run.place(translated(state.molecule, drag.member, by), { cmd: 'shift', atoms: membersOf(drag.member), by });
+      const moved = translated(held, drag.member, by);
+      if (run.hold(moved)) {
+        drag.positions = moved;
+        drag.shift = drag.shift.map((part, c) => part + by[c]);
+      }
     } else if (drag.mode === 'turn') {
-      run.place(rotated(state.molecule, drag.member, cam.up, dx * 0.01, cam.rt, dy * 0.01), { cmd: 'turn', atoms: membersOf(drag.member), turns: [[cam.up, dx * 0.01], [cam.rt, dy * 0.01]] });
+      const aboutUp = dx * 0.01;
+      const aboutRight = dy * 0.01;
+      const turned = rotated(held, drag.member, cam.up, aboutUp, cam.rt, aboutRight);
+      if (run.hold(turned)) {
+        drag.positions = turned;
+        drag.turn = thenTurned(thenTurned(drag.turn, cam.up, aboutUp), cam.rt, aboutRight);
+      }
     } else if (drag.moved >= CLICK_MOVES_UNDER) {
       // (a press that has barely moved is a click, not a turn of the view)
       turnView(dx, dy);
@@ -1735,6 +1794,10 @@ const hands = {
       else if (isSecondOfTwo) setView({ selection: { pieceOf: id } });
       else selectAtom(id, e.shiftKey);
     }
+    // A molecule that was carried is let go: the world is told what was done with it, and
+    // then goes on if it was going.
+    const wasCarried = drag && (drag.mode === 'move' || drag.mode === 'turn');
+    if (wasCarried) run.letGo(carried(drag));
     if (hands.drag?.resume && state.md) run.command('run');
     letSwayGo();
     hands.drag = null;
@@ -1743,7 +1806,7 @@ const hands = {
   },
   // the atoms were numbered anew (a fragment left the scene, an agent changed it): let go, and
   // the run is not started again
-  drop() { letSwayGo(); hands.drag = null; },
+  drop() { letSwayGo(); run.letGo(null); hands.drag = null; },
 };
 
 // the wheel: zoom; with Ctrl among the surfaces of equal potential, their value; with Shift

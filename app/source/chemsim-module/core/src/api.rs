@@ -697,8 +697,9 @@ pub fn methods() -> Vec<Method> {
             about: "Describes what is named: a kind of query, an action, a tool. For each: \
                     what it does, how it is written, an example, and what it answers. Ask \
                     about the few you are about to use. A whole family is described by its \
-                    name (\"query\", \"action\", \"condition\", \"scenario\"). With nothing \
-                    named, it lists the names there are.",
+                    name (\"query\", \"action\", \"condition\", \"scenario\"); \"query\" is \
+                    also a tool, and is described as both. With nothing named, it lists the \
+                    names there are.",
             kinds: Vec::new(),
             answer: "the description and the schemas of what was named",
             arguments: DESCRIBE.to_vec(),
@@ -1124,16 +1125,22 @@ fn description_of(names: &[String], with_reply: bool) -> Result<Value> {
     for name in names {
         if name == "scenario" {
             scenario_is_asked_about = true;
-        } else if let Some(family) = NAMED_KINDS.iter().find(|kind| kind.name == name) {
+            continue;
+        }
+        // A name may be a family and a tool at once ("query"): then both are described,
+        // the tool with how it is called and the family with what is written in it.
+        let family = NAMED_KINDS.iter().find(|kind| kind.name == name);
+        if let Some(family) = family {
             define(family, &mut definitions);
             families_asked_about.push(family.name);
-        } else if let Some(kind) = QUERIES.iter().find(|kind| kind.name == name) {
+        }
+        if let Some(kind) = QUERIES.iter().find(|kind| kind.name == name) {
             described.push(described_query(kind, with_reply, &mut definitions));
         } else if let Some(kind) = ACTIONS.iter().find(|kind| kind.name == name) {
             described.push(described_action(kind, with_reply, &mut definitions));
         } else if let Some(method) = methods.iter().find(|method| method.name == name) {
             described.push(described_tool(method, with_reply, &mut definitions));
-        } else {
+        } else if family.is_none() {
             return Err(Error::action(format!(
                 "describe: nothing is called \"{name}\". There are the kinds of query ({}), \
                  the actions ({}), the tools ({}), and the families query, action, \
@@ -2050,11 +2057,13 @@ mod tests {
             assert!(length < 6000, "describe {name} is {length} characters");
         }
 
-        // A family whole, by its name; and the scenario.
+        // A family whole, by its name; and the scenario. ("query" is a tool as well: the
+        // test below.)
         let found = describe(json!(["query", "scenario"]));
         let kinds = found["$defs"]["query"]["anyOf"].as_array().unwrap();
         assert_eq!(kinds.len(), QUERIES.len());
         assert_eq!(found["scenario"]["required"], json!(["format", "model"]));
+        let found = describe(json!(["condition", "scenario"]));
         assert_eq!(found["described"], json!([]));
 
         // Nothing in a description points to nowhere: what it refers to is written out or
@@ -2080,6 +2089,30 @@ mod tests {
             assert!(!QUERY_NAMES.contains(&family.name), "{}", family.name);
             assert!(!ACTION_NAMES.contains(&family.name), "{}", family.name);
         }
+    }
+
+    #[test]
+    fn a_name_that_is_a_tool_and_a_family_is_described_as_both() {
+        // "query" is the tool that asks and the family of what can be asked. An agent that
+        // asks about it before its first question has to learn how the tool is called: that
+        // the question goes into `ask`.
+        let answer = Host::new(engine()).call("ai", "describe", &json!({ "names": ["query"] }));
+        assert!(!is_refusal(&answer), "{answer}");
+        let tool = &answer["described"][0];
+        assert_eq!(tool["name"], json!("query"));
+        assert_eq!(tool["is"], json!("a tool"));
+        assert_eq!(tool["written"]["required"], json!(["ask"]));
+        assert!(tool["example"]["ask"]["query"].is_string(), "{tool}");
+        // The family is written out whole beside it: the kinds of query there are.
+        let family = &answer["$defs"]["query"];
+        assert_eq!(family["anyOf"].as_array().unwrap().len(), QUERIES.len());
+
+        // A family that is no tool is described as before, and so is a tool that is no family.
+        let family_alone = Host::new(engine()).call("ai", "describe", &json!({ "names": ["action"] }));
+        assert_eq!(family_alone["described"], json!([]));
+        assert!(family_alone["$defs"].get("action").is_some());
+        let tool_alone = Host::new(engine()).call("ai", "describe", &json!({ "names": ["act"] }));
+        assert_eq!(tool_alone["described"][0]["name"], json!("act"));
     }
 
     #[test]

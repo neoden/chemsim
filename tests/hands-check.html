@@ -104,8 +104,8 @@ try {
     // action in it, and its journal has it as the person's.
     const replay = JSON.parse(JSON.stringify(await c.journal())).scenario.replay ?? [];
     const moves = replay.filter((entry) => JSON.stringify(entry).includes('translate'));
-    note(`before time goes the move is the person's action in the engine's world: its journal has ${moves.length} of them, at step ${s.md.steps}`,
-      s.md.steps === 0 && !s.md.running && moves.length >= 1 && JSON.stringify(moves[0]).includes('"user"'));
+    note(`before time goes the move is the person's action in the engine's world: its journal has it as ${moves.length} move, at step ${s.md.steps}`,
+      s.md.steps === 0 && !s.md.running && moves.length === 1 && JSON.stringify(moves[0]).includes('"user"'));
     const [x2, y2] = screen(N), nh = dist(p, N, 5), p1 = Float64Array.from(p), e1 = s.result.energy;
     fire('pointerdown', x2, y2, { shiftKey: true }); for (let i = 1; i <= 8; i++) fire('pointermove', x2 + 6 * i, y2, { shiftKey: true }); fire('pointerup', x2 + 48, y2, { shiftKey: true });
     await shownWhereLetGo(s, e1);
@@ -197,14 +197,17 @@ try {
   note(`put next to boron, NH3 binds: attempt ${attempts.length} of at most 3 (${attempts.map((a) => (a.bound ? 'bound' : 'bounced off')).join(', ')})`, last.bound);
   const tRelease = s.md.time;
   await until(() => s.md.time > tRelease + 1500, 60000);
-  const p = s.molecule.positions, h = s.md.history;
+  const p = s.molecule.positions;
   let far = 0;
   const watch = setInterval(() => { far = Math.max(far, dist(s.molecule.positions, B, N)); }, 10);
   await until(() => s.md.time > tRelease + 2500, 60000);
   clearInterval(watch);
   note(`left alone, they stay together: over the next picosecond B-N never exceeds ${far.toFixed(2)} A`, far > 0 && far < 2.1);
-  const tail = h.epot.slice(-Math.floor(h.epot.length / 4)), mean = tail.reduce((a, b) => a + b) / tail.length;
-  note(`the potential energy fell by ${((epotApart - mean) * 27.2114).toFixed(2)} eV, and the chart shows it (${h.t.length} points)`, epotApart - mean > 0.015 && !d.getElementById('md-chart').hidden && d.getElementById('md-chart').width > 50);
+  // the potential energy over the last quarter of the film, from which the chart is drawn
+  const epots = [];
+  for (let number = Math.floor(0.75 * c.film.count()); number < c.film.count(); number++) epots.push(c.film.moment(number).epot);
+  const mean = epots.reduce((a, b) => a + b) / epots.length;
+  note(`the potential energy fell by ${((epotApart - mean) * 27.2114).toFixed(2)} eV, and the chart shows it (${c.film.count()} moments)`, epotApart - mean > 0.015 && !d.getElementById('md-chart').hidden && d.getElementById('md-chart').width > 50);
   d.getElementById('md-run').click();
   await until(() => !s.md.running);
   await report('hands-adduct.png', c.snapshot());

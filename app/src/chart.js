@@ -1,57 +1,150 @@
 // Energy against time during the dynamics: total and potential energy, in eV relative to
-// the potential energy at the start.
+// the potential energy at the first of the moments drawn.
+//
+// The plot is drawn from the moments themselves, every time, and keeps no copy of them: a
+// stretch of the run of any length is drawn whole. Where more moments fall into one column
+// of pixels than can be told apart, the column has its lowest and its highest value, so a
+// short swing in a long run is still there.
 import { HARTREE_EV } from '../engine/src/units.js';
 
-const TOTAL = '#6aa9ff', POTENTIAL = '#b9bfcc', GRID = 'rgba(255,255,255,.10)', TEXT = '#9299a8', MOMENT = '#e7e9ee';
+const TOTAL = '#6aa9ff';
+const POTENTIAL = '#b9bfcc';
+const GRID = 'rgba(255,255,255,.10)';
+const TEXT = '#9299a8';
+const MOMENT = '#e7e9ee';
 
-// history: { t: [fs], etot: [Eh], epot: [Eh] }; lookedAt: the time of the moment that is
-// looked at, fs, when it is not the last one: a line is drawn there.
-export function drawEnergy(canvas, history, lookedAt = null) {
-  const dpr = Math.min(window.devicePixelRatio || 1, 2), w = Math.round(canvas.clientWidth * dpr), h = Math.round(canvas.clientHeight * dpr);
-  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
-  const ctx = canvas.getContext('2d');
-  ctx.clearRect(0, 0, w, h);
-  const n = history.t.length;
-  if (n < 2) return;
-  const e0 = history.epot[0], ev = (x) => (x - e0) * HARTREE_EV;
-  let lo = Infinity, hi = -Infinity;
-  for (let i = 0; i < n; i++) { lo = Math.min(lo, ev(history.epot[i]), ev(history.etot[i])); hi = Math.max(hi, ev(history.epot[i]), ev(history.etot[i])); }
-  if (hi - lo < 0.02) { const mid = (hi + lo) / 2; lo = mid - 0.01; hi = mid + 0.01; }
-  const pad = { l: 34 * dpr, r: 6 * dpr, t: 18 * dpr, b: 14 * dpr };
-  const t0 = history.t[0], t1 = history.t[n - 1];
-  const X = (t) => pad.l + (t - t0) / (t1 - t0) * (w - pad.l - pad.r), Y = (v) => pad.t + (hi - v) / (hi - lo) * (h - pad.t - pad.b);
-  ctx.font = `${Math.round(10 * dpr)}px system-ui, sans-serif`;
-  ctx.fillStyle = TEXT;
-  ctx.strokeStyle = GRID;
-  ctx.lineWidth = dpr;
-  ctx.textBaseline = 'middle';
-  ctx.textAlign = 'right';
-  for (const v of [lo, hi]) {
-    ctx.beginPath(); ctx.moveTo(pad.l, Y(v)); ctx.lineTo(w - pad.r, Y(v)); ctx.stroke();
-    ctx.fillText(v.toFixed(2).replace('-', '−'), pad.l - 4 * dpr, Y(v));
+// The lowest and the highest of both energies over the moments, hartree.
+function rangeOf(energies) {
+  let lowest = Infinity;
+  let highest = -Infinity;
+  for (let number = energies.from; number < energies.to; number += 1) {
+    const moment = energies.at(number);
+    lowest = Math.min(lowest, moment.epot, moment.etot);
+    highest = Math.max(highest, moment.epot, moment.etot);
   }
-  if (lo < 0 && hi > 0) { ctx.beginPath(); ctx.moveTo(pad.l, Y(0)); ctx.lineTo(w - pad.r, Y(0)); ctx.stroke(); }
-  ctx.textBaseline = 'alphabetic';
-  ctx.fillText(t1 >= 2000 ? `${(t1 / 1000).toFixed(2)} ps` : `${t1.toFixed(0)} fs`, w - pad.r, h - 2 * dpr);
-  ctx.textAlign = 'left';
-  const line = (series, colour, width) => {
-    ctx.strokeStyle = colour; ctx.lineWidth = width * dpr; ctx.lineJoin = 'round';
-    ctx.beginPath();
-    for (let i = 0; i < n; i++) { const x = X(history.t[i]), y = Y(ev(series[i])); if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y); }
-    ctx.stroke();
+  return { lowest, highest };
+}
+
+// One series as a line. xOf(time), yOf(energy): where a value stands on the canvas, px.
+// The moments of one column of pixels are drawn as a stroke from the lowest of them to the
+// highest, joined to the columns beside it.
+function drawSeries(context, energies, valueOf, xOf, yOf) {
+  context.beginPath();
+  let column = null;
+  let lowest = 0;
+  let highest = 0;
+  let last = 0;
+  let isFirstColumn = true;
+  // Draws the column gathered so far: to its lowest, to its highest, and on from where
+  // its last moment stands.
+  const drawColumn = () => {
+    if (isFirstColumn) context.moveTo(column, yOf(lowest));
+    else context.lineTo(column, yOf(lowest));
+    context.lineTo(column, yOf(highest));
+    context.lineTo(column, yOf(last));
+    isFirstColumn = false;
   };
-  line(history.epot, POTENTIAL, 1);
-  line(history.etot, TOTAL, 1.6);
-  if (lookedAt !== null && lookedAt >= t0 && lookedAt <= t1) {
-    ctx.strokeStyle = MOMENT;
-    ctx.lineWidth = 1.5 * dpr;
-    ctx.beginPath();
-    ctx.moveTo(X(lookedAt), pad.t);
-    ctx.lineTo(X(lookedAt), h - pad.b);
-    ctx.stroke();
+  for (let number = energies.from; number < energies.to; number += 1) {
+    const moment = energies.at(number);
+    const value = valueOf(moment);
+    const columnOfMoment = Math.round(xOf(moment.time));
+    if (columnOfMoment !== column) {
+      if (column !== null) drawColumn();
+      column = columnOfMoment;
+      lowest = value;
+      highest = value;
+    }
+    lowest = Math.min(lowest, value);
+    highest = Math.max(highest, value);
+    last = value;
   }
+  if (column !== null) drawColumn();
+  context.stroke();
+}
+
+// energies: the moments to draw, { from, to, at(number) }: at(number) for from <= number <
+// to gives a moment { time (fs), etot, epot (hartree) }, in the order of time.
+// lookedAt: the time of the moment that is looked at, fs, when it is not the last one: a
+// line is drawn there.
+export function drawEnergy(canvas, energies, lookedAt = null) {
+  const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+  const width = Math.round(canvas.clientWidth * pixelRatio);
+  const height = Math.round(canvas.clientHeight * pixelRatio);
+  if (canvas.width !== width || canvas.height !== height) {
+    canvas.width = width;
+    canvas.height = height;
+  }
+  const context = canvas.getContext('2d');
+  context.clearRect(0, 0, width, height);
+  if (energies.to - energies.from < 2) return;
+
+  const first = energies.at(energies.from);
+  const final = energies.at(energies.to - 1);
+  const inVolts = (energy) => (energy - first.epot) * HARTREE_EV;
+  const range = rangeOf(energies);
+  let low = inVolts(range.lowest);
+  let high = inVolts(range.highest);
+  // A run that hardly changes its energy is not blown up to fill the plot.
+  if (high - low < 0.02) {
+    const middle = (high + low) / 2;
+    low = middle - 0.01;
+    high = middle + 0.01;
+  }
+
+  const pad = { left: 34 * pixelRatio, right: 6 * pixelRatio, top: 18 * pixelRatio, bottom: 14 * pixelRatio };
+  const startTime = first.time;
+  const endTime = final.time;
+  const xOf = (time) => pad.left + ((time - startTime) / (endTime - startTime)) * (width - pad.left - pad.right);
+  const yOfVolts = (volts) => pad.top + ((high - volts) / (high - low)) * (height - pad.top - pad.bottom);
+  const yOf = (energy) => yOfVolts(inVolts(energy));
+
+  // the lowest and the highest value, with a line each, and the line of zero between them
+  context.font = `${Math.round(10 * pixelRatio)}px system-ui, sans-serif`;
+  context.fillStyle = TEXT;
+  context.strokeStyle = GRID;
+  context.lineWidth = pixelRatio;
+  context.textBaseline = 'middle';
+  context.textAlign = 'right';
+  const gridLine = (volts) => {
+    context.beginPath();
+    context.moveTo(pad.left, yOfVolts(volts));
+    context.lineTo(width - pad.right, yOfVolts(volts));
+    context.stroke();
+  };
+  for (const volts of [low, high]) {
+    gridLine(volts);
+    context.fillText(volts.toFixed(2).replace('-', '−'), pad.left - 4 * pixelRatio, yOfVolts(volts));
+  }
+  if (low < 0 && high > 0) gridLine(0);
+
+  // the time the plot ends at
+  context.textBaseline = 'alphabetic';
+  const endText = endTime >= 2000 ? `${(endTime / 1000).toFixed(2)} ps` : `${endTime.toFixed(0)} fs`;
+  context.fillText(endText, width - pad.right, height - 2 * pixelRatio);
+  context.textAlign = 'left';
+
+  context.lineJoin = 'round';
+  context.strokeStyle = POTENTIAL;
+  context.lineWidth = pixelRatio;
+  drawSeries(context, energies, (moment) => moment.epot, xOf, yOf);
+  context.strokeStyle = TOTAL;
+  context.lineWidth = 1.6 * pixelRatio;
+  drawSeries(context, energies, (moment) => moment.etot, xOf, yOf);
+
+  if (lookedAt !== null && lookedAt >= startTime && lookedAt <= endTime) {
+    context.strokeStyle = MOMENT;
+    context.lineWidth = 1.5 * pixelRatio;
+    context.beginPath();
+    context.moveTo(xOf(lookedAt), pad.top);
+    context.lineTo(xOf(lookedAt), height - pad.bottom);
+    context.stroke();
+  }
+
   // direct labels instead of a legend box
-  ctx.fillStyle = TEXT; ctx.fillText('eV', 2 * dpr, pad.t - 4 * dpr);
-  ctx.fillStyle = TOTAL; ctx.fillText('total', pad.l + 4 * dpr, pad.t - 4 * dpr);
-  ctx.fillStyle = POTENTIAL; ctx.fillText('potential', pad.l + 52 * dpr, pad.t - 4 * dpr);
+  context.fillStyle = TEXT;
+  context.fillText('eV', 2 * pixelRatio, pad.top - 4 * pixelRatio);
+  context.fillStyle = TOTAL;
+  context.fillText('total', pad.left + 4 * pixelRatio, pad.top - 4 * pixelRatio);
+  context.fillStyle = POTENTIAL;
+  context.fillText('potential', pad.left + 52 * pixelRatio, pad.top - 4 * pixelRatio);
 }
