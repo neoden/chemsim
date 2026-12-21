@@ -18,11 +18,13 @@
   </button>
 
   <div class="time-buttons" id="time-buttons" role="group" aria-label="Time">
+    <button type="button" id="film-start" class="icon-button" aria-label="To the start of the film" title="To the start of the film" disabled><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="4" x2="4" y2="12"></line><path d="M12 4 L6.5 8 L12 12 Z"></path></svg></button>
+    <button type="button" id="film-back" class="icon-button" aria-label="One moment back" title="One moment back along the film" disabled><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 4 L4 8 L9.5 12 Z"></path><line x1="12" y1="4" x2="12" y2="12"></line></svg></button>
     <button type="button" id="md-run" class="icon-button play" aria-label="Start" aria-pressed="false" title="Let the world go on: the nuclei move under the forces given by the electronic calculation">
       <span class="when-standing"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3.5 L12 8 L5 12.5 Z"></path></svg></span>
       <span class="when-running"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><line x1="5.5" y1="4" x2="5.5" y2="12"></line><line x1="10.5" y1="4" x2="10.5" y2="12"></line></svg></span>
     </button>
-    <button type="button" id="md-step" class="icon-button" aria-label="One step forward" title="One time step"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 4 L12 8 L6.5 12 Z"></path><line x1="4" y1="4" x2="4" y2="12"></line></svg></button>
+    <button type="button" id="md-step" class="icon-button" aria-label="One step forward" title="One step forward: one time step of the world, or the next moment of the film while you look back"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 4 L12 8 L6.5 12 Z"></path><line x1="4" y1="4" x2="4" y2="12"></line></svg></button>
     <button type="button" id="md-reset" class="icon-button" aria-label="Reset" title="Reset: restore the initial geometry and set the time to zero"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8 A4.5 4.5 0 1 0 5 4.6"></path><path d="M2.6 3 L5 4.6 L3.6 7"></path></svg></button>
   </div>
 
@@ -47,6 +49,7 @@
   </button>
 
   <div class="popover" id="scene-popover" role="group" aria-label="Experiment and molecules" hidden>
+    <fieldset id="scene-fields">
     <label class="field" title="Ready-made experiments: two molecules, the settings they need and a hint on what to do"><span>Experiment</span>
       <select id="experiment"></select>
     </label>
@@ -60,6 +63,8 @@
       <button type="button" id="edit-new" title="Build a new molecule, starting from methane">New</button>
       <button type="button" id="find-open" title="Take a molecule from PubChem by its name, or build one from a formula in SMILES">Find…</button>
     </div>
+    </fieldset>
+    <p class="note" id="scene-kept" hidden>The world changes only at now: go back to now to choose another.</p>
   </div>
 
   <div class="popover" id="layers-popover" role="group" aria-label="What is drawn in the scene" hidden>
@@ -103,15 +108,16 @@
   </div>
 
   <div class="popover" id="run-settings" role="group" aria-label="Settings of the run" hidden>
+    <div class="row"><span>Speed</span>
+      <input type="range" id="md-speed" min="0" max="100" step="1" value="39" aria-label="Playback speed: femtoseconds of simulation per second">
+      <output id="md-speed-out" for="md-speed"></output>
+    </div>
+    <fieldset id="run-settings-world">
     <div class="row"><span>Temp.</span>
       <input type="range" id="md-temp" min="0" max="10000" step="50" value="300" aria-label="Thermostat temperature, kelvin">
       <output id="md-temp-out" for="md-temp"></output>
     </div>
     <label class="check" title="Off: the total energy is conserved and the temperature drifts on its own"><input type="checkbox" id="md-thermo" checked>Thermostat</label>
-    <div class="row"><span>Speed</span>
-      <input type="range" id="md-speed" min="0" max="100" step="1" value="39" aria-label="Playback speed: femtoseconds of simulation per second">
-      <output id="md-speed-out" for="md-speed"></output>
-    </div>
     <label class="row"><span>Step</span><input type="number" id="md-dt" min="0.05" max="2" step="0.05" value="0.5"><em>fs</em></label>
     <label class="row" title="The time over which the thermostat pulls the temperature towards the set value"><span>Coupling</span><input type="number" id="md-tau" min="5" max="5000" step="5" value="100"><em>fs</em></label>
     <label class="row" title="Electronic temperature: smears the occupations near the Fermi level"><span>Electr. T</span><input type="number" id="md-etemp" min="0" max="30000" step="100" value="300"><em>K</em></label>
@@ -119,6 +125,8 @@
     <label class="check" title="An invisible sphere around the scene that pushes back any nucleus that gets beyond it, so that what comes apart stays in the picture. It takes no energy away. The dashed circle shows it. Without it a piece that comes off flies away for good: the view glides after what is left, and a piece that is 10 Å from everything else is taken out of the scene."><input type="checkbox" id="md-wall" checked>Wall</label>
     <label class="row" title="The radius of the wall. Left alone, it is 1.3 Å beyond the nucleus farthest from the centre when the run starts; it never goes inside the nuclei, and it grows if you carry a molecule past it."><span>Wall radius</span><input type="number" id="md-wall-r" min="1" max="30" step="0.5"><em>Å</em></label>
     <label class="row" title="How many electrons are left unpaired (spins pointing the same way). 0 means all paired; oxygen has 2; a radical has 1. The number must have the same parity as the number of electrons in the scene."><span>Unpaired e⁻</span><select id="unpaired"></select></label>
+    </fieldset>
+    <p class="note" id="run-settings-kept" hidden>The world changes only at now: go back to now to change these.</p>
     <button type="button" id="about-open" class="ghost">About the model</button>
   </div>
 
@@ -135,7 +143,7 @@
   </div>
 </header>
 
-<div class="film" id="film" role="group" aria-label="The film of the run: how long it is and where the world stands"></div>
+<div class="film" id="film" aria-label="The film of the run: press or drag to look at a moment of it"></div>
 
 <main>
   <aside class="left" id="left" hidden>
@@ -186,6 +194,10 @@
           <button type="button" id="edit-delete" title="Remove this molecule from “My molecules”" hidden>Delete</button>
           <button type="button" id="edit-cancel" title="Leave the editor and drop the changes">Cancel</button>
         </div>
+      </div>
+      <div id="past-banner" role="status" hidden>
+        <span>You are looking at <b id="past-looked-at"></b>. <span id="past-now"></span></span>
+        <button type="button" id="past-back">Back to now</button>
       </div>
       <p id="status" role="status"></p>
       <p id="agent-caption" role="status" hidden></p>

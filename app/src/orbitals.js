@@ -125,3 +125,22 @@ export function followOrbitals(prev, next, S, selected) {
   const follow = partner[selected];
   return follow;
 }
+
+// How much of the level `one` of `prev` there is in the level `other` of `next`: the size
+// of <prev_one | S | next_other>, between 0 and about 1. S: the overlap matrix of the basis
+// functions where the nuclei of `next` are. It tells whether a level followed from `prev`
+// to `next` (followOrbitals) is still the same level. The two are compared function by
+// function, so a molecule that has turned in between has little of any of its old levels
+// in the new ones, whatever they look like.
+export function shareOfLevel(prev, one, next, other, S) {
+  const functions = next.nao;
+  let sum = 0;
+  for (let a = 0; a < functions; a += 1) {
+    let overlapWithOther = 0;
+    for (let b = 0; b < functions; b += 1) {
+      overlapWithOther += S[a * functions + b] * next.coeff[other * functions + b];
+    }
+    sum += prev.coeff[one * functions + a] * overlapWithOther;
+  }
+  return Math.abs(sum);
+}

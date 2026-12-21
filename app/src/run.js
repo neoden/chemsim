@@ -146,6 +146,8 @@ export function createRun(page) {
     if (clock) md.seq = (md.seq ?? 0) + 1;
     engine.md(cmd, { session: md.session, ...(clock ? { seq: md.seq } : {}), ...data });
     if (clock) { md.running = cmd === 'run'; setStatus(sceneNote()); page.runChanged(); }
+    // whose run it is: an agent's goes on while the person looks back along the film
+    if (clock) md.byAgent = cmd === 'run' && Boolean(data.byAgent);
   }
 
   function stop() {
@@ -191,7 +193,8 @@ export function createRun(page) {
     page.chart(hist);
     if (!state.settings.wall) followFragments(f);
     if (f.result?.coeff) { f.result.ms = 0; page.showFrame(f.positions, f.result); }
-    if (f.kept || f.scene) { page.select(firstShown(state.result)); page.runChanged(); }
+    // (a frame that came without its picture, while the page looks back, has no levels to choose from)
+    if (f.kept || f.scene) { if (state.result) page.select(firstShown(state.result)); page.runChanged(); }
     page.info();
     if (changed) page.runChanged();
     state.frames++;

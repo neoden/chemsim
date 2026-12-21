@@ -2,10 +2,11 @@
 // the potential energy at the start.
 import { HARTREE_EV } from '../engine/src/units.js';
 
-const TOTAL = '#6aa9ff', POTENTIAL = '#b9bfcc', GRID = 'rgba(255,255,255,.10)', TEXT = '#9299a8';
+const TOTAL = '#6aa9ff', POTENTIAL = '#b9bfcc', GRID = 'rgba(255,255,255,.10)', TEXT = '#9299a8', MOMENT = '#e7e9ee';
 
-// history: { t: [fs], etot: [Eh], epot: [Eh] }
-export function drawEnergy(canvas, history) {
+// history: { t: [fs], etot: [Eh], epot: [Eh] }; lookedAt: the time of the moment that is
+// looked at, fs, when it is not the last one: a line is drawn there.
+export function drawEnergy(canvas, history, lookedAt = null) {
   const dpr = Math.min(window.devicePixelRatio || 1, 2), w = Math.round(canvas.clientWidth * dpr), h = Math.round(canvas.clientHeight * dpr);
   if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
   const ctx = canvas.getContext('2d');
@@ -41,6 +42,14 @@ export function drawEnergy(canvas, history) {
   };
   line(history.epot, POTENTIAL, 1);
   line(history.etot, TOTAL, 1.6);
+  if (lookedAt !== null && lookedAt >= t0 && lookedAt <= t1) {
+    ctx.strokeStyle = MOMENT;
+    ctx.lineWidth = 1.5 * dpr;
+    ctx.beginPath();
+    ctx.moveTo(X(lookedAt), pad.t);
+    ctx.lineTo(X(lookedAt), h - pad.b);
+    ctx.stroke();
+  }
   // direct labels instead of a legend box
   ctx.fillStyle = TEXT; ctx.fillText('eV', 2 * dpr, pad.t - 4 * dpr);
   ctx.fillStyle = TOTAL; ctx.fillText('total', pad.l + 4 * dpr, pad.t - 4 * dpr);

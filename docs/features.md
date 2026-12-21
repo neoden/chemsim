@@ -3,13 +3,32 @@
 ## The layout
 
 - **The top bar.** The button of the left panel; the name of the experiment with what is in the scene under it, which opens the lists of experiments and molecules, **New** and **Find…**; start or pause, one step, reset; the time; the thermostat's temperature and the speed, a word each; **Layers**; the settings of the run; **Agent**.
-- **The film strip** under it: how long the run is, with the moment the world stands at marked at its end.
+- **The film strip** under it: how long the run is, the moment that is looked at, and marks where a bond formed or broke.
 - **The left panel**, closed at first, with three tabs. **Experiment** says what a ready-made experiment is about; **World** and **Journal** are empty so far.
 - **The scene**, with the tools of the pointer at its left edge: **Look**, **Carry**, and the button of the molecule editor.
 - **The records** under the scene: the plot of the energies of a run. They fold to their heading.
 - **The right column**: the summary of the scene and the energy levels.
 
 **Layers** is what is drawn. One picture of the electrons: **Level cloud**, **Surface potential** or **Equipotentials**. On top of it, any of: **Molecule body**, **Atom names**, **Cut**, **Wall** (the circle of the wall; the wall itself is a setting of the run). The settings of a layer stand under it. The number on the button is how many things are drawn on top.
+
+## The film
+
+The page keeps the moments of a run: where each atom was, what was measured there (the energies, the temperature), which atoms the world had, its charge, its unpaired electrons and the calculator with its settings. That is what the engine's `frame` answers, and enough to compute the picture of a moment again from the moment alone. The orbitals are not kept. The film is the page's memory: the engine keeps no past states and cannot be asked about one. It is gone with the run (**Reset**, another molecule, another world loaded by an agent).
+
+A press or a drag on the strip looks at the moment under the pointer; the two buttons before the start button go to the start of the film and one moment back, the step button goes one moment forward, and the arrow keys do the same on the strip. A mark on the strip says that a bond formed or broke and looks at that moment; marks that would stand closer than 14 px are one mark with their count.
+
+While a past moment is looked at:
+
+- its electrons are computed again, with the calculator the moment had, and the summary, the levels and the picture are those of the moment;
+- a line over the scene says which moment it is and where the world stands, with **Back to now**;
+- the level drawn is the one most like the level drawn before, if it can be recognised (at least half of the old level is in it); otherwise the level with the same number. A level is compared function by function, so it is not recognised across a stretch of the film in which the molecule has turned;
+- the world changes only at now: reset, the Carry tool, the editor, the settings of the run and the lists of molecules stand still and say so. The speed, the layers and the levels are free;
+- the person's own run stops when they begin to look back. A run an agent started goes on, its frames come without pictures, and the agent's `look` is refused: the view of the past is the person's own;
+- the button that lets time go comes back to now and goes on from there.
+
+A change made while time stands (a molecule carried, an agent's action) takes the place of the last moment and adds none.
+
+The film never slows the run. Every frame that is drawn is a moment at no cost: what it reads from the engine is the moment. Reading a moment after a step that no frame follows takes about 0.14 ms, as long as a step of a small molecule, so it is done only while the run is held back by its pace and has the time: a run that is watched (30 or 60 fs/s, say) has every step on its film. A run at full speed has the moments of its frames, some 60 a second: for borane with ammonia one step in thirty. To look closely at something that went by at full speed, run it again at a speed one can watch.
 
 ## Elements and electrons
 

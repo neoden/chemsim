@@ -12,7 +12,8 @@
 //   compute(request)        the electronic structure of a molecule at rest. Resolves with the
 //                           result, or with null when a newer request has made this one
 //                           obsolete.
-//   md(command, data)       a command of the dynamics; the frames come back through onFrame.
+//   md(command, data)       a command of the dynamics; the frames come back through onFrame,
+//                           and every moment of the run, drawn or not, through onFilm.
 //   relax(command, data)    starts or stops the editor's relaxation; its frames come back
 //                           through onRelax.
 //   relaxMolecule(molecule) takes a molecule to its minimum without showing it. Resolves with
@@ -45,6 +46,7 @@ export function createEngineClient() {
 
   const client = {
     onFrame: null,
+    onFilm: null,
     onRelax: null,
 
     compute(request) {
@@ -232,6 +234,7 @@ export function createEngineClient() {
         break;
       }
       case 'frame': takeFrame(message); break;
+      case 'film': client.onFilm?.(message); break;
       case 'frame-not-pictured': takeFrameNotPictured(message); break;
       // A thread was started: what it computes comes through this port.
       case 'thread-port': message.port.onmessage = takeFromThread; break;

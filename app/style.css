@@ -325,6 +325,21 @@ button[aria-selected="true"],
   color: var(--muted);
 }
 
+/* the fields of a panel that change the world: they stand still while the page looks back */
+.popover fieldset {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: none;
+}
+
+.popover fieldset:disabled {
+  opacity: .45;
+}
+
 /* the small settings of a layer stand under it, moved in */
 .popover .row.under {
   padding-left: 22px;
@@ -463,6 +478,9 @@ button[aria-selected="true"],
   padding: 0 16px;
   background: var(--panel);
   border-bottom: 1px solid var(--line);
+  cursor: pointer;
+  touch-action: none;
+  user-select: none;
 }
 
 .film-inside {
@@ -524,6 +542,46 @@ button[aria-selected="true"],
 
 .film-cursor-text.at-the-end {
   transform: translateX(-100%);
+}
+
+.film-cursor-text.in-between {
+  transform: translateX(-50%);
+}
+
+/* what happened at a moment: a white diamond on the strip, or a box with their count */
+.film-event {
+  position: absolute;
+  top: 24px;
+  width: 10px;
+  height: 10px;
+  padding: 0;
+  background: #ffffff;
+  border: 2px solid var(--panel);
+  border-radius: 0;
+  box-sizing: content-box;
+  transform: translateX(-50%) rotate(45deg);
+}
+
+.film-event.several {
+  top: 20px;
+  width: auto;
+  min-width: 10px;
+  height: 14px;
+  padding: 0 4px;
+  border-radius: 5px;
+  color: var(--panel);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 14px;
+  transform: translateX(-50%);
+}
+
+.film-event-label {
+  position: absolute;
+  top: 3px;
+  font-size: 12px;
+  white-space: nowrap;
+  pointer-events: none;
 }
 
 /* ---- under the film: the left panel, the scene with the records, the right column */
@@ -651,6 +709,32 @@ main {
   gap: 4px;
 }
 
+/* while the page looks back: which moment is looked at, where the world stands, the way back */
+#past-banner {
+  position: absolute;
+  left: 50%;
+  top: 10px;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: calc(100% - 120px);
+  padding: 6px 6px 6px 12px;
+  background: var(--panel);
+  border: 1px solid var(--agent);
+  border-radius: 9px;
+  transform: translateX(-50%);
+}
+
+#past-banner button {
+  flex: none;
+  height: 28px;
+  white-space: nowrap;
+  background: var(--accent-bg);
+  border-color: var(--accent-line);
+  color: var(--accent);
+}
+
 /* the line of the scene: a hint, what is being calculated, what went wrong */
 #status {
   position: absolute;
@@ -664,6 +748,15 @@ main {
 
 #status.error {
   color: var(--danger);
+}
+
+/* while the page looks back, the hint gives way to the line of the past; an error stands under it */
+.stage.looking-back #status {
+  top: 64px;
+}
+
+.stage.looking-back #status:not(.error) {
+  display: none;
 }
 
 .legend {

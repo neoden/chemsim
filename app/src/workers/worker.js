@@ -28,16 +28,22 @@
 //        stop (run): { for_fs }: the run stops after this much time of the world.
 //        n (step): how many steps. byAgent: an agent asked, through the page (see below).
 //   { type: 'md', cmd: 'stop', session }                   the world is let go of
-//   { type: 'md', cmd: 'set', session, params?, etemp?, solvent?, speed?, unpaired?, wall? }
+//   { type: 'md', cmd: 'set', session, params?, etemp?, solvent?, speed?, unpaired?, wall?, pictures?, frame? }
+//        pictures: false while the page looks at a past moment of its film and does not draw
+//        the world as it is now: the frames then go out without orbitals. frame: true asks
+//        for a frame of the world as it stands (with pictures: true, when the page comes back).
 //   { type: 'md', cmd: 'shift', session, atoms, by }       a molecule moved by hand: by a vector, bohr
 //   { type: 'md', cmd: 'turn', session, atoms, turns }     and turned about its centroid: [[axis, angle in rad], ...]
 //   { type: 'md', cmd: 'drop', session, keep }             the atoms that are not in `keep` leave the world
 //   { type: 'api', id, session, method, arguments, glideMs? }
 //        a method of the engine called by an agent in the page (window.chemsim, agent.js);
 //        answered with { type: 'api', id, reply, page? }
-//   { type: 'compute', id, numbers, positions, charge, etemp, solvent, unpaired }
+//   { type: 'compute', id, numbers, positions, charge, etemp, solvent, unpaired, calculator? }
 //        the picture of a molecule at rest: ordered from the thread of pictures, which
 //        answers the page itself. If several pile up, only the newest is computed.
+//        calculator: the one to compute it with, as a frame of the engine names it (a moment
+//        of the film is computed with the calculator of its frame); without it, the
+//        calculator of a molecule at rest, from etemp and solvent.
 //   { type: 'relax', cmd: 'start', number, session, numbers, positions, charge, etemp, solvent, unpaired }
 //        the editor's "Relax": ordered from the thread of relaxations as one that is shown.
 //        The editor has one: a new one takes the place of the one before.
@@ -58,6 +64,20 @@
 //   { type: 'frame-not-pictured', number, shown }
 // fragmentOf: for every atom the number of the fragment the engine reads it in now.
 // restarted: the engine's event `electrons-restarted`, when it happened since the last frame.
+//
+// The film out, to the page: the moments of the run, whether or not a frame was drawn of
+// them. Every frame that goes to the page is a moment; the steps between two frames are
+// moments too while the run keeps its pace with time to spare (see "the film" below).
+//   { type: 'film', session, anew, frames, events }
+// frames: the moments since the last message, in their order:
+//   { step, time (fs), epot, ekin, etot (hartree), temperature (K), positions (bohr, flat, of
+//     every atom the world has had), head?, fragmentOf? }
+// head: { ids, numbers, present, charge, unpaired, calculator } as the engine's `frame` has
+// them; fragmentOf: as in a frame, for the atoms that are present. Both are sent with the
+// first moment and with a moment at which they have changed, and hold until the next.
+// A moment with the step of the one before takes its place: the world was changed while
+// time stood. anew: the world is another one, and what the page has of the film is void.
+// events: what the engine's `run` reported since the last message, as it reports them.
 // stopped: why a run that was going came to stand; reply: what the engine's `run` answered
 // for the whole of it. kept: the page's places of the atoms that stayed after a `drop`.
 // scene: the atoms of the world, when an agent added or removed some.
@@ -283,6 +303,108 @@ function toPage(meta, molecule = null) {
   engine.orderPicture('of_the_run', number, ofTheMolecule, calculator, FROM_SCRATCH);
 }
 
+// ---- the film
+// The page keeps the moments of the run to look back at (film.js there). A moment is what
+// the engine's `frame` answers, so that the page can compute by itself what it draws of it,
+// with the energies and the temperature the engine measures there. The moments are
+// gathered here and go to the page with the next frame.
+//
+// Writing a moment must not slow the run. What a frame reads from the engine anyway is
+// its moment at no cost, so every frame that goes to the page is on the film. Reading a
+// moment after a step that no frame follows takes about as long as a small molecule's
+// step itself: it is done only while the run is held back by its pace and not by the
+// calculation, when the time is there and would be slept away (paceLoop). So a run that
+// is watched has its steps on the film, all but a few after a tick that came late, and a
+// run at full speed has the moments of its frames.
+
+// A running mean of a time that is measured again and again, ms.
+function meanWith(mean, measured) {
+  return mean === 0 ? measured : 0.8 * mean + 0.2 * measured;
+}
+
+function newFilm() {
+  return {
+    // the moments and the events not yet sent
+    frames: [],
+    events: [],
+    // the world is another one than the film sent so far was of
+    anew: true,
+    // the world has moved on since the last moment was put on the film
+    owed: false,
+    // how long a step takes, and reading the moment after it, ms: measured as the run goes
+    msPerStep: 0,
+    msPerMoment: 0,
+    // the fragments have to be read again: a bond formed or broke
+    fragmentsOwed: true,
+    // what the page has of the head and of the fragments, as text, to tell a change by
+    headText: null,
+    fragmentsText: null,
+  };
+}
+
+// Puts the world as it stands on the film. frame, numbers, fragmentOf: the engine's frame,
+// what was measured at it and the fragments of its atoms, when the caller has read them.
+function putOnFilm(frame = must(PERSON, 'frame'), numbers = measured(frame), fragmentOf = null) {
+  const film = run.film;
+  const moment = {
+    step: numbers.steps,
+    time: numbers.time,
+    epot: numbers.epot,
+    ekin: numbers.ekin,
+    etot: numbers.etot,
+    temperature: numbers.temperature,
+    positions: Float64Array.from(inBohr(frame.positions).flat()),
+  };
+
+  const head = {
+    ids: frame.ids,
+    numbers: frame.numbers,
+    present: frame.present,
+    charge: frame.charge,
+    unpaired: frame.unpaired,
+    calculator: frame.calculator,
+  };
+  const headText = JSON.stringify(head);
+  if (headText !== film.headText) {
+    film.headText = headText;
+    film.fragmentsOwed = true;
+    moment.head = head;
+  }
+
+  if (fragmentOf || film.fragmentsOwed) {
+    const fragments = fragmentOf ?? fragmentOfEach(presentAtoms(frame).ids);
+    const fragmentsText = fragments.join(' ');
+    if (fragmentsText !== film.fragmentsText) {
+      film.fragmentsText = fragmentsText;
+      moment.fragmentOf = fragments;
+    }
+    film.fragmentsOwed = false;
+  }
+
+  film.frames.push(moment);
+  film.owed = false;
+}
+
+// What the engine reported of a run: kept for the page, which marks the film with it.
+function noteEvents(events) {
+  const film = run.film;
+  for (const event of events) {
+    film.events.push(event);
+    if (event.type === 'bond-formed' || event.type === 'bond-broken') film.fragmentsOwed = true;
+  }
+}
+
+// Sends the page what was gathered of the film.
+function sendFilm() {
+  const film = run.film;
+  if (film.owed) putOnFilm();
+  if (!film.frames.length && !film.events.length) return;
+  postMessage({ type: 'film', session: run.session, anew: film.anew, frames: film.frames, events: film.events });
+  film.frames = [];
+  film.events = [];
+  film.anew = false;
+}
+
 // ---- from the page's scene to a scenario of the engine
 
 function wallOf(wall) {
@@ -428,14 +550,19 @@ function moleculeOf(frame, atoms, positions = atoms.positions) {
 function sendFrame(extra = {}) {
   const frame = must(PERSON, 'frame');
   const atoms = presentAtoms(frame);
+  const numbers = measured(frame);
+  const fragmentOf = fragmentOfEach(atoms.ids);
+  // The moment of this frame is the last of the film: what was read for the frame serves both.
+  putOnFilm(frame, numbers, fragmentOf);
+  sendFilm();
   const meta = {
     type: 'md-frame',
     session: run.session,
     seq: run.seq,
     running: run.running,
-    ...measured(frame),
+    ...numbers,
     positions: atoms.positions,
-    fragmentOf: fragmentOfEach(atoms.ids),
+    fragmentOf,
     rate: run.rate,
     ...extra,
   };
@@ -448,13 +575,15 @@ function sendFrame(extra = {}) {
     meta.scene = sceneNow();
     run.sceneChanged = false;
   }
-  toPage(meta, moleculeOf(frame, atoms));
+  // Without pictures (the page looks at a past moment) the frame goes out as it is.
+  toPage(meta, run.pictures ? moleculeOf(frame, atoms) : null);
 }
 
 // The run cannot go on: the page is told why. `converged` false: it was the electrons that
 // did not converge, which the page explains to the person.
 function sendFailure(error, converged = true, extra = {}) {
   run.running = false;
+  sendFilm();
   toPage({ type: 'md-frame', session: run.session, seq: run.seq, running: false, error, converged, ...extra });
 }
 
@@ -483,6 +612,8 @@ async function startWorld(message) {
     thermostatsStarted: 1,
     sceneChanged: false,
     restarted: null,
+    film: newFilm(),
+    pictures: true,
   };
   must(PERSON, 'start', { scenario: scenarioOf(message, thermostatSeed(seed, 0)) });
   // The thermal velocities come from a stream of their own.
@@ -519,6 +650,8 @@ function takeOneStep() {
     return { why: 'refused', error: reply.error };
   }
   run.whole = joined(run.whole, reply);
+  run.film.owed = true;
+  noteEvents(reply.events);
   // The engine found the electrons on another solution and started them again: the person
   // is told with the next frame.
   const restarted = reply.events.find((event) => event.type === 'electrons-restarted');
@@ -588,12 +721,30 @@ async function paceLoop() {
     lastTick = tickStart;
 
     const wanted = Math.floor(owed);
+    const film = current.film;
+    const timeOfTheTick = TICK - 4;
+    // A step goes on the film when reading its moment takes nothing from the run: the run
+    // is held back by its pace, and the steps this tick still owes fit into it all the same.
+    const hasTimeForAMoment = () => {
+      if (current.speed <= 0) return false;
+      const spent = performance.now() - tickStart;
+      const stepsLeft = wanted - taken;
+      return spent + film.msPerMoment + stepsLeft * film.msPerStep < timeOfTheTick;
+    };
     let taken = 0;
     let ended = null;
     while (taken < wanted && !ended) {
+      // The moment the step before has left, before the world moves on.
+      if (film.owed && hasTimeForAMoment()) {
+        const readFrom = performance.now();
+        putOnFilm();
+        film.msPerMoment = meanWith(film.msPerMoment, performance.now() - readFrom);
+      }
+      const stepFrom = performance.now();
       ended = takeOneStep();
+      film.msPerStep = meanWith(film.msPerStep, performance.now() - stepFrom);
       if (!ended || ended.why !== 'refused') taken++;
-      const outOfTime = performance.now() - tickStart > TICK - 4;
+      const outOfTime = performance.now() - tickStart > timeOfTheTick;
       if (outOfTime) break;
     }
     if (run !== current) break;
@@ -652,6 +803,10 @@ function takeSteps(count) {
 // written into the action.
 function applySettings(message) {
   if (message.speed !== undefined) run.speed = message.speed;
+  if (message.pictures !== undefined) run.pictures = message.pictures;
+  // The world as it stands, for a page that has come back to it; a run that is going sends
+  // its frames anyway.
+  if (message.frame && !run.running) sendFrame();
 
   const change = {};
   if (message.params) {
@@ -806,7 +961,7 @@ async function glide(before, resolved, glideMs) {
   const moves = resolved.filter((action) => (
     action.action === 'translate' || action.action === 'rotate' || (action.action === 'set_state' && action.positions)
   ));
-  if (!moves.length || !glideMs) return;
+  if (!moves.length || !glideMs || !run.pictures) return;
 
   const frame = must(PERSON, 'frame');
   const numbers = measured(frame);
@@ -870,6 +1025,8 @@ function startByAgent(methodArguments) {
   run.stop = null;
   run.whole = null;
   run.sceneChanged = true;
+  // The film of the world before is not the film of this one.
+  run.film = newFilm();
   readTimeStep();
   sendFrame();
   return { reply, page: pageState(true) };
@@ -956,7 +1113,8 @@ function moleculeAtRest(request) {
 
 async function orderPictureAtRest(message) {
   const module = await loadedEngine();
-  module.orderPicture('at_rest', message.id, moleculeAtRest(message), calculatorAtRest(message), FROM_SCRATCH);
+  const calculator = message.calculator ?? calculatorAtRest(message);
+  module.orderPicture('at_rest', message.id, moleculeAtRest(message), calculator, FROM_SCRATCH);
 }
 
 // The number of the editor's relaxation that was ordered last.

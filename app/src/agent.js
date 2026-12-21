@@ -52,7 +52,8 @@ const isRefusal = (reply) => typeof reply?.error === 'string';
 // as the page has it), view (the page's view, view.js), engine (the client of the workers),
 // canvas, edit (the editor), mdStart, mdCommand, refreshMd (the run and its controls),
 // redraw() (the picture has to be drawn again), library() (the molecules the page has),
-// pretty(formula) (a composition as people write it).
+// pretty(formula) (a composition as people write it), lookingBack() (the person looks at a
+// past moment of the film).
 // Returns api (window.chemsim), and what the page tells the agent or asks of it: wake(frame)
 // after every frame of the run (null when the run ends), releaseCamera(now), personTook()
 // when the person turns or zooms, cameraTick(time) every animation frame (true if the camera
@@ -186,6 +187,7 @@ export function createAgent(page) {
     feed,
     caption,
     pace,
+    lookingBack: page.lookingBack,
   });
 
   // ---- the page follows what an agent changed

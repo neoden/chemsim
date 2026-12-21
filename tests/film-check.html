@@ -1,0 +1,269 @@
+<!doctype html><meta charset="utf-8"><title>film check</title>
+<style>body{margin:0;background:#222}iframe{border:0;display:block}</style>
+<iframe id="app" width="1100" height="720"></iframe>
+<script type="module">
+// The film: a run that is watched has every step on it, a run at full speed the moments of
+// its frames; a past moment can be looked at with the numbers it had, the world changes
+// only at now, and the way back to now.
+// The run is the one the mock-up of the page was drawn from: borane and ammonia, seed 7,
+// ammonia pushed at borane with 5 kcal/mol, 400 fs. The bond forms at 199.5 fs.
+
+const report = (name, body) => fetch('/__report/' + name, { method: 'POST', body });
+const appFrame = document.getElementById('app');
+const out = { ok: true, checks: [] };
+
+function note(text, good) {
+  out.checks.push(`${good ? 'ok   ' : 'WRONG'} ${text}`);
+  if (!good) out.ok = false;
+}
+
+const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+
+async function until(condition, milliseconds = 30000) {
+  const startedAt = performance.now();
+  while (!condition()) {
+    if (performance.now() - startedAt > milliseconds) return false;
+    await sleep(20);
+  }
+  return true;
+}
+
+async function openApp(query) {
+  const loaded = new Promise((resolve) => appFrame.addEventListener('load', resolve, { once: true }));
+  appFrame.src = '/app/index.html?wobble=0&' + query;
+  await loaded;
+  const appWindow = appFrame.contentWindow;
+  while (!appWindow.chemsim) await sleep(20);
+  await appWindow.chemsim.ready;
+  return appWindow;
+}
+
+const femtoseconds = (amount) => ({ unit: 'fs', amount });
+// A speed at which the run is held back by its pace: there is time to film every step.
+const WATCHED = { speed: { unit: 'fs_per_s', amount: 100 } };
+const BOHR_IN_ANGSTROM = 0.529177210903;
+
+try {
+  const appWindow = await openApp('mol=bh3&second=nh3&seed=7');
+  const page = appWindow.document;
+  const chemsim = appWindow.chemsim;
+  const state = chemsim.state;
+  const film = chemsim.film;
+  const view = chemsim.pageView;
+  const $ = (id) => page.getElementById(id);
+
+  // Looks at a moment of the film and waits until it is on the screen.
+  async function lookAt(number) {
+    chemsim.lookAt(number);
+    return until(() => chemsim.past()?.drawn?.moment === film.moment(number), 10000);
+  }
+  const distance = (positions, first, second) => Math.hypot(
+    positions[3 * first] - positions[3 * second],
+    positions[3 * first + 1] - positions[3 * second + 1],
+    positions[3 * first + 2] - positions[3 * second + 2],
+  ) * BOHR_IN_ANGSTROM;
+  const BORON = 0;
+  const NITROGEN = 4;
+
+  // ---- the run of the mock-up, at a speed one can watch
+  page.querySelector('#agent-pace [data-v="fast"]').click();
+  await chemsim.act({ do: { action: 'push', what: { fragment_of: 'N1' }, toward: { fragment_of: 'B1' }, energy: { unit: 'kcal_mol', amount: 5 } } });
+  await chemsim.run({ for: femtoseconds(400) }, { wait_s: 120, ...WATCHED });
+  await until(() => state.md.time === 400 && !state.md.running && state.result);
+  await sleep(300);
+
+  const first = film.moment(0);
+  const last = film.last();
+  // A moment is read only when the run has the time for it: after a tick that came late a
+  // few steps go without. The widest gap between two moments, in steps:
+  let widestGap = 0;
+  for (let number = 1; number < film.count(); number += 1) {
+    widestGap = Math.max(widestGap, film.moment(number).step - film.moment(number - 1).step);
+  }
+  const momentsOfTheRun = film.count();
+  note(`the film of a run that is watched has its steps, all or nearly: ${momentsOfTheRun} moments for 800 steps from ${first.time} fs to ${last.time} fs (the widest gap ${widestGap} steps), while ${state.frames} frames were drawn`,
+    momentsOfTheRun > 780 && momentsOfTheRun <= 801 && widestGap <= 15 && first.time === 0 && last.time === 400 && state.frames < 600);
+  note('a moment holds what its picture is computed from: the atoms, the charge, the spin, the calculator',
+    first.head.ids.join(' ') === 'B1 H1 H2 H3 N1 H4 H5 H6' && first.head.present.every((isPresent) => isPresent)
+    && first.head.charge === 0 && first.head.unpaired === 0 && first.head.calculator.name === 'GFN2-xTB' && first.positions.length === 24);
+  note('the moments between two changes share one head', film.moment(1).head === first.head && last.head === first.head);
+
+  const events = film.events().filter((event) => event.type === 'bond-formed' || event.type === 'bond-broken');
+  const marks = [...page.querySelectorAll('.film-event')].filter((mark) => !mark.hidden);
+  const labels = [...page.querySelectorAll('.film-event-label')].filter((label) => !label.hidden);
+  note(`the engine's word that a bond formed has reached the page: ${events.map((event) => `${event.type} ${event.atoms.join('-')} at ${event.at.time.amount} fs`).join(', ')}`,
+    events.length === 1 && events[0].type === 'bond-formed' && events[0].at.time.amount === 199.5);
+  note(`and stands on the strip as a mark: "${labels[0]?.textContent}", hint "${marks[0]?.title}"`,
+    marks.length === 1 && labels[0]?.textContent === 'Bond B1–N1 formed' && marks[0].title === '199.5 fs: Bond B1–N1 formed'
+    && Math.abs(parseFloat(marks[0].style.left) - 100 * 199.5 / 400) < 0.01);
+  note('at now nothing of the frame speaks of the past',
+    chemsim.past() === null && $('past-banner').hidden && $('time-now').textContent === '400.0 fs' && $('scene-state').textContent === 'now: BH₃NH₃'
+    && page.querySelector('.film-cursor-text').textContent === '400.0 fs · now' && !$('film-back').disabled && !$('md-reset').disabled);
+
+  // ---- a past moment
+  const worldNow = state.molecule;
+  const electronsNow = state.result;
+  const at30 = film.nearest(30);
+  const shownIn = await lookAt(at30);
+  const moment = film.moment(at30);
+  const shown = chemsim.shown();
+  note(`looking at 30 fs: the moment is on the screen, ${distance(shown.molecule.positions, BORON, NITROGEN).toFixed(2)} A between B and N (now ${distance(worldNow.positions, BORON, NITROGEN).toFixed(2)} A)`,
+    shownIn && Math.abs(moment.time - 30) <= 1 && distance(shown.molecule.positions, BORON, NITROGEN) > 3 && distance(worldNow.positions, BORON, NITROGEN) < 2.2);
+  note(`its electrons are computed again from the moment alone and give the energy the run had there (${shown.result.energy.toFixed(7)} against ${moment.epot.toFixed(7)} Eh)`,
+    Math.abs(shown.result.energy - moment.epot) < 1e-5);
+  note('the world as it is now is left as it was', state.molecule === worldNow && state.result === electronsNow && state.md.time === 400);
+  const timeOf = (one) => `${one.time.toFixed(1)} fs`;
+  note(`the top bar speaks of the moment: "${$('time-now').textContent}", "${$('scene-state').textContent}"`,
+    $('time-now').textContent === timeOf(moment) && $('scene-state').textContent === `at ${timeOf(moment)}: BH₃ + NH₃`);
+  const lineOfThePast = $('past-banner').textContent.replace(/\s+/g, ' ').trim();
+  note(`a line over the scene says where the world stands: "${lineOfThePast}"`,
+    !$('past-banner').hidden && lineOfThePast.startsWith(`You are looking at ${timeOf(moment)}. The world stands at 400.0 fs.`));
+  const summary = $('info').textContent;
+  note(`the summary has what was measured at the moment: "${summary.slice(0, 48)}…"`,
+    summary.includes(`Time${timeOf(moment)}`) && summary.includes(`Temperature${moment.temperature.toFixed(0)} K`) && summary.includes(moment.epot.toFixed(5).replace('-', '−')));
+  const cursorText = page.querySelector('.film-cursor-text');
+  note(`the strip is filled up to the moment (${page.querySelector('.film-played').style.width}), which is written under it: "${cursorText.textContent}"`,
+    cursorText.textContent === timeOf(moment) && Math.abs(parseFloat(page.querySelector('.film-played').style.width) - 100 * moment.time / 400) < 0.001);
+  note('the level drawn is one the moment has', view.orbital >= 0 && view.orbital < shown.result.nmo
+    && page.querySelector('#levels [aria-pressed="true"]')?.dataset.orbital === String(view.orbital));
+
+  // ---- the world changes only at now
+  note('what changes the world stands still and says why: reset, the Carry tool, the editor, the settings of the run, the lists of molecules',
+    $('md-reset').disabled && $('tool-carry').disabled && $('edit-open').disabled && $('run-settings-world').disabled && $('scene-fields').disabled
+    && /only at now/.test($('md-reset').title) && /only at now/.test($('tool-carry').title) && !$('run-settings-kept').hidden);
+  note('looking is free: the speed, the layers, the levels', !$('md-speed').disabled && !$('body').disabled && !$('md-run').disabled);
+
+  // ---- along the film
+  $('film-back').click();
+  await until(() => chemsim.past().drawn?.moment === film.moment(at30 - 1));
+  note(`"one moment back" looks at the moment before: ${$('time-now').textContent}`, chemsim.past().number === at30 - 1 && $('time-now').textContent === timeOf(film.moment(at30 - 1)));
+  $('md-step').click();
+  await until(() => chemsim.past().drawn?.moment === film.moment(at30));
+  note(`"one step forward" looks at the next one, and the world does not move: ${$('time-now').textContent}, the world at ${state.md.time} fs`,
+    chemsim.past().number === at30 && state.md.time === 400 && film.count() === momentsOfTheRun);
+  $('film').focus();
+  $('film').dispatchEvent(new appWindow.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+  await until(() => chemsim.past().drawn?.moment === film.moment(at30 + 1));
+  note('so does the right arrow on the strip', chemsim.past().number === at30 + 1);
+
+  // a press on the strip looks at the moment under the pointer
+  const strip = page.querySelector('.film-inside').getBoundingClientRect();
+  const pointerAt = (share) => ({ clientX: strip.left + share * strip.width, clientY: strip.top + 28, pointerId: 1, button: 0, bubbles: true });
+  $('film').dispatchEvent(new appWindow.PointerEvent('pointerdown', pointerAt(0.25)));
+  $('film').dispatchEvent(new appWindow.PointerEvent('pointermove', pointerAt(0.75)));
+  $('film').dispatchEvent(new appWindow.PointerEvent('pointerup', pointerAt(0.75)));
+  await until(() => chemsim.past()?.drawn?.moment === film.moment(chemsim.past().number));
+  note(`a press on the strip and a drag along it look at the moment under the pointer: ${$('time-now').textContent}`,
+    Math.abs(chemsim.past().moment.time - 300) <= 4);
+
+  // the mark of the event
+  marks[0].click();
+  const atTheBond = film.nearest(199.5);
+  await until(() => chemsim.past()?.drawn?.moment === film.moment(atTheBond));
+  note(`the mark of the bond looks at the moment nearest to it: ${$('time-now').textContent}`, Math.abs(film.moment(atTheBond).time - 199.5) <= 4);
+  // The first moment at which the bond is there, and the one before it.
+  let bonded = 0;
+  while (film.moment(bonded).time < 199.5) bonded += 1;
+  await lookAt(bonded);
+  const oneMolecule = $('scene-state').textContent;
+  await lookAt(bonded - 1);
+  const twoMolecules = $('scene-state').textContent;
+  note(`from the bond on the two are one molecule ("${oneMolecule}"), a moment earlier two ("${twoMolecules}")`,
+    oneMolecule === `at ${timeOf(film.moment(bonded))}: BH₃NH₃` && twoMolecules === `at ${timeOf(film.moment(bonded - 1))}: BH₃ + NH₃`);
+
+  $('film-start').click();
+  await until(() => chemsim.past()?.drawn?.moment === film.moment(0));
+  note('"to the start of the film" looks at its first moment, from where there is no way further back',
+    $('time-now').textContent === '0.0 fs' && $('film-start').disabled && $('film-back').disabled);
+  await report('film-past.png', chemsim.snapshot());
+
+  // ---- back to now
+  $('past-back').click();
+  await sleep(200);
+  note('"Back to now" shows the world as it is, and everything works again',
+    chemsim.past() === null && $('past-banner').hidden && chemsim.shown().molecule === state.molecule && chemsim.shown().result === state.result
+    && $('time-now').textContent === '400.0 fs' && !$('md-reset').disabled && !$('tool-carry').disabled && !$('run-settings-world').disabled
+    && $('md-reset').title.startsWith('Reset'));
+
+  // ---- a world changed while time stands takes the place of its moment
+  const countBefore = film.count();
+  const nitrogenBefore = Array.from(film.last().positions.slice(3 * NITROGEN, 3 * NITROGEN + 3));
+  const moved = await chemsim.act({ do: { action: 'translate', atoms: ['B1', 'H1', 'H2', 'H3', 'N1', 'H4', 'H5', 'H6'], by: { unit: 'A', amount: [0, 0.4, 0] } } });
+  await sleep(300);
+  const nitrogenAfter = Array.from(film.last().positions.slice(3 * NITROGEN, 3 * NITROGEN + 3));
+  note(`an action while time stands changes the last moment and adds none (${film.count()} moments, N moved ${((nitrogenAfter[1] - nitrogenBefore[1]) * BOHR_IN_ANGSTROM).toFixed(2)} A${moved.error ? `; refused: ${moved.error}` : ''})`,
+    film.count() === countBefore && Math.abs((nitrogenAfter[1] - nitrogenBefore[1]) * BOHR_IN_ANGSTROM - 0.4) < 1e-6);
+
+  // ---- letting time go from the past: back to now, and on
+  $('md-speed').value = 100;
+  $('md-speed').dispatchEvent(new appWindow.Event('input'));
+  await lookAt(film.nearest(100));
+  $('md-run').click();
+  await until(() => state.md.time > 430);
+  note(`the button that lets time go comes back to now and goes on from there (${state.md.time} fs)`, chemsim.past() === null && state.md.running && film.last().time > 430);
+  // At full speed nothing is read from the engine for the film alone: it has the moments of the frames.
+  await until(() => state.md.time > 700);
+  const stepsAtFullSpeed = film.last().step - 800;
+  const momentsAtFullSpeed = film.count() - momentsOfTheRun;
+  note(`at full speed the film has the moments of the frames alone, so that the run is not slowed: ${momentsAtFullSpeed} moments for ${stepsAtFullSpeed} steps`,
+    momentsAtFullSpeed > 3 && momentsAtFullSpeed < stepsAtFullSpeed / 3);
+
+  // ---- looking back while the person's own run is going stops it
+  const reached = await lookAt(film.nearest(50));
+  await sleep(400);
+  const stoodAt = state.md.time;
+  await sleep(400);
+  note(`looking back while one's own run goes stops it (it stands at ${stoodAt} fs)`, reached && !state.md.running && state.md.time === stoodAt && film.last().time === stoodAt);
+  $('past-back').click();
+  await until(() => chemsim.past() === null && state.result && chemsim.shown().result === state.result);
+
+  // ---- an agent's run goes on while the person looks back
+  const timeBefore = state.md.time;
+  const agentsRun = chemsim.run({ for: femtoseconds(300) }, { wait_s: 120, speed: { unit: 'fs_per_s', amount: 400 } });
+  await until(() => state.md.running && state.md.time > timeBefore + 20);
+  await lookAt(film.nearest(120));
+  const lookedAt = chemsim.past().drawn.moment;
+  const lookedAtTime = timeOf(lookedAt);
+  const electronsOfTheWorld = state.result;
+  await sleep(500);
+  const during = { running: state.md.running, time: state.md.time, banner: $('past-banner').textContent.replace(/\s+/g, ' ') };
+  await sleep(300);
+  note(`an agent's run goes on while the person looks back: at ${during.time} fs and going, the line says "${during.banner.trim()}"`,
+    during.running && state.md.time > during.time && /The world is at/.test(during.banner));
+  note('the moment looked at stays on the screen, and the world that is not drawn has no pictures computed',
+    chemsim.past().drawn.moment === lookedAt && $('time-now').textContent === lookedAtTime && state.result === electronsOfTheWorld);
+  const refusedLook = await chemsim.look({ yaw: { unit: 'deg', amount: 10 } });
+  const viewSaid = await chemsim.view();
+  note(`the view of the past is the person's own: the agent's look is refused ("${String(refusedLook.error).slice(0, 62)}…")`,
+    /past moment/.test(refusedLook.error) && refusedLook.consequence === 'not_now' && viewSaid.agent_may_move === false);
+  await agentsRun;
+  await until(() => !state.md.running);
+  $('past-back').click();
+  const cameBack = await until(() => state.result !== electronsOfTheWorld && state.md.time === film.last().time, 10000);
+  await sleep(200);
+  note(`back at now the world is drawn as it stands (${state.md.time} fs), with electrons computed for it`,
+    cameBack && chemsim.past() === null && chemsim.shown().result === state.result && Math.abs(state.result.energy - state.md.epot) < 1e-5);
+  await report('film-now.png', chemsim.snapshot());
+
+  // ---- reset: the film is of the run that is over
+  $('md-reset').click();
+  await until(() => !state.md);
+  await sleep(200);
+  note('"Reset" takes the film with the run', film.count() === 0 && page.querySelector('.film-cursor-text').hidden
+    && [...page.querySelectorAll('.film-event')].every((mark) => mark.hidden) && $('film-back').disabled);
+
+  // ---- a film that is looked at when the run is reset
+  $('md-run').click();
+  await until(() => state.md?.time > 20);
+  await lookAt(film.nearest(5));
+  chemsim.md.reset();
+  await until(() => !state.md && state.result);
+  await sleep(200);
+  note('a reset from elsewhere while the page looks back leaves nothing of the past on it',
+    chemsim.past() === null && $('past-banner').hidden && !$('tool-carry').disabled && $('time-now').textContent === '0.0 fs');
+} catch (error) {
+  out.ok = false;
+  out.error = String(error.stack || error);
+}
+await report('done.json', JSON.stringify(out, null, 1));
+</script>

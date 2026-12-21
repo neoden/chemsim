@@ -15,7 +15,8 @@ const sliderFromSpeed = (fs) => (fs <= 0 ? 100 : Math.round(100 * Math.log10(fs 
 // controls do: toggle() (start or pause), step(), reset(), set(key, value) for a setting of
 // state.settings, wall(on), wallRadius(angstrom), unpaired(n), wallRadiusNow() (bohr, for the
 // field).
-// refresh() after the run or its settings change; chart(history) with every frame.
+// refresh() after the run or its settings change; chart(history, lookedAt) with every frame,
+// and when the moment that is looked at changes (lookedAt: its time, fs, or null for now).
 export function createDynamicsPanel({ state, run }) {
   const $ = (id) => document.getElementById(id);
   // the media a scene can be in: vacuum first, then the solvents
@@ -80,6 +81,6 @@ export function createDynamicsPanel({ state, run }) {
 
   return {
     refresh,
-    chart: (history) => drawEnergy($('md-chart'), history),
+    chart: (history, lookedAt = null) => drawEnergy($('md-chart'), history, lookedAt),
   };
 }

@@ -6,9 +6,9 @@ import { buildScene, translated, rotated, fragments, readingOf, marksOfTwo, comp
 import { createEditMode, savedMolecules } from './editmode.js';
 import { createView, viewFromUrl, espFull } from './view.js';
 import { EXPERIMENTS } from './experiments.js';
-import { fixSigns, frontier, firstShown, overlapMatrix, followOrbitals } from './orbitals.js';
+import { fixSigns, frontier, firstShown, overlapMatrix, followOrbitals, shareOfLevel } from './orbitals.js';
 import { chargeSites, potentialScale } from './esp.js';
-import { BOHR_ANGSTROM, HARTREE_EV, NUMBERS, VALENCE } from '../engine/src/units.js';
+import { BOHR_ANGSTROM, HARTREE_EV, NUMBERS, VALENCE, SYMBOLS } from '../engine/src/units.js';
 import { createAgent } from './agent.js';
 import { createRun } from './run.js';
 import { createCanvasInput, local, unproject, atomAt } from './canvas-input.js';
@@ -16,7 +16,9 @@ import { createLevels } from './ui/levels.js';
 import { createInfo } from './ui/info.js';
 import { createLayers } from './ui/layers.js';
 import { createFrame } from './ui/frame.js';
-import { createFilm } from './ui/film.js';
+import { createFilm } from './film.js';
+import { createFilmStrip } from './ui/film-strip.js';
+import { inFemtoseconds } from './quantities.js';
 import { createTools } from './ui/tools.js';
 import { createExperimentTab } from './ui/experiment.js';
 import { timeText } from './ui/format.js';
@@ -154,6 +156,30 @@ function fragmentsNow() {
   return fragments(scene);
 }
 
+// ---- the film, and the moment of it that is looked at
+// The film (film.js) keeps every moment of the run. The page shows either the world as it
+// is now, which is the last moment, or an earlier one: then `past` says which.
+//   number      of the moment in the film
+//   moment      the moment itself: its time is in the top bar and on the strip at once
+//   drawn       what is on the screen of the past, once the electrons of a moment have
+//               been computed: { moment, molecule, result, origin }. Until the first is,
+//               the screen still has the world as it is now. molecule: the atoms of the
+//               moment as a scene of the page, about their own middle; origin: that
+//               middle in the world, bohr.
+//   worldMoved  the world has changed since the page began to look back
+// state.molecule and state.result stay what they are, the world as it is now: whatever
+// acts on the world (the hands, an agent, the run) goes on reading them.
+const film = createFilm();
+let past = null;
+
+const shownMolecule = () => (past?.drawn ? past.drawn.molecule : state.molecule);
+const shownResult = () => (past?.drawn ? past.drawn.result : state.result);
+// The fragments of what is on the screen.
+function fragmentsShown() {
+  if (past?.drawn) return readingOf(past.drawn.moment.fragmentOf);
+  return fragmentsNow();
+}
+
 // The legend of the colours an orbital has where its parts on two fragments overlap: shown
 // while the scene is in two fragments.
 function showLegendOfTwo(reading) {
@@ -215,22 +241,53 @@ async function recompute() {
 // the same scene with the nuclei somewhere else (dynamics, or moved by hand): orbitals keep
 // their identity and sign, the camera stays where it is
 function showMoved(positions, res) {
-  const orbital = followOrbitals(state.result, res, overlapMatrix(res.shells, positions), view.orbital);
+  const before = state.result;
   state.result = res;
   state.molecule = { ...state.molecule, positions };
+  // While the page looks back the world is kept, not drawn.
+  if (past) {
+    past.worldMoved = true;
+    return;
+  }
+  drawShown(before);
+  window.chemsim?.onShown?.(); // lets the checks look at every frame
+}
+
+// A level followed across a jump along the film counts as the same level when at least
+// this much of the old one is in it.
+const SAME_LEVEL_AT_LEAST = 0.5;
+
+// Puts what is to be shown on the screen: the nuclei where they are, and the electrons
+// computed there. before: the electrons that were on the screen until now. The level that
+// is drawn is the one most like the level that was drawn of them, and the signs of the
+// levels follow theirs (followOrbitals).
+// isJump: the two are not neighbouring moments of the run but may be far apart on the
+// film. A level can be followed across a jump only while the molecules have not turned or
+// changed much in between; when the level found is not recognisably the old one, the level
+// with the same number is drawn.
+function drawShown(before, isJump = false) {
+  const molecule = shownMolecule();
+  const res = shownResult();
+  const overlap = overlapMatrix(res.shells, molecule.positions);
+  let orbital = followOrbitals(before, res, overlap, view.orbital);
+  const comparable = before && before.nao === res.nao && before.nmo === res.nmo;
+  if (isJump && comparable && shareOfLevel(before, view.orbital, res, orbital, overlap) < SAME_LEVEL_AT_LEAST) {
+    orbital = view.orbital;
+  }
   const md = state.md;
-  const reading = fragmentsNow();
+  const reading = fragmentsShown();
   showLegendOfTwo(reading);
-  renderer.setScene(Float32Array.from(positions), res, {
+  const namesShown = [...labels.children].map((label) => label.textContent).join(' ');
+  if (namesShown !== molecule.elements.join(' ')) buildLabels();
+  renderer.setScene(Float32Array.from(molecule.positions), res, {
     fragments: marksOfTwo(reading), planeRadius: md ? md.planeRadius : renderer.scene.planeRadius, extent: md?.extent,
   });
   renderer.select(orbital);
   setView({ orbital });
   refreshPotential();
-  levels.update(state.result);
+  levels.update(res);
   buildInfo();
   dirty = true;
-  window.chemsim?.onShown?.(); // lets the checks look at every frame
 }
 
 // nuclei placed by hand while nothing is running
@@ -247,6 +304,7 @@ async function recomputeMoved(positions) {
 
 // the summary over the panels (ui/info.js), for the world as it is now
 const compositionNow = () => pretty(composition(state.molecule, fragmentsNow()));
+const compositionShown = () => pretty(composition(shownMolecule(), fragmentsShown()));
 // Writes a text into an element only when it has changed: these are written with every frame.
 function setText(element, text) {
   if (element.textContent !== text) {
@@ -254,21 +312,261 @@ function setText(element, text) {
   }
 }
 
-// What the top bar and the film strip say of the world as it is now: the name of the
-// experiment, what the scene consists of, the time.
-function showTopBar() {
-  const md = state.md;
-  const time = md ? md.time : 0;
-  setText($('scene-title'), state.experiment?.title ?? 'Untitled experiment');
-  setText($('scene-state'), `${md ? 'now' : 'not started'}: ${compositionNow()}`);
-  setText($('time-now'), timeText(time));
-  film.show(md ? time : null);
+// What happened in the run, for the marks of the film strip: [{ time (fs), text }]. Made
+// from the events of the film when they arrive.
+let eventsOnTheStrip = [];
+
+function readEventsOfTheFilm() {
+  eventsOnTheStrip = [];
+  for (const event of film.events()) {
+    const formed = event.type === 'bond-formed';
+    if (!formed && event.type !== 'bond-broken') continue;
+    // In one order always, so that a bond has one name when it forms and when it breaks.
+    const atoms = [...event.atoms].sort();
+    eventsOnTheStrip.push({
+      time: inFemtoseconds(event.at.time),
+      text: `Bond ${atoms[0]}–${atoms[1]} ${formed ? 'formed' : 'broke'}`,
+    });
+  }
 }
 
+// The film strip: the length of the film, the moment that is looked at, the events.
+function showFilmStrip() {
+  const last = film.last();
+  if (!state.md || !last) {
+    filmStrip.show(null);
+    return;
+  }
+  filmStrip.show({
+    from: film.moment(0).time,
+    to: last.time,
+    time: past ? past.moment.time : last.time,
+    isNow: !past,
+    events: eventsOnTheStrip,
+  });
+}
+
+// What the top bar and the film strip say: the name of the experiment, what the scene
+// consists of, the time. While the page looks back, they speak of the moment looked at,
+// and a line over the scene says where the world stands.
+function showTopBar() {
+  const md = state.md;
+  let time = md ? md.time : 0;
+  let when = md ? 'now' : 'not started';
+  if (past) {
+    time = past.moment.time;
+    when = `at ${timeText(time)}`;
+    setText($('past-looked-at'), timeText(time));
+    setText($('past-now'), `The world ${md.running ? 'is at' : 'stands at'} ${timeText(md.time)}.`);
+  }
+  setText($('scene-title'), state.experiment?.title ?? 'Untitled experiment');
+  setText($('scene-state'), `${when}: ${compositionShown()}`);
+  setText($('time-now'), timeText(time));
+  // There is an earlier moment to go to.
+  const canGoBack = film.count() > 1 && (!past || past.number > 0);
+  $('film-start').disabled = !canGoBack;
+  $('film-back').disabled = !canGoBack;
+  showFilmStrip();
+}
+
+// The summary of what is on the screen. Of a past moment: what was measured at it.
 const buildInfo = () => {
-  info.show({ result: state.result, md: state.md, formula: compositionNow(), unpaired: state.unpaired, solvent: state.settings.solvent });
+  const drawn = past?.drawn;
+  if (drawn) {
+    const moment = drawn.moment;
+    const measured = { time: moment.time, temperature: moment.temperature, epot: moment.epot, ekin: moment.ekin, etot: moment.etot, running: false, rate: 0 };
+    const solvent = moment.head.calculator.settings.solvent ?? null;
+    info.show({ result: drawn.result, md: measured, formula: compositionShown(), unpaired: moment.head.unpaired, solvent });
+  } else {
+    info.show({ result: state.result, md: state.md, formula: compositionNow(), unpaired: state.unpaired, solvent: state.settings.solvent });
+  }
   showTopBar();
 };
+
+// ---- looking back along the film
+
+const NOW_ONLY = 'The world changes only at now: go back to now';
+
+// A control that changes the world stands still while the page looks back, and says why.
+function keepForNow(element, isKept) {
+  element.disabled = isKept;
+  if (isKept && element.dataset.ownTitle === undefined) {
+    element.dataset.ownTitle = element.title;
+    element.title = NOW_ONLY;
+  }
+  if (!isKept && element.dataset.ownTitle !== undefined) {
+    element.title = element.dataset.ownTitle;
+    delete element.dataset.ownTitle;
+  }
+}
+
+// Everything that changes the world is switched off while the page looks back, and on
+// again when it comes back to now.
+function lockTheWorld(isLocked) {
+  for (const id of ['md-reset', 'tool-carry', 'edit-open']) {
+    keepForNow($(id), isLocked);
+  }
+  // Each holds the fields of its panel that change the world; a line under them says why
+  // they stand still.
+  $('run-settings-world').disabled = isLocked;
+  $('scene-fields').disabled = isLocked;
+  $('run-settings-kept').hidden = !isLocked;
+  $('scene-kept').hidden = !isLocked;
+  $('past-banner').hidden = !isLocked;
+  // The line of the scene gives way to the line of the past, unless it tells of an error.
+  $('stage').classList.toggle('looking-back', isLocked);
+  // "Reset" is also off while there is no run (ui/dynamics.js).
+  if (!isLocked) refreshMd();
+}
+
+// The atoms of a moment of the film as a scene of the page: those that are in the world at
+// it, about their own middle. Answers { molecule, origin }: origin is that middle, bohr.
+function sceneOfMoment(moment) {
+  const head = moment.head;
+  const numbers = [];
+  const places = [];
+  head.present.forEach((isPresent, atom) => {
+    if (!isPresent) return;
+    numbers.push(head.numbers[atom]);
+    places.push(atom);
+  });
+  const origin = [0, 0, 0];
+  for (const atom of places) {
+    for (let axis = 0; axis < 3; axis += 1) {
+      origin[axis] += moment.positions[3 * atom + axis] / places.length;
+    }
+  }
+  const positions = new Float64Array(3 * places.length);
+  places.forEach((atom, place) => {
+    for (let axis = 0; axis < 3; axis += 1) {
+      positions[3 * place + axis] = moment.positions[3 * atom + axis] - origin[axis];
+    }
+  });
+  const valenceElectrons = numbers.reduce((sum, number) => sum + VALENCE[number], 0);
+  const molecule = {
+    ...state.molecule,
+    elements: numbers.map((number) => SYMBOLS[number]),
+    numbers,
+    positions,
+    charge: head.charge,
+    electrons: valenceElectrons - head.charge,
+    unpaired: head.unpaired,
+  };
+  return { molecule, origin };
+}
+
+// The page begins to look back. The person's own run stops, as it does while a molecule is
+// held: one cannot watch two moments at once. A run an agent started goes on. The world
+// as it is now is not drawn any more, so its frames come without their pictures.
+function beginLookingBack() {
+  const md = state.md;
+  if (md.running && !md.byAgent) run.command('pause');
+  past = { number: -1, moment: null, drawn: null, worldMoved: false };
+  // The view is the person's from here on: a movement an agent has going ends, as it does
+  // when the person turns the view.
+  agent.personTook();
+  engine.md('set', { session: md.session, pictures: false });
+  lockTheWorld(true);
+}
+
+// Looks at the moment of the film with this number. The last moment is now.
+async function lookAt(number) {
+  const last = film.count() - 1;
+  if (!state.md || last < 1) return;
+  if (number >= last) {
+    backToNow();
+    return;
+  }
+  const wanted = Math.max(0, number);
+  if (past?.number === wanted) return;
+  if (!past) beginLookingBack();
+  const moment = film.moment(wanted);
+  past.number = wanted;
+  past.moment = moment;
+  // The time moves at once; the picture follows when its electrons are computed.
+  showTopBar();
+  drawChart();
+
+  const { molecule, origin } = sceneOfMoment(moment);
+  // The electrons of the moment, from the moment alone and with the calculator it had: the
+  // same calculation as when it was now.
+  const res = await engine.compute({
+    numbers: molecule.numbers,
+    positions: molecule.positions,
+    charge: molecule.charge,
+    unpaired: molecule.unpaired,
+    calculator: moment.head.calculator,
+  });
+  // A newer moment was asked for meanwhile, or the page has come back to now.
+  if (!res || past?.moment !== moment) return;
+  if (!res.ok) {
+    setStatus(failure(res), true);
+    return;
+  }
+  fixedStatusOfThePast();
+  const before = shownResult();
+  past.drawn = { moment, molecule, result: res, origin };
+  drawShown(before, true);
+}
+
+// An error of a moment that could not be computed goes away with the next that can.
+function fixedStatusOfThePast() {
+  if (statusEl.classList.contains('error')) setStatus(sceneNote());
+}
+
+// The page stops looking back without drawing anything: another world is on its way.
+function forgetThePast() {
+  if (!past) return;
+  past = null;
+  lockTheWorld(false);
+  if (state.md) engine.md('set', { session: state.md.session, pictures: true, frame: true });
+}
+
+// Back to the world as it is now.
+function backToNow() {
+  if (!past) return;
+  const before = shownResult();
+  const worldMoved = past.worldMoved;
+  past = null;
+  lockTheWorld(false);
+  // The frames carry their pictures again. If the world has moved meanwhile, a frame of it
+  // as it stands is asked for: what the page has of it is older.
+  engine.md('set', { session: state.md.session, pictures: true, frame: worldMoved });
+  if (state.result) {
+    drawShown(before, true);
+  } else {
+    buildLabels();
+    levels.clear();
+    buildInfo();
+    dirty = true;
+  }
+  drawChart();
+}
+
+// One moment back or forth from the one that is looked at.
+function lookBy(moments) {
+  const lookedAt = past ? past.number : film.count() - 1;
+  lookAt(lookedAt + moments);
+}
+
+// The film as the run's worker writes it (workers/worker.js, "the film").
+function takeFilm(message) {
+  if (!state.md || message.session !== state.md.session) return;
+  if (message.anew) {
+    film.clear();
+    forgetThePast();
+  }
+  film.add(message.frames);
+  film.addEvents(message.events);
+  if (message.events.length || message.anew) readEventsOfTheFilm();
+  if (past) past.worldMoved = true;
+}
+
+// The plot of the energies, with a line at the moment that is looked at.
+function drawChart() {
+  if (!state.md) return;
+  dynamics.chart(state.md.history, past ? past.moment.time : null);
+}
 const selectOrbital = (m) => setView({ orbital: m });
 
 // the camera distance that frames what is drawn
@@ -278,8 +576,8 @@ const framing = () => renderer.scene[{ esp: 'espDistance', equi: 'equiDistance' 
 // potential is on the screen, or (rescale) for a new scene, which also sets the scale of the
 // colours. The scale then stays while the nuclei of the scene move.
 function refreshPotential(rescale = false) {
-  if (!state.result || (!rescale && view.mode === 'orbital')) return;
-  const m = state.molecule, sites = chargeSites(m.numbers, m.positions, state.result);
+  if (!shownResult() || (!rescale && view.mode === 'orbital')) return;
+  const m = shownMolecule(), sites = chargeSites(m.numbers, m.positions, shownResult());
   if (rescale) setView({ espScale: potentialScale(m.numbers, m.positions, sites) });
   renderer.setPotential(sites);
   dirty = true;
@@ -305,7 +603,7 @@ function setCut(patch) {
 
 function buildLabels() {
   labels.textContent = '';
-  for (const el of state.molecule.elements) {
+  for (const el of shownMolecule().elements) {
     const s = document.createElement('span');
     s.textContent = el;
     labels.appendChild(s);
@@ -313,7 +611,7 @@ function buildLabels() {
 }
 
 function placeLabels(camera) {
-  const w = canvas.clientWidth, h = canvas.clientHeight, p = state.molecule.positions;
+  const w = canvas.clientWidth, h = canvas.clientHeight, p = shownMolecule().positions;
   const ox = canvas.offsetLeft, oy = canvas.offsetTop;
   for (let k = 0; k < labels.children.length; k++) {
     const [x, y] = project(p.subarray(3 * k, 3 * k + 3), camera, w, h);
@@ -366,7 +664,7 @@ function swayAt(time) {
 function render(swayAngle, exact = false) {
   const camera = swayAngle ? turnCamera(view.camera, swayAngle, 0) : { ...view.camera };
   renderer.setPlane(view.cut.on && !edit.active ? cutPlane(camera) : null);
-  if (state.result && !(edit.active && !edit.cloud)) renderer.draw(camera, { body: view.body, exact, view: view.mode, espScale: view.mode === 'equi' ? view.equiVolts / HARTREE_EV : espFull(view) }); else renderer.clear();
+  if (shownResult() && !(edit.active && !edit.cloud)) renderer.draw(camera, { body: view.body, exact, view: view.mode, espScale: view.mode === 'equi' ? view.equiVolts / HARTREE_EV : espFull(view) }); else renderer.clear();
   placeLabels(camera);
   shownCamera = camera;
   if (edit.active) edit.draw(camera);
@@ -376,7 +674,9 @@ function render(swayAngle, exact = false) {
   {
     const md = state.md, ringInSight = view.wallRing && (md || layout.popovers.isOpen('run-settings'));
     const R = state.settings.wall && state.result && !edit.active && ringInSight ? (md ? md.wallRadius : run.wallFor(state.molecule.positions)) : 0;
-    const at = run.wallInView(), ro = cameraBasis(camera).ro;
+    // Of a past moment the picture stands about the middle of its own atoms.
+    const at = past?.drawn ? md.wallCenter.map((v, k) => v - past.drawn.origin[k]) : run.wallInView();
+    const ro = cameraBasis(camera).ro;
     const D = Math.hypot(at[0] - ro[0], at[1] - ro[1], at[2] - ro[2]), w = canvas.clientWidth, h = canvas.clientHeight, c = $('wall-ring').firstElementChild;
     const [x, y] = project(at, camera, w, h);
     c.setAttribute('r', R && D > 1.02 * R ? 2.3 * h / 2 * R / Math.sqrt(D * D - R * R) : 0);
@@ -387,7 +687,8 @@ function render(swayAngle, exact = false) {
 
 function frame(ts) {
   resize();
-  if (agent.cameraTick(ts)) dirty = true;
+  // The view of the past is the person's own: an agent's camera follows the world as it is now.
+  if (!past && agent.cameraTick(ts)) dirty = true;
   const wob = swayAllowed();
   // frames that follow one another: the wobble, the view being turned by hand, the editor at work
   const live = wob || (dirty && (hands.drag || edit.active));
@@ -400,7 +701,8 @@ function frame(ts) {
     overlay = false;
     drawnAt = ts;
     refined = !renderer.orbGrid || view.mode !== 'orbital'; // without the grid the frame is exact already; the potential has no exact frame
-  } else if (!refined && !hands.drag && !state.md?.running && ts - drawnAt > STILL_MS) {
+  } else if (!refined && !hands.drag && !(state.md?.running && !past) && ts - drawnAt > STILL_MS) {
+    // (a past moment stands still also while the world goes on)
     // nothing has changed for a while: the same frame once more, exactly
     last = 0;
     render(swayAt(ts), true);
@@ -461,7 +763,7 @@ const run = createRun({
   holding: () => hands.drag?.mode === 'move' || hands.drag?.mode === 'turn',
   redraw: () => { dirty = true; },
   runChanged: () => refreshMd(),
-  chart: (history) => dynamics.chart(history),
+  chart: () => drawChart(),
   showFrame: (positions, result) => showMoved(positions, result),
   select: (m) => selectOrbital(m),
   info: () => buildInfo(),
@@ -473,6 +775,10 @@ const run = createRun({
     showLegendOfTwo(fragmentsNow());
   },
   runStopped() {
+    // The film was of the run that is over.
+    film.clear();
+    readEventsOfTheFilm();
+    forgetThePast();
     agent.wake(null);
     agent.releaseCamera(true);
   },
@@ -480,10 +786,12 @@ const run = createRun({
   recomputeAt: (positions) => recomputeMoved(positions),
 });
 engine.onFrame = (f) => run.onFrame(f);
+engine.onFilm = (message) => takeFilm(message);
 // the panel of the dynamics (ui/dynamics.js) shows the run and its settings as they are now;
 // the legends of the potential say so when the scene is in a solvent
 const refreshMd = () => {
   dynamics.refresh();
+  if (past) $('md-reset').disabled = true; // the world changes only at now
   const inSolvent = state.settings.solvent !== null;
   $('legend-esp-solvent').hidden = !inSolvent;
   $('legend-equi-solvent').hidden = !inSolvent;
@@ -497,14 +805,40 @@ layout.popovers.add('scene', $('scene-open'), $('scene-popover'));
 layout.popovers.add('layers', $('layers-open'), $('layers-popover'));
 layout.popovers.add('run-settings', $('run-settings-open'), $('run-settings'), [$('chip-temperature'), $('chip-speed')]);
 layout.popovers.add('agent', $('agent-open'), $('agent-popover'));
-const film = createFilm($('film'));
+const filmStrip = createFilmStrip($('film'), {
+  seek: (time) => lookAt(film.nearest(time)),
+  back: () => lookBy(-1),
+  forward: () => lookBy(1),
+  toStart: () => lookAt(0),
+  toNow: () => backToNow(),
+});
+$('film-start').addEventListener('click', () => lookAt(0));
+$('film-back').addEventListener('click', () => lookBy(-1));
+$('past-back').addEventListener('click', () => backToNow());
 const experimentTab = createExperimentTab($('tab-experiment'));
 const tools = createTools($('tools'), { view, set: setView, onView });
 const info = createInfo($('info'));
 const levels = createLevels($('levels'), { view, onView, select: selectOrbital });
 createLayers({ view, set: setView, onView });
 const cutPanel = createCutPanel({ view, onView, setCut, limit: cutLimit });
-const dynamics = createDynamicsPanel({ state, run: run.controls });
+// While the page looks back, the buttons of time mean the film: "one step forward" looks at
+// the next moment, and letting time go first comes back to now, where alone it can go.
+const timeControls = {
+  ...run.controls,
+  step() {
+    if (past) lookBy(1);
+    else run.controls.step();
+  },
+  toggle() {
+    if (!past) {
+      run.controls.toggle();
+      return;
+    }
+    backToNow();
+    if (!state.md.running) run.command('run');
+  },
+};
+const dynamics = createDynamicsPanel({ state, run: timeControls });
 
 // ---- the molecule editor (editmode.js): what it needs from the page
 let shows = 0;
@@ -652,7 +986,7 @@ const hands = {
   down(e) {
     stopSway(); // what is taken hold of is the picture as it is drawn
     const [x, y] = local(canvas, e), drag = hands.drag = { x: e.clientX, y: e.clientY, moved: 0, mode: 'view' };
-    const k = view.tool === 'carry' ? nucleusAt(x, y) : -1;
+    const k = view.tool === 'carry' && !past ? nucleusAt(x, y) : -1;
     // what is moved by hand is the fragment the nucleus is in right now; with a single
     // fragment there is nothing to rearrange
     const parts = k >= 0 ? fragmentsNow() : null;
@@ -673,7 +1007,7 @@ const hands = {
     if (!drag) {
       // show that a nucleus can be taken hold of
       const [x, y] = local(canvas, e);
-      canvas.style.cursor = view.tool === 'carry' && nucleusAt(x, y) >= 0 && fragmentsNow().count > 1 ? 'pointer' : '';
+      canvas.style.cursor = view.tool === 'carry' && !past && nucleusAt(x, y) >= 0 && fragmentsNow().count > 1 ? 'pointer' : '';
       return;
     }
     const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
@@ -727,6 +1061,7 @@ const agent = createAgent({
   state, view, engine, canvas, edit, ready, mdStart: run.start, mdCommand: run.command, refreshMd, pretty,
   redraw: () => { dirty = true; },
   library: () => library,
+  lookingBack: () => Boolean(past),
 });
 // an agent waiting for the run to stand sees every frame after the page has taken it
 const pageFrame = engine.onFrame;
@@ -739,6 +1074,13 @@ window.chemsim = {
   state,
   pageView: view, // how the page looks at the world (view.js); chemsim.view() is the agents' question about the camera
   shownCamera: () => shownCamera, // the camera of the last drawn frame, the wobble included
+  // The film of the run, the moment that is looked at (null: now), and how to look at another.
+  film,
+  past: () => past,
+  lookAt,
+  backToNow,
+  // What is on the screen: the world as it is now, or the moment that is looked at.
+  shown: () => ({ molecule: shownMolecule(), result: shownResult() }),
   renderer,
   selectOrbital,
   // Feeds a frame of the dynamics by hand (checks of the error path). `frame` itself is the

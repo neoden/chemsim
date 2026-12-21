@@ -58,9 +58,11 @@ const isPosition = (point) => point && typeof point === 'object' && typeof point
 
 // page: state, view, canvas, redraw(); ask(query) asks the engine about the world of the
 // page and resolves with its reply ({ answer } or a refusal); feed(text, kind) and
-// caption(text, ms) tell the person; pace() is the pace they watch at, or null.
+// caption(text, ms) tell the person; pace() is the pace they watch at, or null;
+// lookingBack() says that the person looks at a past moment of the film: the view of the
+// past is their own.
 export function createAgentCamera(page) {
-  const { state, view, canvas, redraw, ask, feed, caption, pace } = page;
+  const { state, view, canvas, redraw, ask, feed, caption, pace, lookingBack } = page;
   const $ = (id) => document.getElementById(id);
 
   // focus: what the view looks at. { groups, label }: the middle of the centroids of these
@@ -175,7 +177,7 @@ export function createAgentCamera(page) {
       direction: basis.fw,
       up: basis.up,
       visible_height: { unit: 'A', amount: (2 * pageCamera.distance / 2.3) * BOHR_ANGSTROM },
-      agent_may_move: allowed,
+      agent_may_move: allowed && !lookingBack(),
       moved_by_person: camera.movedByPerson,
       version: camera.version,
     };
@@ -238,6 +240,9 @@ export function createAgentCamera(page) {
   async function look(wanted = {}) {
     if (!allowed) {
       return { error: 'look: the person has not let the agent move the camera ("Agent may move the camera" is off)', consequence: 'not_now' };
+    }
+    if (lookingBack()) {
+      return { error: 'look: the person is looking at a past moment of the film, and the view of the past is their own; the camera can be moved again when they are back at now', consequence: 'not_now' };
     }
     const unknown = Object.keys(wanted).find((key) => !KNOWN.includes(key));
     if (unknown) {
