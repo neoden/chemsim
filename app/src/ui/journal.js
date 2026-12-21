@@ -52,6 +52,8 @@ function lookOf(entry) {
 //               new entries at the end or new words of the entries of the last moment
 //   lookedAt    { time (fs), isNow }: the moment that is looked at
 //   start       the time the world started at, fs
+//   filmFrom    the time the film begins at now, fs: of a long run the film keeps the last
+//               stretch, and what happened before it can be read here but not looked at
 //   hasGone     time has gone in the world
 // reveal(time): unfolds the moment of this time and brings it into sight.
 export function createJournalList(box, { seek, openNote, removeNote }) {
@@ -76,6 +78,25 @@ export function createJournalList(box, { seek, openNote, removeNote }) {
   let lookedAtText = '';
   // The moments the person has folded or unfolded by hand: step -> folded.
   const foldedByHand = new Map();
+  // How many of the first groups are marked as having left the film.
+  let markedAsLeft = 0;
+  const LEFT_THE_FILM = 'This moment has left the film, which keeps the last stretch of a long run: it cannot be looked at any more.';
+
+  // Marks the moments that have left the film: they are read, not looked at.
+  function markWhatLeftTheFilm() {
+    while (markedAsLeft < groups.length && groups[markedAsLeft].time < shown.filmFrom - SAME_MOMENT_WITHIN) {
+      const group = groups[markedAsLeft];
+      group.heading.button.classList.add('left-the-film');
+      if (group.entries.length === 1) group.heading.button.title = LEFT_THE_FILM;
+      for (const entry of group.entries) {
+        const drawn = rowOf.get(entry.id);
+        if (!drawn) continue;
+        drawn.row.classList.add('left-the-film');
+        drawn.row.querySelector('.journal-main').title = LEFT_THE_FILM;
+      }
+      markedAsLeft += 1;
+    }
+  }
 
   function isFolded(group) {
     const byHand = foldedByHand.get(group.step);
@@ -210,6 +231,7 @@ export function createJournalList(box, { seek, openNote, removeNote }) {
     }
     count = shown.entries.length;
     lookedAtAfter = -2;
+    markedAsLeft = 0;
   }
 
   // The entries of the last moment may have new words: an action that repeats one before
@@ -269,6 +291,7 @@ export function createJournalList(box, { seek, openNote, removeNote }) {
     changesShown = what.changes;
     rearrangedShown = what.rearranged;
     foldsShown = folds;
+    markWhatLeftTheFilm();
     placeLookedAt();
   }
 

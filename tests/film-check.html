@@ -200,13 +200,40 @@ try {
   note(`an action while time stands changes the last moment and adds none (${film.count()} moments, N moved ${((nitrogenAfter[1] - nitrogenBefore[1]) * BOHR_IN_ANGSTROM).toFixed(2)} A${moved.error ? `; refused: ${moved.error}` : ''})`,
     film.count() === countBefore && Math.abs((nitrogenAfter[1] - nitrogenBefore[1]) * BOHR_IN_ANGSTROM - 0.4) < 1e-6);
 
-  // ---- letting time go from the past: back to now, and on
+  // ---- the start button in the past plays the film on from the moment looked at
+  {
+    // at 200 fs of the film for a second of the person's time
+    chemsim.md.setSpeed(200);
+    await lookAt(film.nearest(100));
+    const from = chemsim.past().moment.time;
+    $('md-run').click();
+    await sleep(700);
+    const midway = chemsim.past()?.moment.time;
+    const pressed = $('md-run').getAttribute('aria-pressed');
+    note(`the start button plays the film on from the moment looked at: from ${from} fs to ${midway} fs in 0.7 s, the world still at ${state.md.time} fs`,
+      midway > from + 60 && midway < from + 200 && pressed === 'true' && !state.md.running && state.md.time === 400);
+    $('md-run').click();
+    await sleep(300);
+    const stoppedAt = chemsim.past()?.moment.time;
+    await sleep(300);
+    note(`pressed again, it stops the film where it is (${stoppedAt} fs)`, chemsim.past()?.moment.time === stoppedAt && $('md-run').getAttribute('aria-pressed') === 'false');
+    // a press on the strip while the film plays: it goes on from there
+    $('md-run').click();
+    await lookAt(film.nearest(300));
+    await sleep(400);
+    const afterTheSeek = chemsim.past()?.moment.time ?? 400;
+    note(`a moment chosen while the film plays is where it plays on from (${afterTheSeek} fs)`, afterTheSeek > 320);
+    await until(() => chemsim.past() === null, 5000);
+    await sleep(200);
+    note('the film ends at now, where the world stands: it is not let go by the play',
+      chemsim.past() === null && !state.md.running && state.md.time === 400 && $('md-run').getAttribute('aria-pressed') === 'false' && $('time-now').textContent === '400.0 fs');
+  }
+  // ---- at now the same button lets time go
   $('md-speed').value = 100;
   $('md-speed').dispatchEvent(new appWindow.Event('input'));
-  await lookAt(film.nearest(100));
   $('md-run').click();
   await until(() => state.md.time > 430);
-  note(`the button that lets time go comes back to now and goes on from there (${state.md.time} fs)`, chemsim.past() === null && state.md.running && film.last().time > 430);
+  note(`at now the start button lets time go (${state.md.time} fs)`, chemsim.past() === null && state.md.running && film.last().time > 430);
   // At full speed nothing is read from the engine for the film alone: it has the moments of the frames.
   await until(() => state.md.time > 700);
   const stepsAtFullSpeed = film.last().step - 800;
@@ -269,6 +296,51 @@ try {
   await sleep(200);
   note('a reset from elsewhere while the page looks back leaves nothing of the past on it',
     chemsim.past() === null && $('past-banner').hidden && !$('tool-carry').disabled && $('time-now').textContent === '0.0 fs');
+
+  // ---- a run longer than the film keeps: the film has its last ten picoseconds
+  {
+    const long = await openApp('mol=h2o&seed=1&speed=0');
+    const longPage = long.document;
+    const world = long.chemsim;
+    longPage.getElementById('left-toggle').click();
+    longPage.querySelector('[data-tab="journal"]').click();
+    // something done at the start, to see it leave the strip
+    world.pageView.tool = 'look';
+    longPage.getElementById('md-temp').value = '350';
+    longPage.getElementById('md-temp').dispatchEvent(new long.Event('change', { bubbles: true }));
+    await until(() => longPage.querySelector('.film-event:not([hidden])'), 5000);
+    const markedAtTheStart = Boolean(longPage.querySelector('.film-event:not([hidden])'));
+    longPage.getElementById('md-run').click();
+    const ranLong = await until(() => world.state.md.time > 10300, 60000);
+    longPage.getElementById('md-run').click();
+    await until(() => !world.state.md.running, 5000);
+    await sleep(300);
+    const longFilm = world.film;
+    const start = longFilm.moment(0).time;
+    const end = longFilm.last().time;
+    note(`of a run of ${end.toFixed(0)} fs the film keeps the last ten picoseconds: it begins at ${start.toFixed(1)} fs`,
+      ranLong && end > 10300 && start > end - 10000 - 1e-6 && start < end - 10000 + 40);
+    const zero = longPage.querySelector('.film-mark.first');
+    const marksLeft = [...longPage.querySelectorAll('.film-event')].filter((mark) => !mark.hidden).length;
+    note(`the strip begins where the film does ("${zero.textContent}"), and what was done before that is not marked on it any more`,
+      zero.textContent === `${start.toFixed(1)} fs` && markedAtTheStart && marksLeft === 0);
+    // (what was set up before time went is folded into its heading: unfold it)
+    const headingOfTheStart = longPage.querySelector('.journal-heading');
+    const headingIsMarked = headingOfTheStart.classList.contains('left-the-film');
+    headingOfTheStart.click();
+    const rowOfTheStart = [...longPage.querySelectorAll('.journal-row')].find((row) => row.textContent.includes('Thermostat 350 K'));
+    note('the journal still tells of it, as something that cannot be looked at any more',
+      headingIsMarked && Boolean(rowOfTheStart) && rowOfTheStart.classList.contains('left-the-film') && /left the film/.test(rowOfTheStart.querySelector('.journal-main').title));
+    rowOfTheStart.querySelector('.journal-main').click();
+    await sleep(200);
+    note('a press on it looks nowhere', world.past() === null);
+    world.lookAt(0);
+    await until(() => world.past()?.drawn, 10000);
+    note(`the first moment of the film can be looked at: ${longPage.getElementById('time-now').textContent}`,
+      world.past()?.moment.time === start && longPage.getElementById('time-now').textContent === `${start.toFixed(1)} fs`);
+    world.backToNow();
+    note('the plot of the energies is of the film that is left', !longPage.getElementById('md-chart').hidden);
+  }
 } catch (error) {
   out.ok = false;
   out.error = String(error.stack || error);

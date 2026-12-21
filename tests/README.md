@@ -10,6 +10,7 @@ node tests/editor.test.mjs         # editor model: building by hydrogens, bonds,
 node tests/smiles.test.mjs         # SMILES in and out, geometries built from it, PubChem answers (played back, no network)
 node tests/esp.test.mjs            # potential: charge sites against the engine's multipoles, surface potential against the integrated density
 node tests/levels-layout.test.mjs  # the diagram of levels: where a line stands, the window, the columns, what is kept still while the nuclei move
+node tests/film.test.mjs           # the film: the moments in their order, the last ten picoseconds of a long run kept
 node tests/chart.test.mjs          # the plot of the energies: a long run is drawn whole, a short event in it is not lost
 node tests/journal.test.mjs        # the journal of the page: the words of a row, what is one row, the order, the counts, the label of a mark
 ```

@@ -57,12 +57,13 @@ function axesOf(forward, upHint) {
 const isPosition = (point) => point && typeof point === 'object' && typeof point.unit === 'string' && Array.isArray(point.amount);
 
 // page: state, view, canvas, redraw(); ask(query) asks the engine about the world of the
-// page and resolves with its reply ({ answer } or a refusal); feed(text, kind) and
-// caption(text, ms) tell the person; pace() is the pace they watch at, or null;
+// page and resolves with its reply ({ answer } or a refusal); caption(text, ms) tells the
+// person; pace() is the pace they watch at, or null; willMove() is called before the agent
+// moves the view;
 // lookingBack() says that the person looks at a past moment of the film: the view of the
 // past is their own.
 export function createAgentCamera(page) {
-  const { state, view, canvas, redraw, ask, feed, caption, pace, lookingBack } = page;
+  const { state, view, canvas, redraw, ask, caption, pace, lookingBack, willMove } = page;
   const $ = (id) => document.getElementById(id);
 
   // focus: what the view looks at. { groups, label }: the middle of the centroids of these
@@ -333,7 +334,7 @@ export function createAgentCamera(page) {
     const to = { ...axesOf(unit(forward), current.up), distance: far };
     const ms = pace() ? pace().glide_ms * 1.5 : 0;
     endMovement();
-    feed(lookSaid(wanted), 'act');
+    willMove();
     if (pace()) caption(lookSaid(wanted), ms + 1500);
     await new Promise((done) => {
       camera.movement = {
@@ -350,10 +351,29 @@ export function createAgentCamera(page) {
     return viewNow();
   }
 
+  // The view as it is, to put it back later: where the camera is and what it follows.
+  function kept() {
+    const pageCamera = view.camera;
+    return {
+      camera: { ...pageCamera, target: pageCamera.target ? [...pageCamera.target] : undefined },
+      focus: camera.focus,
+    };
+  }
+
+  // Puts the view back as it was kept, at once.
+  function putBack(keptView) {
+    endMovement();
+    for (const field of Object.keys(view.camera)) delete view.camera[field];
+    Object.assign(view.camera, keptView.camera);
+    setFocus(keptView.focus);
+    camera.version++;
+    redraw();
+  }
+
   // The atoms the camera followed are numbered anew: it follows them no more.
   function atomsRenumbered() {
     if (camera.focus?.groups) setFocus(null);
   }
 
-  return { look, viewNow, release, personTook, tick, atomsRenumbered };
+  return { look, viewNow, release, personTook, tick, atomsRenumbered, kept, putBack, mayMove: () => allowed };
 }

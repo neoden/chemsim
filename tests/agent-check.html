@@ -55,7 +55,8 @@ try {
   const page = appWindow.document;
   const ask = async (query) => json(await chemsim.query({ ask: query }));
   const act = async (action, options) => json(await chemsim.act({ do: action }, options));
-  const feedText = () => [...page.querySelectorAll('#agent-feed li')].map((line) => line.textContent);
+  // What the journal of the page lists, in its words.
+  const journalRows = () => chemsim.pageJournal.entries().map((entry) => `${entry.by ?? 'world'}: ${entry.text}`);
   const journalEntries = async () => json(await chemsim.journal()).scenario.replay ?? [];
 
   // ---- the engine, through the page
@@ -72,17 +73,18 @@ try {
   const topics = help.topics?.map((one) => one.topic);
   note(`help() says what this is (${help.text?.length} characters) and lists the topics: ${topics?.join(', ')}`,
     help.text.length < LIMIT && /`describe` is the reference/.test(help.text) && !/as it is/.test(help.text) && /ids of your atoms/.test(help.text) && /help\(\{ topic: 'page' \}\)/.test(help.text)
-      && topics.join(',') === 'run,names,quantities,page,camera,molecules' && help.topics.every((one) => one.title));
+      && topics.join(',') === 'run,names,quantities,page,showing,camera,molecules' && help.topics.every((one) => one.title));
   const everyTopic = [];
   for (const topic of topics) everyTopic.push(json(await chemsim.help({ topic })));
   note(`every topic it lists can be read: ${everyTopic.map((one) => `"${one.title}"`).join(', ')}`,
     everyTopic.every((one, number) => one.topic === topics[number] && one.title === help.topics[number].title && one.text.length > 100));
   const ofThePage = everyTopic.slice(3);
   note(`the page's own topics, each short enough to arrive whole: ${ofThePage.map((one) => `${one.topic} ${one.text.length}`).join(', ')} characters`,
-    /ask_first/.test(ofThePage[0].text) && /wait\(\)/.test(ofThePage[0].text) && /look\(/.test(ofThePage[1].text) && /release\(\)/.test(ofThePage[1].text)
-      && /build\(/.test(ofThePage[2].text) && /action: 'add'/.test(ofThePage[2].text) && ofThePage.every((one) => one.text.length < LIMIT));
+    /ask_first/.test(ofThePage[0].text) && /wait\(\)/.test(ofThePage[0].text) && /select\(/.test(ofThePage[1].text) && /note\(/.test(ofThePage[1].text)
+      && /look\(/.test(ofThePage[2].text) && /release\(\)/.test(ofThePage[2].text)
+      && /build\(/.test(ofThePage[3].text) && /action: 'add'/.test(ofThePage[3].text) && ofThePage.every((one) => one.text.length < LIMIT));
   const noSuchTopic = json(await chemsim.help({ topic: 'nothing' }));
-  note(`an unknown topic is refused with those there are: "${noSuchTopic.error}"`, /quantities/.test(noSuchTopic.error ?? '') && /page, camera, molecules$/.test(noSuchTopic.error));
+  note(`an unknown topic is refused with those there are: "${noSuchTopic.error}"`, /quantities/.test(noSuchTopic.error ?? '') && /page, showing, camera, molecules$/.test(noSuchTopic.error));
   note('the world of the page is there from the start, standing at zero', !!state.md && state.md.steps === 0 && !state.md.running);
 
   const names = json(await chemsim.describe({}));
@@ -159,10 +161,9 @@ try {
   const pageMoved = () => state.molecule.positions.some((value, index) => Math.abs(value - before[index]) > 1e-6);
   await until(pageMoved, 5000);
   note('the page draws the moved molecules', pageMoved());
-  note(`the feed says what the agent did: ${feedText().join(' | ')}`,
-    feedText().some((text) => /^turn the fragment of N1 so that the lone pair of N1 points at B1/.test(text))
-      && feedText().some((text) => /^move the fragment of B1: B1 2\.40 Å from N1/.test(text))
-      && feedText().some((text) => /^distance N1 B1 → /.test(text)));
+  note(`the journal of the page lists what the agent did, and the page has no feed of the agent: ${journalRows().join(' | ')}`,
+    journalRows().includes('agent: Turned NH₃ to face B1') && journalRows().includes('agent: Placed B1 2.40 Å from N1')
+      && page.getElementById('agent-feed') === null);
   const captionElement = page.getElementById('agent-caption');
   note(`the caption over the scene too: "${captionElement.textContent}"`, /^Agent: move the fragment of B1/.test(captionElement.textContent) && !captionElement.hidden);
   note('the “Agent” button shows that an agent has acted, at the pace "normal"',
@@ -196,7 +197,7 @@ try {
   const formed = bonded.events?.find((event) => event.type === 'bond-formed');
   note(`run until N1–B1 bonds: state ${bonded.state} on ${bonded.on?.join(', ')} at ${bonded.at?.time?.amount?.toFixed(1)} fs`,
     bonded.state === 'paused' && bonded.on?.includes('bonded') && !!formed);
-  note(`the feed tells what was found: ${feedText().slice(-3).join(' | ')}`, feedText().some((text) => /^bond (B1–N1|N1–B1) formed at/.test(text)));
+  note(`the journal has what the world did meanwhile: ${journalRows().slice(-3).join(' | ')}`, journalRows().includes('world: Bond B1–N1 formed'));
   const whilePaused = json(await chemsim.run({ for: femtoseconds(5) }));
   note(`a paused run is not run on by an agent without resume: "${whilePaused.error}"`, whilePaused.consequence === 'not_now' && /resume/.test(whilePaused.error));
   const resumed = json(await chemsim.resume());
@@ -255,50 +256,137 @@ try {
   let pending = chemsim.act({ do: orientAgain });
   await until(() => !card.hidden);
   note(`the card says what the agent wants: "${card.querySelector('.title').textContent}: ${card.querySelector('li')?.textContent}"`,
-    /turn the fragment of N1 so that H bonded to N1→N1 points at B1/.test(card.textContent) && button('all')?.textContent === 'Allow' && !!button('refuse') && !button('step'));
-  await press('refuse');
+    /^Agent wants to, at \d+\.\d fs$/.test(card.querySelector('.title').textContent) && /Turn the fragment of N1 so that H bonded to N1→N1 points at B1/.test(card.textContent)
+      && button('allow')?.textContent === 'Allow' && button('decline')?.textContent === 'Decline' && button('standing')?.textContent === 'Allow all while time stands');
+  await press('decline');
   const no = json(await pending);
-  note(`refused: "${no.error}", nothing journalled, the card gone`, no.refused === true && (await journalEntries()).length === entriesBefore && card.hidden);
+  note(`declined: "${no.error}", nothing journalled, the card gone`, no.refused === true && (await journalEntries()).length === entriesBefore && card.hidden);
   pending = chemsim.act({ do: orientAgain });
-  await press('all');
+  await press('allow');
   const yes = json(await pending);
   note(`allowed: done and journalled: ${short(yes)}`, Array.isArray(yes.resolved) && (await journalEntries()).length === entriesBefore + 1);
   const later = json(await chemsim.act({ do: orientAgain }, { wait_s: 0.5 }));
   note('not decided within wait_s: awaiting_approval', later.awaiting_approval === true && !card.hidden);
   const busy = json(await chemsim.run({ for: femtoseconds(10) }));
   note(`another request meanwhile is told to wait: "${busy.error}"`, /wait\(\)/.test(busy.error ?? '') && busy.consequence === 'not_now');
-  await press('all');
+  await press('allow');
   const decided = json(await chemsim.wait());
   note(`wait() gives the answer once allowed: ${short(decided)}`, Array.isArray(decided.resolved));
 
+  // A batch is one card with its steps, allowed or declined whole.
   entriesBefore = (await journalEntries()).length;
   const stepBefore = json(await chemsim.frame()).at.step;
-  pending = chemsim.batch([
+  const warmerThenALook = () => chemsim.batch([
     { method: 'query', arguments: { ask: { query: 'distance', from: 'N1', to: 'B1' } } },
     { method: 'act', arguments: { do: { action: 'thermalize', temperature: kelvin(200), seed: 5 } } },
     { method: 'run', arguments: { for: femtoseconds(1) } },
     { method: 'act', arguments: { do: orientAgain } },
   ], { name: 'Warmer, then a look' });
+  pending = warmerThenALook();
   await until(() => !card.hidden);
   note(`a named batch: "${card.querySelector('.title').textContent}", ${card.querySelectorAll('li').length} steps, the question marked`,
     /Warmer, then a look/.test(card.querySelector('.title').textContent) && card.querySelectorAll('li').length === 4
-      && card.querySelector('li').classList.contains('look') && button('all')?.textContent === 'Run all' && !!button('step'));
-  await press('step');
-  await press('allow'); // the velocities
-  await press('allow'); // the run
-  await press('stop'); // not the last turn
-  const stepwise = json(await pending);
-  const stepAfter = json(await chemsim.frame()).at.step;
-  note(`step by step: ${stepwise.answers.map((answer) => (answer.skipped ? 'skipped' : answer.error ? 'refused' : 'done')).join(', ')}; "${stepwise.error}"`,
-    stepwise.refused && !stepwise.answers[0].error && Array.isArray(stepwise.answers[1].resolved) && stepwise.answers[2].steps === 2
-      && stepwise.answers[3].skipped && stepAfter === stepBefore + 2 && (await journalEntries()).length === entriesBefore + 1);
-  pending = chemsim.batch([{ method: 'act', arguments: { do: orientAgain } }, { method: 'run', arguments: { for: femtoseconds(5) } }], { name: 'Whole' });
-  await press('all');
+      && card.querySelector('li').classList.contains('look') && !!button('allow') && !!button('decline') && !!button('standing'));
+  await press('decline');
+  const declinedWhole = json(await pending);
+  note(`a batch that is declined does nothing: ${declinedWhole.answers.map((answer) => (answer.skipped ? 'skipped' : 'done')).join(', ')}; "${declinedWhole.error}"`,
+    declinedWhole.refused && declinedWhole.answers.every((answer) => answer.skipped) && json(await chemsim.frame()).at.step === stepBefore
+      && (await journalEntries()).length === entriesBefore);
+  pending = warmerThenALook();
+  await press('allow');
   const whole = json(await pending);
-  note(`a batch allowed whole runs through: ${short(whole)}`, !whole.error && whole.answers[1].steps === 10 && whole.answers[1].method === 'run');
+  note(`allowed, it runs through: ${whole.answers.map((answer) => answer.method).join(', ')}; ${whole.answers[2].steps} steps`,
+    !whole.error && Array.isArray(whole.answers[1].resolved) && whole.answers[2].steps === 2 && whole.answers[2].method === 'run'
+      && json(await chemsim.frame()).at.step === stepBefore + 2 && (await journalEntries()).length === entriesBefore + 2 && card.hidden);
+
+  // "Allow all while time stands": the actions that follow are not asked about until time
+  // goes; letting time go is asked about, and after it the agent asks again.
+  pending = chemsim.act({ do: orientAgain });
+  await press('standing');
+  const first = json(await pending);
+  const second = json(await chemsim.act({ do: orientAgain }));
+  const whileStanding = json(await chemsim.page());
+  page.getElementById('agent-open').click();
+  const rowInThePanel = !page.getElementById('agent-allowed').hidden;
+  page.getElementById('agent-open').click();
+  note('"Allow all while time stands": this action and the next are done without another card, page() and the "Agent" panel say so',
+    Array.isArray(first.resolved) && Array.isArray(second.resolved) && card.hidden && whileStanding.allowed_while_time_stands === true && rowInThePanel);
+  pending = chemsim.run({ for: femtoseconds(1) });
+  const askedAboutTheRun = await until(() => !card.hidden && button('allow') && !button('standing'), 5000);
+  note(`letting time go is asked about all the same: "${card.querySelector('li')?.textContent}"`, askedAboutTheRun);
+  await press('allow');
+  await pending;
+  const afterTheRun = json(await chemsim.page());
+  const asksAgain = json(await chemsim.act({ do: orientAgain }, { wait_s: 0.5 }));
+  note('once time has gone the agent asks again', afterTheRun.allowed_while_time_stands === false && asksAgain.awaiting_approval === true && !card.hidden);
+  await press('decline');
+  await chemsim.wait();
   page.getElementById('agent-ask-first').click();
   const free = await act(orientAgain);
   note('without ask first nothing waits', Array.isArray(free.resolved) && card.hidden);
+
+  // ---- what the person sees, and pointing at it: the selection, a note
+  {
+    const view = chemsim.pageView;
+    const changedLine = page.getElementById('agent-changed');
+    const words = () => page.getElementById('agent-changed-words').textContent;
+    const seen = json(await chemsim.page());
+    note(`page() says what the person sees: the moment (${seen.looking_at?.time?.amount} fs, now ${seen.looking_at?.now}), the selection (${JSON.stringify(seen.selected)}), level ${seen.level}, the layers (${seen.layers?.picture})`,
+      seen.looking_at.now === true && seen.looking_at.time.amount === state.md.time && seen.selected === null && seen.level === view.orbital + 1
+        && seen.layers.picture === 'level cloud' && seen.layers.names === true && seen.layers.cut === false && seen.agent_may_select === true && seen.agent_may_move_camera === true);
+    const ofTheLevel = (await ask({ query: 'orbital', level: seen.level })).answer;
+    note(`the level it names is the one the engine's query takes: level ${ofTheLevel?.number}`, ofTheLevel?.number === seen.level);
+
+    chemsim.setSelection({ atoms: ['H1'] });
+    const cameraBefore = { yaw: view.camera.yaw, pitch: view.camera.pitch, distance: view.camera.distance };
+    const pair = json(await chemsim.select(['N1', 'B1']));
+    note(`select(["N1", "B1"]) selects for the person, and a line over the scene says so: "${words()}"`,
+      JSON.stringify(pair.selected) === '["N1","B1"]' && JSON.stringify(view.selection) === '{"atoms":["N1","B1"]}' && !changedLine.hidden && words() === 'Agent selected N1 and B1'
+        && JSON.stringify(json(await chemsim.page()).selected) === '["N1","B1"]');
+    await chemsim.look({ yaw: { unit: 'deg', amount: 80 }, pitch: { unit: 'deg', amount: 10 } });
+    note(`a turn of the view joins the line: "${words()}"`, words() === 'Agent selected N1 and B1 and turned the view' && Math.abs(view.camera.yaw - cameraBefore.yaw) > 0.1);
+    page.getElementById('agent-changed-do').click();
+    await sleep(100);
+    note('"Back" returns the selection and the view the person had',
+      JSON.stringify(view.selection) === '{"atoms":["H1"]}' && Math.abs(view.camera.yaw - cameraBefore.yaw) < 1e-9 && Math.abs(view.camera.pitch - cameraBefore.pitch) < 1e-9
+        && Math.abs(view.camera.distance - cameraBefore.distance) < 1e-9 && changedLine.hidden);
+
+    const piece = json(await chemsim.select({ fragment_of: 'N1' }));
+    note(`a molecule is selected by an atom of it: ${JSON.stringify(piece.selected)}, "${words()}"`,
+      JSON.stringify(piece.selected) === '{"fragment_of":"N1"}' && JSON.stringify(view.selection) === '{"pieceOf":"N1"}' && /^Agent selected /.test(words()));
+    chemsim.setSelection({ atoms: ['B1'] });
+    note('when the person selects something themselves, the line of the agent is over', changedLine.hidden);
+    const nobody = json(await chemsim.select('X9'));
+    const tooMany = json(await chemsim.select(['N1', 'B1', 'H1']));
+    note(`what cannot be selected is refused: "${nobody.error}"; "${tooMany.error}"`,
+      /no atom "X9"/.test(nobody.error) && nobody.consequence === 'mistake' && /takes null, an atom/.test(tooMany.error) && JSON.stringify(view.selection) === '{"atoms":["B1"]}');
+
+    // The person does not let the agent select: its selection comes as a suggestion.
+    page.getElementById('agent-select').click();
+    const suggested = json(await chemsim.select(['N1', 'B1']));
+    note(`with "Agent may select" off the selection stays the person's and the agent's is a suggestion: "${words()}", button "${page.getElementById('agent-changed-do').textContent}"`,
+      JSON.stringify(suggested.selected) === '"B1"' && JSON.stringify(suggested.suggested) === '["N1","B1"]' && JSON.stringify(view.selection) === '{"atoms":["B1"]}'
+        && words() === 'Agent suggests N1 and B1' && page.getElementById('agent-changed-do').textContent === 'Select' && json(await chemsim.page()).agent_may_select === false);
+    page.getElementById('agent-changed-do').click();
+    note('which the person takes with one press', JSON.stringify(view.selection) === '{"atoms":["N1","B1"]}' && changedLine.hidden);
+    page.getElementById('agent-select').click();
+    await chemsim.select(null);
+    note('select(null) selects nothing', view.selection === null && words() === 'Agent selected nothing');
+
+    // A note of the agent.
+    const replayBefore = (await journalEntries()).length;
+    await chemsim.select(['N1', 'B1']);
+    const noted = json(await chemsim.note('Nitrogen and boron, where the bond will be.'));
+    const theNote = chemsim.pageJournal.entries().find((entry) => entry.kind === 'note');
+    note(`note(text) pins a note of the agent to now (${noted.at?.amount} fs) with what is on the screen, and is no action on the world`,
+      noted.noted === true && noted.at.amount === state.md.time && theNote?.by === 'agent' && theNote.text === 'Nitrogen and boron, where the bond will be.'
+        && JSON.stringify(theNote.view.selection) === '{"atoms":["N1","B1"]}' && (await journalEntries()).length === replayBefore);
+    const earlier = json(await chemsim.note('The start.', { at: femtoseconds(0) }));
+    const empty = json(await chemsim.note('   '));
+    note(`a note can be pinned to a past moment (${earlier.at?.amount} fs); one without words is refused: "${empty.error}"`,
+      earlier.at.amount === 0 && /not empty/.test(empty.error) && chemsim.pageJournal.entries().filter((entry) => entry.kind === 'note').length === 2);
+    await chemsim.select(null);
+  }
 
   // ---- molecules: built and relaxed by the page, added by the engine
   const library = json(await chemsim.molecules());
@@ -501,14 +589,14 @@ try {
     const standIn = { registerTool: async (tool, options) => { taken.push({ tool, options }); } };
     const given = await chemsim.webmcp.registerWith(standIn);
     const toolNamed = (name) => taken.find((one) => one.tool.name === name)?.tool;
-    note(`a browser that takes tools is given ${given.tools.length}: the thirteen of the engine and the ten of the page`,
-      given.tools.length === 23 && given.failed.length === 0 && ['query', 'act', 'run', 'describe', 'help', 'look', 'build', 'batch'].every(toolNamed));
+    note(`a browser that takes tools is given ${given.tools.length}: the thirteen of the engine and the twelve of the page`,
+      given.tools.length === 25 && given.failed.length === 0 && ['query', 'act', 'run', 'describe', 'help', 'look', 'build', 'batch', 'select', 'note'].every(toolNamed));
     note('each comes with a description and the schema of its arguments, in the fields of every draft of WebMCP',
       taken.every(({ tool, options }) => tool.description.length > 10 && tool.inputSchema?.type === 'object' && typeof tool.execute === 'function'
         && tool.naturalLanguageProperties?.inputSchema === tool.inputSchema && tool.naturalLanguageProperties.outputSchema && options.signal instanceof appWindow.AbortSignal));
     note('the schema of an engine tool is the one its MCP server gives', toolNamed('run').inputSchema.required?.join() === 'for' && /pace the person can watch/.test(toolNamed('run').description));
     const asked = JSON.parse(await toolNamed('query').execute({ ask: { query: 'composition' } }));
-    note(`a tool called by the browser answers JSON text, through the page: composition ${asked.answer}`, typeof asked.answer === 'string' && feedText().some((text) => /^composition → /.test(text)));
+    note(`a tool called by the browser answers JSON text, through the page: composition ${asked.answer}`, typeof asked.answer === 'string');
     const seen = JSON.parse(await toolNamed('view').execute({}));
     const builtByTool = JSON.parse(await toolNamed('build').execute({ what: 'h2' }));
     note('the tools of the page work the same: view and build', seen.agent_may_move === true && builtByTool.molecule?.elements?.join('') === 'HH');

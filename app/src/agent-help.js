@@ -24,10 +24,23 @@ export const PAGE_TOPICS = [
 
 The person watches. \`run\` goes at a pace they can follow and answers when the run has come to stand, with the engine's reply for the whole of it. If they pause it, the reply has page.interrupted.
 
-They choose how they watch; page() tells you. At the pace "slow" or "normal" each action is shown as a movement and runs go at most 5 or 20 fs/s; at "fast", as quickly as you ask. With ask_first, whatever changes the world (act, run, start, a batch with one of them) waits for their yes; refused, it answers { error, refused: true }. Say what you propose before you ask.
+They choose how they watch; page() tells you. At the pace "slow" or "normal" each action is shown as a movement and runs go at most 5 or 20 fs/s; at "fast", as quickly as you ask. With ask_first, whatever changes the world (act, run, start, a batch with one of them) waits for their yes; declined, it answers { error, refused: true }. They may allow all your actions until time next goes (page().allowed_while_time_stands); a run is always asked about. Say what you propose before you ask.
 
 A request not finished within wait_s seconds (25; second argument: run(arguments, { wait_s: 60 })) answers { awaiting_approval } or { still_running }; wait() gives its answer. One such request at a time; questions are answered meanwhile.
 `,
+  },
+  {
+    topic: 'showing',
+    title: 'Pointing at things: the selection, notes, what the person sees',
+    text: `You have no panel in the page. What you do to the world is listed in its journal and marked on its film strip, like what the person does. To point at something:
+
+page() says what they see: the moment they look at (it may be a past one), what is selected, the level whose cloud is drawn (as the query \`orbital\` numbers it), the layers.
+
+select('N1'), select(['N1', 'B1']), select({ fragment_of: 'N1' }), select(null): the one selection of the page, theirs and yours. The diagram of levels is coloured by it. A line over the scene says you changed it and takes them back. If they do not let you (page().agent_may_select), they see a suggestion.
+
+note('what is to be seen here'): words pinned to a moment of the film, now unless { at: a time }. It keeps what is on the screen, so select and look first, then note. A press on it brings that view back, long after your words are gone.
+
+None of this is an action on the world or is asked about.`,
   },
   {
     topic: 'camera',
@@ -67,7 +80,25 @@ export const PAGE_DESCRIPTIONS = {
     about: 'How the person watches, and what the page is doing.',
     written: 'page()',
     example: 'await chemsim.page()',
-    answers: '{ running, speed, pace: "slow" | "normal" | "fast", ask_first, waiting, editor_open }',
+    answers: '{ running, speed, pace: "slow" | "normal" | "fast", ask_first, allowed_while_time_stands, waiting, editor_open, '
+      + 'looking_at: { time, now }, selected, level, layers: { picture, body, names, charges, skeleton, wall, cut }, '
+      + 'agent_may_select, agent_may_move_camera }. looking_at: the moment of the film on the screen, and whether it is now. '
+      + 'selected: as select takes it. level: the number of the level whose cloud is drawn, as the query `orbital` takes it',
+  },
+  select: {
+    about: 'Selects in the scene, to show the person what you speak of: the selection is one, theirs and yours. It is '
+      + 'no action on the world. If they do not let you (page().agent_may_select), they see it as a suggestion.',
+    written: 'select(what): null for nothing, an atom ("N1"), two atoms (["N1", "B1"]), or the molecule an atom is in '
+      + '({ fragment_of: "N1" })',
+    example: "await chemsim.select(['N1', 'B1'])",
+    answers: '{ selected }: what is selected now, as it is written; with suggested, when it was only suggested',
+  },
+  note: {
+    about: 'Pins a few words to a moment of the film. The note keeps what is on the screen then (the selection, the '
+      + 'level drawn, the layers, the camera), and a press on it brings that back. It is no action on the world.',
+    written: 'note(text, { at? }): at is the time of the moment, { unit: "fs", amount }; not written: now',
+    example: "await chemsim.note('The lone pair of nitrogen reaches into boron here.')",
+    answers: '{ noted: true, at }: the time of the moment it is pinned to',
   },
   pause: {
     about: 'Stops the clock of the world.',
@@ -83,7 +114,7 @@ export const PAGE_DESCRIPTIONS = {
   },
   batch: {
     about: 'Several requests in one call, in order, each seeing what the ones before did. With ask_first the person '
-      + 'sees the name and the steps, and allows it whole, goes step by step, or refuses.',
+      + 'sees the name and the steps, and allows or declines it whole.',
     written: 'batch([{ method, arguments }, ...], { name?, keep_going?, wait_s? }): method is any name describe lists; '
       + 'keep_going: go on after a refusal',
     example: "await chemsim.batch([{ method: 'act', arguments: { do: { action: 'thermalize', temperature: { unit: 'K', amount: 300 }, seed: 1 } } }, "

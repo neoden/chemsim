@@ -14,8 +14,22 @@
 // The film does not look into any of this beyond `step` and `time`. It is written by the
 // run's worker (workers/worker.js, "the film") in the form it arrives in here, so that
 // something else, the engine itself, could write it one day.
+//
+// The film keeps the last stretch of the run and no more: a run can go on for as long as
+// one likes, and the page's memory is not without end. What is older than that leaves the
+// film from its start, with the events that happened in it.
 
-export function createFilm() {
+// How much of the run the film keeps, fs: the last ten picoseconds.
+export const FILM_KEEPS = 10000;
+
+// keeps: how much of the run is kept, fs.
+// The time of an event as the engine reports it, fs.
+function timeOfEvent(event) {
+  const time = event.at.time;
+  return time.unit === 'ps' ? time.amount * 1000 : time.amount;
+}
+
+export function createFilm({ keeps = FILM_KEEPS } = {}) {
   let moments = [];
   let events = [];
   // What the moments that arrive without them go on with.
@@ -32,7 +46,8 @@ export function createFilm() {
   }
 
   // Takes moments in the order they happened. One that has the step of the last moment
-  // takes its place: the world was changed while time stood.
+  // takes its place: the world was changed while time stood. Answers how many moments
+  // have left the film at its start: the numbers of those that stay are lower by that.
   function add(arrived) {
     for (const moment of arrived) {
       if (moment.head) head = moment.head;
@@ -43,6 +58,27 @@ export function createFilm() {
       }
       moments.push({ ...moment, head, fragmentOf, bonds });
     }
+    return dropTheOldest();
+  }
+
+  // Lets go of what is older than the film keeps. Answers how many moments went.
+  function dropTheOldest() {
+    if (!moments.length) return 0;
+    const keptFrom = moments[moments.length - 1].time - keeps;
+    let gone = 0;
+    while (gone < moments.length - 1 && moments[gone].time < keptFrom) {
+      gone += 1;
+    }
+    if (gone === 0) return 0;
+    moments.splice(0, gone);
+    // The events of the stretch that went, with it. They are in the order of time.
+    const start = moments[0].time;
+    let eventsGone = 0;
+    while (eventsGone < events.length && timeOfEvent(events[eventsGone]) < start) {
+      eventsGone += 1;
+    }
+    if (eventsGone) events.splice(0, eventsGone);
+    return gone;
   }
 
   // Takes events of the run as the engine reports them: { at: { step, time }, type, ... }.

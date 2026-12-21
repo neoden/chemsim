@@ -21,7 +21,7 @@ import { createLayers } from './ui/layers.js';
 import { createFrame } from './ui/frame.js';
 import { createFilm } from './film.js';
 import { createFilmStrip } from './ui/film-strip.js';
-import { createJournal, authorOf, PERSON, PAGE } from './journal.js';
+import { createJournal, authorOf, PERSON, AGENT, PAGE } from './journal.js';
 import { rowSaid, whatItRepeats, eventRowSaid } from './journal-words.js';
 import { said } from './agent-words.js';
 import { createJournalList } from './ui/journal.js';
@@ -469,14 +469,24 @@ function takeIntoJournal(done, events) {
 // Made anew when the journal has changed.
 let marksOnTheStrip = [];
 let marksMadeAt = -1;
+let marksMadeFrom = 0;
 
-function marksNow() {
-  if (journal.changes() !== marksMadeAt) {
+// from: the time the film begins at now, fs: what happened before it has left the strip.
+function marksNow(from) {
+  if (journal.changes() !== marksMadeAt || from !== marksMadeFrom) {
     marksMadeAt = journal.changes();
-    marksOnTheStrip = journal.entries().filter((entry) => !(entry.kind === 'action' && entry.by === PAGE));
+    marksMadeFrom = from;
+    marksOnTheStrip = journal.entries().filter((entry) => {
+      const isOfThePage = entry.kind === 'action' && entry.by === PAGE;
+      return !isOfThePage && entry.time >= from;
+    });
   }
   return marksOnTheStrip;
 }
+
+// The time the world of the film began at, fs: the start of the film until a long run
+// outgrows it.
+let worldBeganAt = 0;
 
 // The moment that is looked at: { time (fs), step, isNow }.
 function momentLookedAt() {
@@ -499,7 +509,7 @@ function showFilmStrip() {
     isNow: !past,
     // A film of one moment has nothing to look back at: time has not gone.
     started: film.count() > 1,
-    marks: marksNow(),
+    marks: marksNow(film.moment(0).time),
   });
 }
 
@@ -515,13 +525,21 @@ function showJournal() {
     changes: journal.changes(),
     rearranged: journal.rearranged(),
     lookedAt: momentLookedAt(),
-    start: film.count() ? film.moment(0).time : 0,
+    start: worldBeganAt,
+    filmFrom: film.count() ? film.moment(0).time : 0,
     hasGone: state.md.steps > 0,
   });
 }
 
-// Looks at the moment of the film nearest to a time, fs.
+// Whether the moment of a time, fs, has left the film: a long run keeps its last stretch.
+function hasLeftTheFilm(time) {
+  return film.count() > 0 && time < film.moment(0).time - 1e-6;
+}
+
+// Looks at the moment of the film nearest to a time, fs. A moment that has left the film
+// cannot be looked at.
 function lookAtTime(time) {
+  if (hasLeftTheFilm(time)) return undefined;
   return lookAt(film.nearest(time));
 }
 
@@ -918,8 +936,8 @@ function beginLookingBack() {
 
 // Looks at the moment of the film with this number. The last moment is now.
 // again: compute the moment that is looked at once more (something is shown of it now that
-// its picture was not asked for).
-async function lookAt(number, again = false) {
+// its picture was not asked for). byThePlay: the film that is being played has come to it.
+async function lookAt(number, again = false, byThePlay = false) {
   const last = film.count() - 1;
   if (!state.md || last < 1) return;
   if (number >= last) {
@@ -930,6 +948,11 @@ async function lookAt(number, again = false) {
   if (past?.number === wanted && !again) return;
   if (!past) beginLookingBack();
   const moment = film.moment(wanted);
+  // A film that is being played goes on from the moment the person has gone to.
+  if (playing && !byThePlay) {
+    playing.time = moment.time;
+    playing.at = performance.now();
+  }
   past.number = wanted;
   past.moment = moment;
   // The time moves at once; the picture follows when its electrons are computed.
@@ -964,9 +987,49 @@ function fixedStatusOfThePast() {
   if (statusEl.classList.contains('error')) setStatus(sceneNote());
 }
 
+// ---- playing the film
+// While the page looks back, the start button plays the film on from the moment that is
+// looked at, at the speed the world is played at ("max": every moment, as fast as its
+// picture is computed). The play ends at now, where the world stands: the world itself is
+// let go on by a press there.
+// playing: the play that is going, or null: { time, at }: the time of the film it has
+// come to, fs, and the time of the page's clock then, ms.
+let playing = null;
+
+function stopPlaying() {
+  if (!playing) return;
+  playing = null;
+  refreshMd();
+}
+
+async function playTheFilm() {
+  const play = { time: past.moment.time, at: performance.now() };
+  playing = play;
+  refreshMd();
+  while (playing === play && past) {
+    const speed = state.settings.speed;
+    let number = past.number + 1;
+    if (speed > 0) {
+      const now = performance.now();
+      play.time += (speed * (now - play.at)) / 1000;
+      play.at = now;
+      number = Math.max(past.number, film.nearest(play.time));
+    }
+    if (number >= film.count() - 1) {
+      backToNow();
+      break;
+    }
+    if (number !== past.number) await lookAt(number, false, true);
+    // one moment for a frame of the screen at most
+    await new Promise((resolve) => requestAnimationFrame(resolve));
+  }
+  if (playing === play) stopPlaying();
+}
+
 // The page stops looking back without drawing anything: another world is on its way.
 function forgetThePast() {
   if (!past) return;
+  stopPlaying();
   past = null;
   lockTheWorld(false);
   if (state.md) engine.md('set', { session: state.md.session, pictures: true, frame: true });
@@ -975,6 +1038,7 @@ function forgetThePast() {
 // Back to the world as it is now.
 function backToNow() {
   if (!past) return;
+  stopPlaying();
   const before = shownResult();
   const worldMoved = past.worldMoved;
   past = null;
@@ -999,6 +1063,18 @@ function lookBy(moments) {
   lookAt(lookedAt + moments);
 }
 
+// The film keeps the last stretch of a long run (film.js): its oldest moments have left
+// it, and the moments that stay have numbers lower by so many. Whatever holds the number of
+// a moment follows. A moment that is looked at stays on the screen when it has left the
+// film; going on from it goes on from the start of what is left.
+function renumberAfterTheFilmLost(gone) {
+  const lowered = (number) => Math.max(0, number - gone);
+  plotted.from = lowered(plotted.from);
+  if (past) past.number = lowered(past.number);
+  const before = noteOpen?.before;
+  if (before && before.number !== null) before.number = lowered(before.number);
+}
+
 // The film as the run's worker writes it (workers/worker.js, "the film").
 function takeFilm(message) {
   if (!state.md || message.session !== state.md.session) return;
@@ -1010,8 +1086,10 @@ function takeFilm(message) {
   }
   // (the last moment may be taken the place of: it is looked into again)
   const momentsBefore = film.count();
-  film.add(message.frames);
-  findWhatToPlot(momentsBefore - 1);
+  const gone = film.add(message.frames);
+  if (message.anew && film.count()) worldBeganAt = film.moment(0).time;
+  if (gone) renumberAfterTheFilmLost(gone);
+  findWhatToPlot(momentsBefore - 1 - gone);
   film.addEvents(message.events);
   takeIntoJournal(message.done, message.events);
   // What was done while time stands comes without a frame: the strip and the journal show it.
@@ -1075,10 +1153,10 @@ function closeNote() {
   showNoteOpen();
 }
 
-// Pins a note to the moment that is looked at. Answers its id.
-function addNote(text, by = PERSON) {
-  const lookedAt = momentLookedAt();
-  const note = journal.addNote({ time: lookedAt.time, step: lookedAt.step, by, text, view: viewRemembered() });
+// Pins a note to a moment: the one that is looked at, unless another is given ({ time,
+// step }). Answers its id.
+function addNote(text, by = PERSON, at = momentLookedAt()) {
+  const note = journal.addNote({ time: at.time, step: at.step, by, text, view: viewRemembered() });
   showTopBar();
   return note.id;
 }
@@ -1092,7 +1170,8 @@ function removeNote(id) {
 // Looks at the moment of a note the way the note has kept.
 async function openNote(id) {
   const note = journal.note(id);
-  if (!note) return;
+  // (the screen of a moment that has left the film cannot be brought back)
+  if (!note || hasLeftTheFilm(note.time)) return;
   const before = noteOpen ? noteOpen.before : { number: past ? past.number : null, view: viewRemembered() };
   noteOpen = { id, before, onItsWay: true };
   showNoteOpen();
@@ -1457,9 +1536,20 @@ engine.onFrame = (f) => run.onFrame(f);
 engine.onFilm = (message) => takeFilm(message);
 // the panel of the dynamics (ui/dynamics.js) shows the run and its settings as they are now;
 // the legends of the potential say so when the scene is in a solvent
+// What the start button says of itself at now, kept while it speaks of the film.
+const TITLE_OF_START = $('md-run').title;
 const refreshMd = () => {
   dynamics.refresh();
   if (past) $('md-reset').disabled = true; // the world changes only at now
+  // While the page looks back the start button is the film's: it plays it and stops it.
+  const start = $('md-run');
+  if (past) {
+    start.setAttribute('aria-pressed', String(Boolean(playing)));
+    start.setAttribute('aria-label', playing ? 'Stop the film' : 'Play the film');
+    start.title = 'Play the film on from this moment, up to now';
+  } else {
+    start.title = TITLE_OF_START;
+  }
   const inSolvent = state.settings.solvent !== null;
   $('legend-esp-solvent').hidden = !inSolvent;
   $('legend-equi-solvent').hidden = !inSolvent;
@@ -1533,7 +1623,8 @@ const levelDrawn = createLevelDrawn($('level-drawn'));
 createLayers({ view, set: setView, onView });
 const cutPanel = createCutPanel({ view, onView, setCut, limit: cutLimit });
 // While the page looks back, the buttons of time mean the film: "one step forward" looks at
-// the next moment, and letting time go first comes back to now, where alone it can go.
+// the next moment, and the start button plays the film on from the moment that is looked
+// at, or stops it. Time itself is let go at now, where alone the world changes.
 const timeControls = {
   ...run.controls,
   step() {
@@ -1543,10 +1634,11 @@ const timeControls = {
   toggle() {
     if (!past) {
       run.controls.toggle();
-      return;
+    } else if (playing) {
+      stopPlaying();
+    } else {
+      playTheFilm();
     }
-    backToNow();
-    if (!state.md.running) run.command('run');
   },
 };
 const dynamics = createDynamicsPanel({ state, run: timeControls });
@@ -1839,6 +1931,22 @@ const agent = createAgent({
   redraw: () => { dirty = true; },
   library: () => library,
   lookingBack: () => Boolean(past),
+  setView,
+  onView,
+  lookedAt: () => momentLookedAt(),
+  levelDrawn: () => (shownResult() ? view.orbital : -1),
+  nameOf: (what) => nameInJournal(what),
+  // A note of the agent: at the moment of the film nearest to a time, or at now.
+  addNote(text, time) {
+    const md = state.md;
+    let at = { time: md.time, step: md.steps };
+    if (time !== null && film.count()) {
+      const moment = film.moment(film.nearest(time));
+      at = { time: moment.time, step: moment.step };
+    }
+    const id = addNote(text, AGENT, at);
+    return { id, time: at.time };
+  },
 });
 // an agent waiting for the run to stand sees every frame after the page has taken it
 const pageFrame = engine.onFrame;
@@ -1882,7 +1990,7 @@ window.chemsim = {
   composition: () => compositionNow(),
   // the fragments the scene is in now: { fragmentOf, count }
   fragments: () => fragmentsNow(),
-  md: { run: () => run.command('run'), pause: () => run.command('pause'), step: () => run.command('step'), reset: () => { run.stop(); return recompute(); } },
+  md: { run: () => run.command('run'), pause: () => run.command('pause'), step: () => run.command('step'), reset: () => { run.stop(); return recompute(); }, setSpeed: (speed) => timeControls.set('speed', speed) },
   // Field values on a flat cut (size x size, bottom row first) with the geometry needed to
   // recompute them elsewhere; null if the browser cannot read float pixels. field: 'psi',
   // 'rho', or 'esp' for the electrostatic potential as the shader sums it. at: where the cut

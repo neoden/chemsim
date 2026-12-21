@@ -59,7 +59,11 @@ try {
     await wait(600);
     const late = calls.join(' ');
     await wait(400);
-    out.still = { early, late, after: calls.join(' '), ok: early === 'grid' && late === 'grid exact' && calls.length === 2 };
+    // Another level drawn has its reading computed with the picture once more (the block
+    // under the diagram of levels): that picture is a second frame from the grid when it
+    // arrives after the first was drawn, and none when it arrives before.
+    const after = calls.join(' ');
+    out.still = { early, late, after, ok: /^grid( grid)?$/.test(early) && late === `${early} exact` && after === late };
     if (!out.still.ok) out.ok = false;
     await log('still ' + JSON.stringify(out.still));
   }

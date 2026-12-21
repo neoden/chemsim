@@ -34,16 +34,13 @@
   <button type="button" id="chip-speed" class="chip" aria-controls="run-settings" title="How fast the world is played"></button>
 
   <div class="spring"></div>
-  <!-- The line an agent reading the page learns the API from. A person has it under "Agent". -->
-  <p id="agent-hint" class="for-agents">Agents: this page has an API, start with <code>window.chemsim.help()</code>.</p>
-
   <button type="button" id="layers-open" class="word-button" aria-expanded="false" aria-controls="layers-popover" title="What is drawn in the scene; the number: how many things are drawn on top of the electrons">
     <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.5 L14 5.5 L8 8.5 L2 5.5 Z"></path><path d="M2 8.5 L8 11.5 L14 8.5"></path></svg>
     <span>Layers</span>
     <span class="muted" id="layers-count"></span>
   </button>
   <button type="button" id="run-settings-open" class="icon-button" aria-expanded="false" aria-controls="run-settings" aria-label="Settings of the run" title="Settings of the run: temperature, speed, time step, solvent, wall"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><line x1="2.5" y1="5" x2="13.5" y2="5"></line><line x1="2.5" y1="11" x2="13.5" y2="11"></line><circle cx="6" cy="5" r="1.7" fill="#1b1f2b"></circle><circle cx="10" cy="11" r="1.7" fill="#1b1f2b"></circle></svg></button>
-  <button type="button" id="agent-open" class="word-button" aria-expanded="false" aria-controls="agent-popover" title="How you watch the agent: its pace, whether it asks first, whether it may move your camera">
+  <button type="button" id="agent-open" class="word-button" aria-expanded="false" aria-controls="agent-popover" title="How you watch the agent: its pace, whether it asks first, whether it may select and move your camera">
     <i class="agent-dot" aria-hidden="true"></i>
     <span>Agent</span>
     <span class="muted" id="agent-pace-word"></span>
@@ -148,16 +145,21 @@
       <span>Pace</span>
       <div class="seg" id="agent-pace"><button type="button" data-v="slow">Slow</button><button type="button" data-v="normal">Normal</button><button type="button" data-v="fast">Fast</button></div>
     </div>
-    <label class="check" title="Whatever the agent wants to do to the world waits for you: allow it, refuse it, or go through a batch step by step. Its questions about the world are not asked about."><input type="checkbox" id="agent-ask-first">Ask me first</label>
+    <label class="check" title="Whatever the agent wants to do to the world waits for you: a card in the corner of the scene says what, and you allow it or decline it. Its questions about the world are not asked about."><input type="checkbox" id="agent-ask-first">Ask me first</label>
+    <label class="check" title="The agent may select atoms and molecules to show you what it speaks of; a line over the scene says so and takes you back. Off: what it would select comes as a suggestion."><input type="checkbox" id="agent-select" checked>Agent may select</label>
     <label class="check" title="The agent may turn, zoom and point your view to show you something, and follow atoms while the run goes. Whatever you do with the view yourself wins."><input type="checkbox" id="agent-camera" checked>Agent may move the camera</label>
     <div class="row" id="agent-focus" hidden><span>Camera</span><em id="agent-focus-what"></em><button type="button" id="agent-release" title="Let the view look at the middle of the scene again">Release</button></div>
-    <ol id="agent-feed" aria-label="What the agent has done, oldest first"></ol>
+    <div class="row" id="agent-allowed" hidden><em>Allowed while time stands</em><button type="button" id="agent-allowed-end" title="The agent asks again before it does anything to the world">Ask again</button></div>
   </div>
 </header>
 
 <div class="film" id="film" aria-label="The film of the run: press or drag to look at a moment of it"></div>
 
 <main>
+  <!-- The line an agent reading the page learns the API from; a person has it under "Agent".
+       It is in the text of the page and not in sight. It stands in <main>, where the tools
+       agents read a page with take its text from, and is in the accessibility tree. -->
+  <p id="agent-hint" class="for-agents">Agents: this page has an API, start with <code>window.chemsim.help()</code>.</p>
   <aside class="left" id="left" hidden>
     <div class="tabs" role="tablist" aria-label="Left panel">
       <button type="button" role="tab" data-tab="experiment" aria-selected="true" aria-controls="tab-experiment">Experiment</button>
@@ -217,6 +219,11 @@
           <span class="note-open-words"><span id="note-open-whose"></span><span id="note-open-text"></span></span>
           <button type="button" id="note-back" title="Back to where you looked before the note, and how">Back</button>
           <button type="button" id="note-keep" class="icon-button" aria-label="Stay here" title="Stay here: keep this view">×</button>
+        </div>
+        <div id="agent-changed" role="status" hidden>
+          <i class="agent-dot filled" aria-hidden="true"></i>
+          <span id="agent-changed-words"></span>
+          <button type="button" id="agent-changed-do">Back</button>
         </div>
       </div>
       <p id="status" role="status"></p>

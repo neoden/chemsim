@@ -9,19 +9,23 @@
 //    for both; the page adds to each what only it has (agent-help.js).
 // 2. Relaxation and building of molecules: not the engine's. The agent gets a molecule at
 //    its minimum and writes `add` itself.
-// 3. The page's own: the pace of what is shown, the person's approval, the camera.
+// 3. The page's own: the pace of what is shown, the person's approval, the camera, what
+//    is selected, notes.
 //
 // The world is the run of the page: it is there from the moment a scene is computed, and a
 // molecule at rest is that world standing at time zero (run.js). What an agent does is
-// journalled as 'ai', and the page shows it.
-import { composition } from './scene.js';
+// journalled as 'ai', and the page shows it where it shows what a person does: in the
+// journal, on the film strip, in the notes. The agent has no panel and no feed of its own:
+// what it says, it says where the person talks to it.
+import { composition, idsOf } from './scene.js';
 import { fromSMILES } from './smiles.js';
 import { findCompound } from './pubchem.js';
 import { BOHR_ANGSTROM, NUMBERS } from '../engine/src/units.js';
 import { inBohr, inFemtoseconds, inKelvin } from './quantities.js';
 import { createAgentCamera } from './agent-camera.js';
 import { PAGE_INTRODUCTION, PAGE_TOPICS, PAGE_NAMES, PAGE_DESCRIPTIONS, describedByThePage } from './agent-help.js';
-import { actionSaid, querySaid, answerSaid, eventSaid, runSaid, startSaid, lookSaid, said } from './agent-words.js';
+import { actionSaid, querySaid, runSaid, startSaid, lookSaid } from './agent-words.js';
+import { timeText } from './ui/format.js';
 
 // The methods of the engine an agent may call, and those of them that change the world and
 // so wait for the person's yes when they want to be asked first.
@@ -54,7 +58,11 @@ const isRefusal = (reply) => typeof reply?.error === 'string';
 // canvas, edit (the editor), mdStart, mdCommand, refreshMd (the run and its controls),
 // redraw() (the picture has to be drawn again), library() (the molecules the page has),
 // pretty(formula) (a composition as people write it), lookingBack() (the person looks at a
-// past moment of the film).
+// past moment of the film); setView(patch) and onView(fields, fn) (view.js);
+// lookedAt() (the moment that is looked at: { time, isNow }), levelDrawn() (the place of
+// the level drawn in the scene, or -1), nameOf(what) (what the page calls atoms an agent
+// names), addNote(text, time) (pins a note of the agent to the moment of a time, fs, or to
+// now when time is null; answers { id, time }).
 // Returns api (window.chemsim), and what the page tells the agent or asks of it: wake(frame)
 // after every frame of the run (null when the run ends), releaseCamera(now), personTook()
 // when the person turns or zooms, cameraTick(time) every animation frame (true if the camera
@@ -72,6 +80,8 @@ export function createAgent(page) {
     for (const waiter of [...waiters]) {
       if (waiter(frame)) waiters.delete(waiter);
     }
+    // Time may have gone: what was allowed while it stood is over.
+    showAllowed();
   }
 
   // Waits for a frame of the session that answers the clock command `seq` or a later one
@@ -120,15 +130,15 @@ export function createAgent(page) {
   }
 
   // ---- what the person sees of an agent, and what they allow it
-  // A caption over the scene while it acts, a feed of its steps, a pace, and approval.
+  // A caption over the scene while it acts, a pace, and approval.
   let agentPace = 'normal';
   let askFirst = false;
   let captionNumber = 0;
   const pace = () => PACES[agentPace];
 
-  // The controls and the feed are in the panel under the "Agent" button of the top bar.
-  // The button carries the pace in a word, and its dot fills once an agent has done
-  // something on this page.
+  // The controls are in the panel under the "Agent" button of the top bar. The button
+  // carries the pace in a word, and its dot fills once an agent has done something on this
+  // page.
   function showPace() {
     for (const button of $('agent-pace').children) {
       button.setAttribute('aria-pressed', String(button.dataset.v === agentPace));
@@ -149,17 +159,6 @@ export function createAgent(page) {
   }
   $('agent-ask-first').addEventListener('change', (event) => { askFirst = event.target.checked; });
   showPace();
-
-  function feed(text, kind = '') {
-    agentSeen();
-    const list = $('agent-feed');
-    const line = document.createElement('li');
-    line.textContent = text;
-    if (kind) line.className = kind;
-    list.append(line);
-    while (list.children.length > 60) list.firstElementChild.remove();
-    list.scrollTop = list.scrollHeight;
-  }
 
   // The caption says what the agent is doing; it goes away `ms` after the last one.
   function caption(text, ms = 2500) {
@@ -185,11 +184,166 @@ export function createAgent(page) {
     canvas: page.canvas,
     redraw,
     ask: async (query) => (await onTheWorld('query', { ask: query })).reply,
-    feed,
+    willMove: () => agentChanges('turned'),
     caption,
     pace,
     lookingBack: page.lookingBack,
   });
+
+  // ---- what the agent changes in the person's view: the selection, the camera
+  // The selection and the camera are the person's, and no part of the world. An agent that
+  // may change them does so directly, to show something; a line over the scene then says
+  // what it changed, for a few seconds, with the way back to how the view was. An agent
+  // that may not select has its selection shown as a suggestion the person can take.
+  const CHANGE_IS_SHOWN_FOR = 8000;
+  const SUGGESTION_IS_SHOWN_FOR = 15000;
+  let maySelect = true;
+  $('agent-select').addEventListener('change', (event) => { maySelect = event.target.checked; });
+  // The line that is shown: { before, did, selected, suggested, timer }, or null.
+  //   before     the selection and the view as they were before the agent's first change
+  //   did        what it changed: 'selected', 'turned'
+  //   selected   the selection it made, in words
+  //   suggested  the selection it suggests (view.js), while it may not select
+  let changed = null;
+  // The agent itself is changing the selection: the person is not.
+  let agentIsSelecting = false;
+
+  function selectionSaid(selection) {
+    if (!selection) return 'nothing';
+    if (selection.pieceOf) return page.nameOf({ fragment_of: selection.pieceOf });
+    return page.nameOf(selection.atoms);
+  }
+
+  function showChanged() {
+    const line = $('agent-changed');
+    line.hidden = !changed;
+    if (!changed) return;
+    let text;
+    if (changed.suggested !== undefined) {
+      text = `Agent suggests ${selectionSaid(changed.suggested)}`;
+    } else {
+      const parts = [];
+      if (changed.did.has('selected')) parts.push(`selected ${changed.selected}`);
+      if (changed.did.has('turned')) parts.push('turned the view');
+      text = `Agent ${parts.join(' and ')}`;
+    }
+    $('agent-changed-words').textContent = text;
+    $('agent-changed-do').textContent = changed.suggested !== undefined ? 'Select' : 'Back';
+  }
+
+  function forgetChanged() {
+    if (!changed) return;
+    clearTimeout(changed.timer);
+    changed = null;
+    showChanged();
+  }
+
+  // The line goes away by itself, unless the pointer rests on it.
+  function letChangedGoAfter(milliseconds) {
+    clearTimeout(changed.timer);
+    changed.timer = setTimeout(() => {
+      if ($('agent-changed').matches(':hover')) letChangedGoAfter(2000);
+      else forgetChanged();
+    }, milliseconds);
+  }
+
+  // The agent is about to change the view: what it was is kept for the way back.
+  function agentChanges(what, selected = null) {
+    const isASuggestion = changed?.suggested !== undefined;
+    if (!changed || isASuggestion) {
+      if (changed) clearTimeout(changed.timer);
+      changed = { before: { selection: page.view.selection, view: camera.kept() }, did: new Set(), selected: null, timer: null };
+    }
+    changed.did.add(what);
+    if (selected !== null) changed.selected = selected;
+    showChanged();
+    letChangedGoAfter(CHANGE_IS_SHOWN_FOR);
+  }
+
+  function selectForAgent(selection) {
+    agentIsSelecting = true;
+    page.setView({ selection });
+    agentIsSelecting = false;
+  }
+
+  $('agent-changed-do').addEventListener('click', () => {
+    if (!changed) return;
+    if (changed.suggested !== undefined) {
+      selectForAgent(changed.suggested);
+    } else {
+      selectForAgent(changed.before.selection);
+      camera.putBack(changed.before.view);
+    }
+    forgetChanged();
+  });
+  // The person selects something themselves: the line of the agent's change is over.
+  page.onView(['selection'], () => {
+    if (!agentIsSelecting) forgetChanged();
+  });
+
+  // What an agent may select, read into a selection of the page (view.js): nothing, an atom,
+  // two atoms, or the piece an atom is in. Answers { selection } or a refusal.
+  function selectionOf(what) {
+    const ids = idsOf(state.molecule);
+    const known = (id) => typeof id === 'string' && ids.includes(id);
+    const unknownAtom = (id) => refusal(`select: there is no atom "${id}" in the world`, 'mistake');
+    if (what === null || what === undefined) return { selection: null };
+    if (typeof what === 'string') return known(what) ? { selection: { atoms: [what] } } : unknownAtom(what);
+    if (Array.isArray(what) && (what.length === 1 || what.length === 2)) {
+      const missing = what.find((id) => !known(id));
+      if (missing !== undefined) return unknownAtom(missing);
+      if (what.length === 2 && what[0] === what[1]) return refusal('select: two atoms are two different atoms', 'mistake');
+      return { selection: { atoms: [...what] } };
+    }
+    if (typeof what === 'object' && !Array.isArray(what) && Object.keys(what).join() === 'fragment_of') {
+      return known(what.fragment_of) ? { selection: { pieceOf: what.fragment_of } } : unknownAtom(what.fragment_of);
+    }
+    return refusal('select: takes null, an atom ("N1"), two atoms (["N1", "B1"]) or the molecule an atom is in ({ "fragment_of": "N1" })', 'mistake');
+  }
+
+  // The selection of the page as an agent writes one.
+  function selectionWritten(selection) {
+    if (!selection) return null;
+    if (selection.pieceOf) return { fragment_of: selection.pieceOf };
+    return selection.atoms.length === 1 ? selection.atoms[0] : [...selection.atoms];
+  }
+
+  async function select(what) {
+    const run = await agentRun();
+    if (run.error) return run;
+    const read = selectionOf(what);
+    if (read.error) return read;
+    agentSeen();
+    if (!maySelect) {
+      if (changed) clearTimeout(changed.timer);
+      changed = { suggested: read.selection, timer: null };
+      showChanged();
+      letChangedGoAfter(SUGGESTION_IS_SHOWN_FOR);
+      return { selected: selectionWritten(page.view.selection), suggested: selectionWritten(read.selection), note: 'the person does not let the agent select ("Agent may select" is off): they see it as a suggestion' };
+    }
+    agentChanges('selected', selectionSaid(read.selection));
+    selectForAgent(read.selection);
+    return { selected: selectionWritten(page.view.selection) };
+  }
+
+  // A note of the agent, pinned to a moment of the film. It is no action on the world.
+  async function note(text, options = {}) {
+    const run = await agentRun();
+    if (run.error) return run;
+    const isText = typeof text === 'string' && text.trim().length > 0;
+    if (!isText) return refusal('note: takes the words of the note, a text that is not empty', 'mistake');
+    let time = null;
+    if (options?.at !== undefined) {
+      try {
+        time = inFemtoseconds(options.at);
+      } catch {
+        return refusal('note: at: a time is written with its unit: { "unit": "fs", "amount": 199.5 }', 'mistake');
+      }
+    }
+    agentSeen();
+    const pinned = page.addNote(text.trim(), time);
+    return { noted: true, at: { unit: 'fs', amount: pinned.time } };
+  }
 
   // ---- the page follows what an agent changed
   // The model an agent may have changed, into the page's settings and controls.
@@ -227,29 +381,12 @@ export function createAgent(page) {
 
   // ---- the methods of the engine, in the page
 
-  // What a run came to, in the feed; at a watching pace, a pause on what was found.
-  async function tellOfRun(reply, what) {
-    if (isRefusal(reply)) {
-      feed(`${what}: ${reply.error}`, 'error');
-      return;
-    }
-    const events = reply.events ?? [];
-    const bondsChanged = events.some((event) => event.type.startsWith('bond'));
-    for (const event of events) {
-      // A change of composition that came with a bond is said by the bond.
-      if (event.type === 'composition' && bondsChanged) continue;
-      feed(eventSaid(event), 'found');
-    }
-    const when = said(reply.at.time);
-    if (reply.state === 'paused') {
-      caption(`paused on ${reply.on.join(', ')}`, (pace()?.found_ms ?? 1500) + 1000);
-      feed(`paused at ${when} on ${reply.on.join(', ')}`, 'found');
-      await pauseFor('found_ms');
-    } else if (reply.state === 'stalled' || reply.state === 'failed') {
-      feed(`${reply.state} at ${when}: ${reply.failure}`, 'error');
-    } else {
-      feed(`stopped at ${when}${events.length ? '' : ', nothing happened'}`);
-    }
+  // A run that paused on an event: the caption says on which, and at a watching pace the
+  // page rests on it for a moment. What happened on the way is in the journal.
+  async function restOnWhatWasFound(reply) {
+    if (isRefusal(reply) || reply.state !== 'paused') return;
+    caption(`paused on ${reply.on.join(', ')}`, (pace()?.found_ms ?? 1500) + 1000);
+    await pauseFor('found_ms');
   }
 
   // The speed an agent's run is shown at: what it asks for, or what the page has, and not
@@ -300,9 +437,8 @@ export function createAgent(page) {
       refreshMd();
       engine.md('set', { session: run.session, speed: shown.speed });
     }
-    const what = runSaid(runArguments);
-    feed(`${what} (${shown.speed ? `${shown.speed} fs/s` : 'full speed'})`, 'act');
-    caption(what, 4000);
+    agentSeen();
+    caption(runSaid(runArguments), 4000);
 
     mdCommand('run', { stop: { for_fs: duration.femtoseconds }, byAgent: true });
     const hasStopped = (frame) => frame.stopped !== undefined;
@@ -314,21 +450,17 @@ export function createAgent(page) {
     let reply = frame.reply;
     if (!reply) reply = refusal(`run: ${frame.error}`, 'engine_failed');
     if (frame.stopped?.why === 'person') reply = { ...reply, page: { interrupted: 'the person paused the run' } };
-    await tellOfRun(reply, what);
+    await restOnWhatWasFound(reply);
     return reply;
   }
 
   // `act`: the action, shown as a movement at a watching pace, and a pause after it.
   async function actOnTheWorld(actArguments) {
-    const what = actionSaid(actArguments?.do);
-    feed(what, 'act');
-    if (pace()) caption(what);
+    agentSeen();
+    if (pace()) caption(actionSaid(actArguments?.do));
     const { reply, page: pageState } = await onTheWorld('act', actArguments, pace()?.glide_ms ?? 0);
     if (pageState) takeWorld(pageState);
-    if (isRefusal(reply)) {
-      feed(`refused by the engine: ${reply.error}`, 'error');
-      return reply;
-    }
+    if (isRefusal(reply)) return reply;
     await pauseFor('hold_ms');
     if (pageState?.wall_grown_to) {
       return { ...reply, page: { wall_grown_to: pageState.wall_grown_to } };
@@ -338,18 +470,18 @@ export function createAgent(page) {
 
   // `start`: the world of the page becomes the one the scenario describes.
   async function startOnThePage(startArguments) {
-    const what = startSaid(startArguments);
-    feed(what, 'act');
-    if (pace()) caption(what);
+    agentSeen();
+    if (pace()) caption(startSaid(startArguments));
     const { reply, page: pageState } = await onTheWorld('start', startArguments);
     if (pageState) takeWorld(pageState);
-    if (isRefusal(reply)) feed(`refused by the engine: ${reply.error}`, 'error');
+    // Another world: what was allowed was allowed in the world before.
+    if (!isRefusal(reply)) allowedWhileStanding = null;
     return reply;
   }
 
   async function askTheWorld(queryArguments) {
+    agentSeen();
     const { reply } = await onTheWorld('query', queryArguments);
-    feed(`${querySaid(queryArguments?.ask)} → ${answerSaid(reply)}`);
     return reply;
   }
 
@@ -521,7 +653,6 @@ export function createAgent(page) {
           name = smiles;
           source = { smiles };
         } else {
-          feed(`asking PubChem for ${query}`);
           const found = await findCompound(query);
           rough = found.molecule ?? (found.smiles ? fromSMILES(found.smiles) : null);
           if (!rough) return refusal(`build: PubChem has ${found.name}, but no structure for it`, 'not_now');
@@ -568,22 +699,47 @@ export function createAgent(page) {
     return { molecules };
   }
 
+  // The time the world stands at, as the page writes it.
+  const timeNow = () => timeText(state.md ? state.md.time : 0);
+
   // ---- the page's own requests
+  // The picture of the electrons, as page() names it.
+  const PICTURES = { orbital: 'level cloud', esp: 'surface potential', equi: 'equipotentials', none: 'none' };
+
   function pageNow() {
+    const view = page.view;
+    const lookedAt = page.lookedAt();
+    const level = page.levelDrawn();
     return {
       running: !!state.md?.running,
       speed: { unit: 'fs_per_s', amount: state.settings.speed },
       pace: agentPace,
       ask_first: askFirst,
+      allowed_while_time_stands: allowedWhileTimeStands(),
       waiting: current ? current.phase : null,
       editor_open: !!edit.active,
+      // what the person sees
+      looking_at: { time: { unit: 'fs', amount: lookedAt.time }, now: lookedAt.isNow },
+      selected: selectionWritten(view.selection),
+      level: level >= 0 ? level + 1 : null,
+      layers: {
+        picture: PICTURES[view.mode],
+        body: view.body,
+        names: view.names,
+        charges: view.charges,
+        skeleton: view.skeleton,
+        wall: view.wallRing,
+        cut: view.cut.on,
+      },
+      agent_may_select: maySelect,
+      agent_may_move_camera: camera.mayMove(),
     };
   }
 
   async function pauseTheClock() {
     const run = await agentRun();
     if (run.error) return run;
-    feed('pause', 'act');
+    agentSeen();
     mdCommand('pause');
     const stands = (frame) => !frame.running;
     await frameThat(run.session, state.md.seq, stands, 10000);
@@ -600,11 +756,13 @@ export function createAgent(page) {
     },
     release: async () => {
       camera.release();
-      feed('lets the camera go', 'act');
+      agentSeen();
       return camera.viewNow();
     },
     pause: () => pauseTheClock(),
     page: async () => pageNow(),
+    select: (what) => select(what),
+    note: (text, options) => note(text, options),
     molecules: () => libraryList(),
     build: (spec) => buildMolecule(spec),
     relax: (molecule, options) => relaxed(molecule, options),
@@ -619,7 +777,7 @@ export function createAgent(page) {
     const request = REQUESTS[method];
     if (!request) {
       const unknown = refusal(`unknown request "${method}"; there are: ${Object.keys(REQUESTS).join(', ')}`, 'mistake');
-      return { text: String(method), gated: false, exec: async () => unknown };
+      return { method, text: String(method), gated: false, exec: async () => unknown };
     }
     let text = method;
     if (method === 'act') text = actionSaid(methodArguments?.do);
@@ -627,33 +785,66 @@ export function createAgent(page) {
     else if (method === 'start') text = startSaid(methodArguments);
     else if (method === 'query') text = `ask: ${querySaid(methodArguments?.ask)}`;
     else if (method === 'look') text = lookSaid(methodArguments);
-    return { text, gated: CHANGES_THE_WORLD.has(method), exec: () => request(methodArguments, options) };
+    return { method, text, gated: CHANGES_THE_WORLD.has(method), exec: () => request(methodArguments, options) };
   }
 
-  // ---- the card: what the agent proposes, and the person's answer
-  // choose(options) resolves with the button pressed: 'all', 'step', 'refuse' for the whole
-  // proposal; 'allow', 'rest', 'stop' for one step of it.
+  // ---- the person's yes
+  // With "Ask me first", whatever changes the world waits for the person: a card in the
+  // corner of the scene says what the agent wants, and they allow it or decline it. A
+  // batch is one card with its steps, allowed or declined whole.
+  //
+  // "Allow all while time stands" allows this and every action after it until time next
+  // goes: while a world is being set up, the person does not answer for each atom moved.
+  // Letting time go, and loading another world, are always asked about.
+  // allowedWhileStanding: the world that was standing when the person said so,
+  // { session, steps }, or null.
+  let allowedWhileStanding = null;
+
+  function allowedWhileTimeStands() {
+    const allowed = allowedWhileStanding;
+    const md = state.md;
+    const isTheSameMoment = Boolean(allowed && md) && allowed.session === md.session && allowed.steps === md.steps;
+    if (allowed && !isTheSameMoment) allowedWhileStanding = null;
+    return isTheSameMoment;
+  }
+
+  // The row of the "Agent" panel that says so, with the way to take it back.
+  function showAllowed() {
+    $('agent-allowed').hidden = !allowedWhileTimeStands();
+  }
+  $('agent-allowed-end').addEventListener('click', () => {
+    allowedWhileStanding = null;
+    showAllowed();
+  });
+
+  // Whether a step waits for the person's yes.
+  function mustBeAskedAbout(step) {
+    if (!step.gated) return false;
+    return !(step.method === 'act' && allowedWhileTimeStands());
+  }
+
+  // The card: what the agent proposes. choose(options) shows the buttons and resolves with
+  // the one pressed: 'allow', 'decline', 'standing'.
   function card(title, steps) {
     const element = $('agent-ask');
     const list = element.querySelector('ol');
     const buttons = element.querySelector('.buttons');
     element.querySelector('.title').textContent = title;
     list.textContent = '';
+    list.classList.toggle('one', steps.length === 1);
     for (const step of steps) {
       const line = document.createElement('li');
-      line.textContent = step.text;
+      line.textContent = step.text.charAt(0).toUpperCase() + step.text.slice(1);
       if (!step.gated) line.className = 'look';
       list.append(line);
     }
     element.hidden = false;
 
-    const LABEL = {
-      all: steps.length > 1 ? 'Run all' : 'Allow',
-      step: 'Step by step',
-      refuse: 'Refuse',
-      allow: 'Allow this step',
-      rest: 'Run the rest',
-      stop: 'Stop',
+    const LABEL = { allow: 'Allow', decline: 'Decline', standing: 'Allow all while time stands' };
+    const HINT = {
+      allow: 'Let the agent do this',
+      decline: 'The agent does not do this, and is told that you declined',
+      standing: 'Let the agent do this and whatever else it does to the world until time next goes. Letting time go is asked about again.',
     };
     return {
       choose(options) {
@@ -664,14 +855,15 @@ export function createAgent(page) {
             button.type = 'button';
             button.dataset.v = option;
             button.textContent = LABEL[option];
-            if (option === 'all' || option === 'allow') button.className = 'yes';
+            button.title = HINT[option];
+            if (option === 'allow') button.className = 'yes';
             button.addEventListener('click', () => {
               buttons.textContent = '';
               resolve(option);
             });
             buttons.append(button);
           }
-          buttons.querySelector('.yes')?.focus();
+          buttons.querySelector('.yes').focus();
         });
       },
       mark(number, how) {
@@ -693,57 +885,47 @@ export function createAgent(page) {
   // Does the steps, asking first if the person wants that; at most one proposal is open.
   // operation.phase says what is being waited for: the person ('approval') or the work.
   async function perform(operation, title, steps, keepGoing = false) {
-    const needsYes = askFirst && steps.some((step) => step.gated);
+    const needsYes = askFirst && steps.some(mustBeAskedAbout);
     const shown = needsYes ? card(title, steps) : null;
-    let mode = 'all';
+    let declined = false;
     if (shown) {
-      feed(`asks: ${title}`, 'now');
+      // What is allowed while time stands is an action: a proposal without one cannot be.
+      const hasAction = steps.some((step) => step.method === 'act');
       operation.phase = 'approval';
-      mode = await shown.choose(steps.length > 1 ? ['all', 'step', 'refuse'] : ['all', 'refuse']);
+      const choice = await shown.choose(hasAction ? ['allow', 'decline', 'standing'] : ['allow', 'decline']);
       operation.phase = 'working';
-      if (mode === 'refuse') feed('you refused', 'error');
-      else if (mode === 'step') feed('you go step by step');
-      else feed('you allowed it');
+      declined = choice === 'decline';
+      if (choice === 'standing' && state.md) {
+        allowedWhileStanding = { session: state.md.session, steps: state.md.steps };
+      }
+      showAllowed();
     }
 
     const answers = [];
-    // Why the steps after this one are not done: 'refused' or 'error'.
-    let ended = null;
+    // A step was refused by the engine or by the page: the steps after it are not done.
+    let failed = false;
     for (let number = 0; number < steps.length; number++) {
       const step = steps[number];
-      if (mode === 'refuse' || ended) {
+      if (declined || failed) {
         answers.push({ skipped: true });
         shown?.mark(number, 'skipped');
         continue;
-      }
-      if (mode === 'step' && step.gated) {
-        shown.at(number);
-        operation.phase = 'approval';
-        const choice = await shown.choose(['allow', 'rest', 'stop']);
-        operation.phase = 'working';
-        if (choice === 'rest') mode = 'all';
-        if (choice === 'stop') {
-          feed(`you stopped it before: ${step.text}`, 'error');
-          answers.push({ skipped: true, refused: true });
-          shown.mark(number, 'refused');
-          ended = 'refused';
-          continue;
-        }
       }
       shown?.at(number);
       const answer = await step.exec();
       answers.push(answer);
       shown?.mark(number, isRefusal(answer) ? 'failed' : 'done');
-      if (isRefusal(answer) && !keepGoing) ended = 'error';
+      if (isRefusal(answer) && !keepGoing) failed = true;
     }
     shown?.close();
+    showAllowed();
 
     const result = { answers };
-    if (mode === 'refuse' || ended === 'refused') {
+    if (declined) {
       result.refused = true;
-      result.error = 'the person refused';
+      result.error = 'the person declined';
       result.consequence = 'not_now';
-    } else if (ended === 'error') {
+    } else if (failed) {
       const failedAt = answers.findIndex(isRefusal);
       result.error = `request ${failedAt} was refused: ${answers[failedAt].error}`;
       result.consequence = answers[failedAt].consequence;
@@ -799,7 +981,7 @@ export function createAgent(page) {
   function asOperation(method, methodArguments, options = {}) {
     const work = async (operation) => {
       const step = stepOf(method, methodArguments, options);
-      return oneAnswer(await perform(operation, 'Agent wants to', [step]));
+      return oneAnswer(await perform(operation, `Agent wants to, at ${timeNow()}`, [step]));
     };
     return operate(work, options.wait_s);
   }
@@ -822,7 +1004,9 @@ export function createAgent(page) {
     build: (spec, options = {}) => asOperation('build', spec, options),
     relax: (molecule, options = {}) => asOperation('relax', molecule, options),
 
-    // The person's camera.
+    // What the person looks at: the selection, notes at moments of the film, the camera.
+    select: (what) => select(what),
+    note: (text, options) => note(text, options),
     look: (wanted) => REQUESTS.look(wanted),
     view: () => REQUESTS.view(),
     release: () => REQUESTS.release(),
@@ -838,7 +1022,7 @@ export function createAgent(page) {
         return Promise.resolve(notAList);
       }
       const steps = requests.map((request) => stepOf(request?.method, request?.arguments, request?.options));
-      const title = name ? `Agent proposes “${name}”` : 'Agent proposes';
+      const title = name ? `Agent proposes “${name}”, at ${timeNow()}` : `Agent proposes, at ${timeNow()}`;
       return operate(async (operation) => {
         const result = await perform(operation, title, steps, keepGoing);
         const answers = result.answers.map((answer, number) => ({ method: requests[number]?.method, ...answer }));
@@ -861,7 +1045,12 @@ export function createAgent(page) {
     api,
     wake,
     releaseCamera: camera.release,
-    personTook: camera.personTook,
+    // The person turned or zoomed the view: the agent's movement ends, and so does the way
+    // back to how the view was before the agent turned it.
+    personTook() {
+      camera.personTook();
+      if (changed?.did?.has('turned')) forgetChanged();
+    },
     cameraTick: camera.tick,
     atomsRenumbered: camera.atomsRenumbered,
   };

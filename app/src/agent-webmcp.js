@@ -106,6 +106,34 @@ const PAGE_TOOLS = [
     },
     call: (api, input) => api.look(input),
   },
+  {
+    name: 'select',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        what: { description: 'null for nothing, an atom ("N1"), two atoms (["N1", "B1"]), or the molecule an atom is in ({ "fragment_of": "N1" })' },
+      },
+      required: ['what'],
+      additionalProperties: false,
+    },
+    call: (api, input) => api.select(input.what),
+  },
+  {
+    name: 'note',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        text: { type: 'string', description: 'the words of the note' },
+        at: { type: 'object', description: 'the time of the moment it is pinned to: { "unit": "fs", "amount": 199.5 }; not written: now' },
+      },
+      required: ['text'],
+      additionalProperties: false,
+    },
+    call(api, input) {
+      const { text, ...options } = input;
+      return api.note(text, options);
+    },
+  },
   { name: 'view', inputSchema: NO_ARGUMENTS, call: (api) => api.view() },
   { name: 'release', inputSchema: NO_ARGUMENTS, call: (api) => api.release() },
 ];

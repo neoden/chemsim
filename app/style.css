@@ -451,49 +451,6 @@ button[aria-selected="true"],
 }
 
 /* the feed of what an agent has done */
-#agent-feed {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  max-height: 220px;
-  margin: 0;
-  padding: 0;
-  overflow-y: auto;
-  list-style: none;
-  font-size: 12.5px;
-}
-
-#agent-feed li {
-  padding-left: 14px;
-  text-indent: -14px;
-  color: var(--muted);
-}
-
-#agent-feed li::before {
-  content: '· ';
-}
-
-#agent-feed li.act {
-  color: var(--text);
-}
-
-#agent-feed li.act::before {
-  content: '▸ ';
-  color: var(--accent);
-}
-
-#agent-feed li.found {
-  color: #9fe0b0;
-}
-
-#agent-feed li.error {
-  color: var(--danger);
-}
-
-#agent-feed li.now {
-  color: var(--accent);
-}
-
 /* ---- the film strip */
 
 .film {
@@ -874,6 +831,16 @@ main {
   color: var(--text);
 }
 
+/* what happened before the film begins: it can be read, not looked at */
+.journal .left-the-film {
+  opacity: .55;
+}
+
+.journal .left-the-film .journal-main,
+.journal-heading.left-the-film {
+  cursor: default;
+}
+
 /* the moment that is looked at */
 .journal-looked-at {
   flex: none;
@@ -1049,9 +1016,18 @@ main {
   transform: translateX(-50%);
 }
 
+/* while the agent's card is open in the corner, the lines keep to the left of it */
+.stage:has(#agent-ask:not([hidden])) #stage-lines {
+  left: 54px;
+  align-items: flex-start;
+  max-width: calc(100% - 54px - 370px);
+  transform: none;
+}
+
 /* while the page looks back: which moment is looked at, where the world stands, the way back */
 #past-banner,
-#note-open-line {
+#note-open-line,
+#agent-changed {
   display: flex;
   align-items: center;
   gap: 12px;
@@ -1063,12 +1039,19 @@ main {
 }
 
 #past-banner[hidden],
-#note-open-line[hidden] {
+#note-open-line[hidden],
+#agent-changed[hidden] {
   display: none;
 }
 
+.agent-dot.filled {
+  flex: none;
+  background: var(--agent);
+}
+
 #past-banner button,
-#note-back {
+#note-back,
+#agent-changed button {
   flex: none;
   height: 28px;
   white-space: nowrap;
@@ -1861,21 +1844,25 @@ dialog form {
   pointer-events: none;
 }
 
+/* what the agent asks to be allowed: a card in the upper right corner of the scene, under
+   the end of the film strip where now is, in the agent's colour */
 #agent-ask {
   position: absolute;
-  left: 50%;
-  top: 86px;
-  width: min(480px, 80%);
-  padding: 10px 14px 12px;
-  background: rgba(20, 23, 32, .95);
-  border: 1px solid var(--accent-line);
+  right: 12px;
+  top: 12px;
+  z-index: 3;
+  width: min(340px, calc(100% - 80px));
+  padding: 10px 12px 12px;
+  background: rgba(20, 23, 32, .97);
+  border: 1px solid var(--agent);
   border-radius: 12px;
-  transform: translateX(-50%);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .5);
 }
 
 #agent-ask .title {
-  margin: 0 0 6px;
-  font-weight: 600;
+  margin: 0 0 4px;
+  font-size: 12px;
+  color: var(--muted);
 }
 
 #agent-ask ol {
@@ -1909,9 +1896,15 @@ dialog form {
   text-decoration: line-through;
 }
 
+/* one thing asked for is a sentence, not a list of one */
+#agent-ask ol.one {
+  padding-left: 0;
+  list-style: none;
+}
+
 #agent-ask .buttons {
   display: flex;
-  justify-content: flex-end;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
