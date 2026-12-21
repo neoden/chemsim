@@ -124,28 +124,29 @@ export function createAgent(page) {
   let captionNumber = 0;
   const pace = () => PACES[agentPace];
 
-  // The panel is there from the start, folded to one line that says agents can work here.
-  // It unfolds when an agent first does something, so that the person sees what it does;
-  // after that it stays as the person leaves it.
-  let unfolded = false;
-
-  function agentSeen() {
-    if (!unfolded) {
-      $('agent-controls').open = true;
-      unfolded = true;
-    }
+  // The controls and the feed are in the panel under the "Agent" button of the top bar.
+  // The button carries the pace in a word, and its dot fills once an agent has done
+  // something on this page.
+  function showPace() {
     for (const button of $('agent-pace').children) {
       button.setAttribute('aria-pressed', String(button.dataset.v === agentPace));
     }
+    $('agent-pace-word').textContent = agentPace;
     $('agent-ask-first').checked = askFirst;
+  }
+
+  function agentSeen() {
+    $('agent-open').classList.add('seen');
+    showPace();
   }
   for (const button of $('agent-pace').children) {
     button.addEventListener('click', () => {
       agentPace = button.dataset.v;
-      agentSeen();
+      showPace();
     });
   }
   $('agent-ask-first').addEventListener('change', (event) => { askFirst = event.target.checked; });
+  showPace();
 
   function feed(text, kind = '') {
     agentSeen();

@@ -22,7 +22,7 @@ const shownWhereLetGo = (s, energyBefore) => {
 };
 async function openApp(query) {
   const done = new Promise((r) => frame.addEventListener('load', r, { once: true }));
-  frame.src = '/app/index.html?wobble=0&' + query;
+  frame.src = '/app/index.html?wobble=0&tool=carry&' + query;
   await done;
   const w = frame.contentWindow;
   while (!w.chemsim) await sleep(20);

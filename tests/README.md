@@ -21,6 +21,7 @@ Headless Chromium, on the machine's GPU:
 node tests/run-browser.mjs render-check.html       # grid-sampled frames against exact evaluation, still frames, frame time
 node tests/run-browser.mjs cut-check.html          # the cut: field accuracy on flat cuts through atoms, the cut of the view and its controls
 node tests/run-browser.mjs esp-check.html          # potential: shader against CPU, colours, both scales, equipotentials
+node tests/run-browser.mjs frame-check.html        # the frame: the top bar, the film strip, the left panel and its tabs, the panels of the top bar, the layers, the tools of the scene, the records
 node tests/run-browser.mjs md-check.html           # dynamics: start, pause, step, reset, speed, no orbital flicker, the wall
 node tests/run-browser.mjs solvent-check.html      # the solvent: chosen at rest and in a run, by a person and by an agent; the picture is in it; experiments start in vacuum
 node tests/run-browser.mjs agent-check.html        # the API for agents (window.chemsim): the engine's methods through the page, building and relaxing molecules (SMILES, PubChem played back), batches, pace, approval, the camera, loading a scenario
@@ -33,8 +34,11 @@ node tests/run-browser.mjs experiments-check.html  # every experiment loads; han
 node tests/run-browser.mjs speed-check.html        # frame time per molecule
 node tests/run-browser.mjs site-check.html         # the built dist/: works from a subfolder, no external requests, licences in place
 node tests/run-browser.mjs ../not-isolated/tests/isolation-check.html   # served without the two headers, the page says why it does not compute
-node tests/screenshot.mjs "mol=bh3nh3&wobble=0" tests/out/app.png
+node tests/screenshot.mjs "mol=bh3nh3&wobble=0" tests/out/app.png 1100x720
+node tests/screenshot.mjs "mol=bh3nh3&wobble=0" tests/out/layers.png 1100x720 --do="document.getElementById('layers-open').click()"
 ```
+
+`--do` runs in the page once it is ready, before the picture is taken.
 
 Flags for `run-browser.mjs`:
 
@@ -61,6 +65,7 @@ The page reads these, which is how the checks set it up:
 | `experiment` | experiment key |
 | `orb` | `homo`, `lumo`, or an orbital number |
 | `body`, `wobble`, `yaw`, `pitch` | view |
+| `tool` | `carry`: the Carry tool is pressed from the start (`look` without it) |
 | `canvas` | `WxH` |
 | `bodygrid=0`, `orbgrid=0` | evaluate the body / the orbital exactly at every ray step instead of from the grid |
 | `cut=1` | cut the cloud open |

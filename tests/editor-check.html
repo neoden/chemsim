@@ -1,6 +1,9 @@
 <!doctype html><meta charset="utf-8"><title>editor check</title>
 <style>body{margin:0;background:#222}iframe{border:0;display:block}</style>
-<iframe id="app" width="1400" height="900"></iframe>
+<!-- Taller than the windows of the other checks: the film and the records take height from the scene, and a
+     click at the middle of a short bond lands on the bond only while the picture is large enough (an atom is
+     taken within 13 px of its nucleus). -->
+<iframe id="app" width="1400" height="1060"></iframe>
 <script type="module">
 // The molecule editor in the browser, through real mouse events: a new molecule grown by
 // its hydrogens, a double bond drawn, an element changed, undo, relaxation with the engine,
@@ -45,7 +48,7 @@ try {
   // ---- a new molecule
   $('edit-new').click();
   note('“New” opens the editor on methane, with its toolbar and skeleton', await shown() && ed.active && formula() === 'CH₄' && !$('edit-bar').hidden && d.querySelectorAll('#skeleton circle').length === 5 && d.querySelectorAll('#skeleton line').length === 4);
-  note('the lists and the dynamics stand still while editing', $('mol').closest('.field').inert && $('md-panel').inert && $('edit-open').inert && !s.md);
+  note('the lists and the dynamics stand still while editing', $('mol').closest('.field').inert && $('time-buttons').inert && $('run-settings').inert && $('edit-open').inert && !s.md);
   await report('editor-1-methane.png', c.snapshot());
 
   let h = freeH(0);
@@ -152,7 +155,7 @@ try {
   await until(() => !ed.active && s.molecule?.key?.startsWith('my-') && !$('edit-open').inert);
   const key = s.mol, option = [...$('mol').options].find((o) => o.value === key);
   note(`“Done” leaves the editor with the molecule in the scene and in the list: “${option?.text}” under “${option?.parentElement.label}”`,
-    !ed.active && $('edit-bar').hidden && option?.text === 'my formaldehyde' && option.parentElement.label === 'My molecules' && $('mol').value === key && !$('md-panel').inert && [...$('mol2').options].some((o) => o.value === key));
+    !ed.active && $('edit-bar').hidden && option?.text === 'my formaldehyde' && option.parentElement.label === 'My molecules' && $('mol').value === key && !$('time-buttons').inert && !$('run-settings').inert && [...$('mol2').options].some((o) => o.value === key));
   note('its centre is at the origin and the cloud is drawn', Math.hypot(...[0, 1, 2].map((i) => s.molecule.positions.filter((_, q) => q % 3 === i).reduce((x, y) => x + y, 0))) < 1e-4 && d.querySelectorAll('#skeleton circle').length === 0);
 
   // ---- after a reload it is still there and behaves as any molecule

@@ -1,0 +1,294 @@
+<!doctype html><meta charset="utf-8"><title>frame check</title>
+<style>body{margin:0;background:#222}iframe{border:0;display:block}</style>
+<!-- The window the page is laid out for: beside it stands the browser's side panel with the agent. -->
+<iframe id="app" width="1100" height="720"></iframe>
+<script type="module">
+// The frame of the page: the top bar, the film strip, the left panel with its tabs, the
+// panels that open under the buttons of the top bar, the layers, the tools of the scene,
+// the records under it; the wobble of the view.
+import { project, cameraBasis } from '/app/src/render/fog.js';
+import { timeText } from '/app/src/ui/format.js';
+
+const report = (name, body) => fetch('/__report/' + name, { method: 'POST', body });
+const appFrame = document.getElementById('app');
+const out = { ok: true, checks: [] };
+
+function note(text, good) {
+  out.checks.push(`${good ? 'ok   ' : 'WRONG'} ${text}`);
+  if (!good) out.ok = false;
+}
+
+const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+
+async function until(condition, milliseconds = 30000) {
+  const startedAt = performance.now();
+  while (!condition()) {
+    if (performance.now() - startedAt > milliseconds) return false;
+    await sleep(20);
+  }
+  return true;
+}
+
+async function openApp(query) {
+  const loaded = new Promise((resolve) => appFrame.addEventListener('load', resolve, { once: true }));
+  appFrame.src = '/app/index.html?wobble=0&' + query;
+  await loaded;
+  const appWindow = appFrame.contentWindow;
+  while (!appWindow.chemsim) await sleep(20);
+  await appWindow.chemsim.ready;
+  return appWindow;
+}
+
+// The radius of the drawn circle of the wall, px; 0 when it is not drawn.
+const ringRadius = (page) => Number(page.querySelector('#wall-ring circle').getAttribute('r'));
+
+try {
+  // ---- one molecule at rest: what the frame says before time starts
+  {
+    const appWindow = await openApp('mol=bh3nh3');
+    const page = appWindow.document;
+    const chemsim = appWindow.chemsim;
+    const state = chemsim.state;
+    const view = chemsim.pageView;
+    const $ = (id) => page.getElementById(id);
+
+    note(`the top bar names the scene: "${$('scene-title').textContent}", "${$('scene-state').textContent}", at ${$('time-now').textContent}`,
+      $('scene-title').textContent === 'Untitled experiment' && $('scene-state').textContent === 'not started: BH₃NH₃' && $('time-now').textContent === '0.0 fs');
+    note(`and the settings of the run in a word each: "${$('chip-temperature').textContent}", "${$('chip-speed').textContent}"`,
+      $('chip-temperature').textContent === '300 K' && $('chip-speed').textContent === '30 fs/s');
+    note('the film strip has no moment to show yet, and the records say what will be drawn',
+      page.querySelector('.film-cursor-text').hidden && $('md-chart').hidden && !$('records-empty').hidden);
+    note('the page says in its text that it has an API for agents',
+      /window\.chemsim\.help\(\)/.test(page.body.innerText));
+
+    // the left panel and its tabs
+    note('the left panel is closed at first', $('left').hidden && $('left-toggle').getAttribute('aria-expanded') === 'false');
+    const sceneWidthBefore = $('view').clientWidth;
+    $('left-toggle').click();
+    await sleep(100);
+    note(`its button opens it on "Experiment", and the scene gives it room (${sceneWidthBefore} px -> ${$('view').clientWidth} px)`,
+      !$('left').hidden && !$('tab-experiment').hidden && $('tab-world').hidden && $('tab-journal').hidden
+      && /Untitled experiment/.test($('tab-experiment').textContent) && $('view').clientWidth < sceneWidthBefore - 200);
+    page.querySelector('[data-tab="world"]').click();
+    note('a tab shows its own pane alone',
+      $('tab-experiment').hidden && !$('tab-world').hidden && page.querySelector('[data-tab="world"]').getAttribute('aria-selected') === 'true');
+    $('left-toggle').click();
+    note('the button closes the panel again', $('left').hidden);
+
+    // the panels under the buttons of the top bar
+    $('layers-open').click();
+    const layersBox = $('layers-popover').getBoundingClientRect();
+    note(`"Layers" opens its panel under the button, inside the window (${layersBox.left.toFixed(0)} to ${layersBox.right.toFixed(0)} px of ${appWindow.innerWidth})`,
+      !$('layers-popover').hidden && $('layers-open').getAttribute('aria-expanded') === 'true'
+      && layersBox.left >= 0 && layersBox.right <= appWindow.innerWidth && layersBox.top >= $('layers-open').getBoundingClientRect().bottom);
+    $('run-settings-open').click();
+    note('opening another panel closes the first', $('layers-popover').hidden && !$('run-settings').hidden);
+    page.dispatchEvent(new appWindow.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    note('Escape closes a panel', $('run-settings').hidden && $('run-settings-open').getAttribute('aria-expanded') === 'false');
+    $('agent-open').click();
+    $('view').dispatchEvent(new appWindow.PointerEvent('pointerdown', { bubbles: true, pointerId: 1, clientX: 400, clientY: 300 }));
+    $('view').dispatchEvent(new appWindow.PointerEvent('pointerup', { bubbles: true, pointerId: 1, clientX: 400, clientY: 300 }));
+    note('a press outside a panel closes it', $('agent-popover').hidden);
+    $('chip-speed').click();
+    note('the word for the speed opens the settings of the run', !$('run-settings').hidden);
+    $('chip-speed').click();
+    note('and closes them', $('run-settings').hidden);
+
+    // the layers
+    note(`the button of the layers counts what is drawn on top of the electrons: ${$('layers-count').textContent}`, $('layers-count').textContent === '3');
+    $('names').click();
+    note('"Atom names" off: the names are not drawn, and the count is one less', $('labels').hidden && $('layers-count').textContent === '2');
+    $('names').click();
+    $('cut-on').click();
+    note('"Cut" on: its settings come under it, the count is one more',
+      view.cut.on && !$('cut-controls').hidden && $('layers-count').textContent === '4' && !$('labels').hidden);
+    $('cut-on').click();
+    page.querySelector('input[name="picture"][value="esp"]').click();
+    note('"Surface potential" is drawn in place of the cloud of a level: its scale and its legend come, the body is not a choice',
+      view.mode === 'esp' && !$('esp-range-field').hidden && $('equi-field').hidden && !$('legend-esp').hidden && $('legend-orbital').hidden && $('body').disabled);
+    page.querySelector('input[name="picture"][value="equi"]').click();
+    note('"Equipotentials" brings the value of its surfaces', view.mode === 'equi' && !$('equi-field').hidden && $('esp-range-field').hidden && !$('legend-equi').hidden);
+    page.querySelector('input[name="picture"][value="orbital"]').click();
+    note('"Level cloud" brings the first picture back', view.mode === 'orbital' && !$('legend-orbital').hidden && !$('body').disabled);
+
+    // the circle of the wall before there is a run
+    await sleep(100);
+    const ringAtRest = ringRadius(page);
+    $('run-settings-open').click();
+    await sleep(100);
+    const ringWithSettings = ringRadius(page);
+    $('wall-ring-on').click();
+    await sleep(100);
+    const ringLayerOff = ringRadius(page);
+    $('wall-ring-on').click();
+    $('run-settings-open').click();
+    note(`before a run the circle of the wall is drawn while the settings of the run are open (${ringAtRest} px closed, ${ringWithSettings.toFixed(0)} px open), unless its layer is off (${ringLayerOff} px)`,
+      ringAtRest === 0 && ringWithSettings > 50 && ringLayerOff === 0);
+
+    // the agent's pace on its button
+    $('agent-open').click();
+    page.querySelector('#agent-pace [data-v="fast"]').click();
+    note(`the "Agent" button says the pace: "${$('agent-pace-word').textContent}"`, $('agent-pace-word').textContent === 'fast');
+    $('agent-open').click();
+
+    // ---- time goes: the top bar, the film strip, the records
+    $('md-speed').value = 100;
+    $('md-speed').dispatchEvent(new appWindow.Event('input'));
+    note(`the fastest speed is written "${$('chip-speed').textContent}"`, $('chip-speed').textContent === 'max');
+    $('md-thermo').click();
+    note(`without the thermostat its word is "${$('chip-temperature').textContent}"`, $('chip-temperature').textContent === 'no thermostat');
+    $('md-thermo').click();
+    $('md-run').click();
+    await until(() => state.md?.time > 40);
+    note('while time goes the button reads "Pause"', $('md-run').getAttribute('aria-label') === 'Pause' && $('md-run').getAttribute('aria-pressed') === 'true');
+    $('md-run').click();
+    await until(() => !state.md.running);
+    await sleep(300);
+    const time = state.md.time;
+    const cursorText = page.querySelector('.film-cursor-text');
+    const marks = [...page.querySelectorAll('.film-mark:not(.first)')].filter((mark) => !mark.hidden);
+    const marksAt = marks.map((mark) => parseFloat(mark.style.left));
+    const marksInOrder = marksAt.every((left, index) => left > 0 && left < 100 && (index === 0 || left > marksAt[index - 1]));
+    note(`paused at ${time} fs: the top bar says "${$('time-now').textContent}" and "${$('scene-state').textContent}", the button reads "Start"`,
+      $('time-now').textContent === timeText(time) && $('scene-state').textContent === 'now: BH₃NH₃' && $('md-run').getAttribute('aria-label') === 'Start');
+    note(`the film strip is filled to its end, where the moment stands ("${cursorText.textContent}"), with ${marks.length} marks of time before it (${marks.map((mark) => mark.textContent).join(', ')})`,
+      cursorText.textContent === `${timeText(time)} · now` && cursorText.classList.contains('at-the-end') && page.querySelector('.film-played').style.width === '100%'
+      && marks.length >= 1 && marks.length <= 4 && marksInOrder);
+    note('the energies are drawn under the scene', !$('md-chart').hidden && $('md-chart').width > 300 && $('records-empty').hidden);
+    note(`in a run the circle of the wall is drawn (${ringRadius(page).toFixed(0)} px)`, ringRadius(page) > 50);
+    $('wall-ring-on').click();
+    await sleep(100);
+    note('and not with its layer off, though the wall is there', ringRadius(page) === 0 && state.settings.wall);
+    $('wall-ring-on').click();
+
+    const sceneHeightBefore = $('view').clientHeight;
+    $('records-toggle').click();
+    await sleep(100);
+    note(`the records fold to their heading and the scene takes the room (${sceneHeightBefore} px -> ${$('view').clientHeight} px)`,
+      $('records-body').hidden && $('records-toggle').getAttribute('aria-expanded') === 'false' && $('view').clientHeight > sceneHeightBefore + 80);
+    $('records-toggle').click();
+    note('and unfold', !$('records-body').hidden);
+
+    $('md-reset').click();
+    await until(() => !state.md);
+    await sleep(200);
+    note('"Reset" takes the frame back to before the start',
+      $('time-now').textContent === '0.0 fs' && $('scene-state').textContent === 'not started: BH₃NH₃' && cursorText.hidden && $('md-chart').hidden);
+    await report('frame.png', chemsim.snapshot());
+  }
+
+  // ---- two molecules: the tools of the scene
+  {
+    const appWindow = await openApp('mol=bh3&second=nh3');
+    const page = appWindow.document;
+    const chemsim = appWindow.chemsim;
+    const state = chemsim.state;
+    const view = chemsim.pageView;
+    const canvas = page.getElementById('view');
+    const NITROGEN = 4;
+
+    function fire(type, x, y) {
+      const box = canvas.getBoundingClientRect();
+      canvas.dispatchEvent(new appWindow.PointerEvent(type, { clientX: box.left + x, clientY: box.top + y, pointerId: 1, bubbles: true }));
+    }
+    // Presses on the nitrogen nucleus and drags it 40 px to the right and 24 px up.
+    function dragTheNitrogen() {
+      const position = state.molecule.positions.slice(3 * NITROGEN, 3 * NITROGEN + 3);
+      const [x, y] = project(position, view.camera, canvas.clientWidth, canvas.clientHeight);
+      fire('pointerdown', x, y);
+      for (let step = 1; step <= 8; step += 1) {
+        fire('pointermove', x + 5 * step, y - 3 * step);
+      }
+      fire('pointerup', x + 40, y - 24);
+    }
+
+    note('"Look" is the tool at first', view.tool === 'look' && page.getElementById('tool-look').getAttribute('aria-pressed') === 'true');
+    const placedAt = Float64Array.from(state.molecule.positions);
+    const yawBefore = view.camera.yaw;
+    dragTheNitrogen();
+    await sleep(300);
+    const stayed = state.molecule.positions.every((value, index) => value === placedAt[index]);
+    note('with "Look" a drag that begins on a nucleus turns the view and moves nothing', stayed && view.camera.yaw !== yawBefore);
+
+    page.getElementById('tool-carry').click();
+    note('"Carry" is pressed in its place', view.tool === 'carry' && page.getElementById('tool-carry').getAttribute('aria-pressed') === 'true'
+      && page.getElementById('tool-look').getAttribute('aria-pressed') === 'false');
+    const energyBefore = state.result.energy;
+    const yawBeforeCarrying = view.camera.yaw;
+    dragTheNitrogen();
+    await until(() => state.result.energy !== energyBefore, 5000);
+    const shift = [0, 1, 2].map((axis) => state.molecule.positions[3 * NITROGEN + axis] - placedAt[3 * NITROGEN + axis]);
+    const boraneStayed = [0, 1, 2, 3].every((atom) => [0, 1, 2].every((axis) => state.molecule.positions[3 * atom + axis] === placedAt[3 * atom + axis]));
+    note(`with "Carry" the same drag moves ammonia by ${(Math.hypot(...shift) * 0.529177).toFixed(2)} A, leaves borane where it was and the view as it was`,
+      Math.hypot(...shift) > 0.3 && boraneStayed && view.camera.yaw === yawBeforeCarrying);
+
+    // ---- a ready-made experiment: its text is in the left panel
+    const experimentList = page.getElementById('experiment');
+    experimentList.value = 'neutral';
+    experimentList.dispatchEvent(new appWindow.Event('change'));
+    await until(() => state.experiment?.key === 'neutral' && state.molecule?.key === 'h3o++oh-' && state.result);
+    const about = page.getElementById('tab-experiment').textContent;
+    note(`choosing an experiment opens the left panel on what it is about, and the top bar takes its name: "${page.getElementById('scene-title').textContent}"`,
+      !page.getElementById('left').hidden && !page.getElementById('tab-experiment').hidden
+      && about.includes(state.experiment.title) && about.includes(state.experiment.todo) && about.includes(state.experiment.expect)
+      && page.getElementById('scene-title').textContent === state.experiment.title);
+    note('the line of the scene does not repeat it', !page.getElementById('status').textContent.includes(state.experiment.expect));
+    const moleculeList = page.getElementById('mol');
+    moleculeList.value = 'h2o';
+    moleculeList.dispatchEvent(new appWindow.Event('change'));
+    await until(() => state.molecule?.key === 'h2o+oh-' && state.result);
+    note('a molecule chosen by hand leaves the experiment: the name and the text are gone',
+      page.getElementById('scene-title').textContent === 'Untitled experiment' && /Untitled experiment/.test(page.getElementById('tab-experiment').textContent));
+  }
+
+  // ---- the wobble: the view is taken by hand from where the wobble has brought it
+  {
+    const appWindow = await openApp('mol=h2o');
+    const page = appWindow.document;
+    const chemsim = appWindow.chemsim;
+    const view = chemsim.pageView;
+    const canvas = page.getElementById('view');
+
+    // The angle between the directions two cameras look in, radians.
+    function turnBetween(first, second) {
+      const a = cameraBasis(first).fw;
+      const b = cameraBasis(second).fw;
+      const cosine = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+      return Math.acos(Math.max(-1, Math.min(1, cosine)));
+    }
+    function fire(type) {
+      const box = canvas.getBoundingClientRect();
+      canvas.dispatchEvent(new appWindow.PointerEvent(type, { clientX: box.left + 60, clientY: box.top + 200, pointerId: 1, bubbles: true }));
+    }
+    const twoFrames = () => new Promise((resolve) => appWindow.requestAnimationFrame(() => appWindow.requestAnimationFrame(resolve)));
+    // A frame or two of the wobble pass between two looks at the picture: it may turn this much.
+    const SMALL = 0.01;
+
+    page.getElementById('wobble').click();
+    await sleep(900);
+    const swayed = chemsim.shownCamera();
+    const fromStanding = turnBetween(view.camera, swayed);
+    note(`the wobble has turned the picture ${fromStanding.toFixed(3)} rad away from where the view stands`, fromStanding > 0.05);
+    fire('pointerdown');
+    await twoFrames();
+    const held = chemsim.shownCamera();
+    note(`taking hold of the view leaves the picture where the wobble brought it (it turns ${turnBetween(swayed, held).toFixed(4)} rad)`,
+      turnBetween(swayed, held) < SMALL);
+    fire('pointerup');
+    await twoFrames();
+    const letGo = chemsim.shownCamera();
+    note(`letting go, the wobble goes on from there (${turnBetween(held, letGo).toFixed(4)} rad)`, turnBetween(held, letGo) < SMALL);
+    await sleep(700);
+    const swayedAgain = chemsim.shownCamera();
+    note(`and turns the picture again (${turnBetween(letGo, swayedAgain).toFixed(3)} rad)`, turnBetween(letGo, swayedAgain) > 0.05);
+    page.getElementById('wobble').click();
+    await twoFrames();
+    note(`switched off, it leaves the picture where it is (${turnBetween(swayedAgain, chemsim.shownCamera()).toFixed(4)} rad)`,
+      turnBetween(swayedAgain, chemsim.shownCamera()) < SMALL);
+  }
+} catch (error) {
+  out.ok = false;
+  out.error = String(error.stack || error);
+}
+await report('done.json', JSON.stringify(out, null, 1));
+</script>

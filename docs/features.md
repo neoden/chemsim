@@ -1,32 +1,43 @@
 # What the page does
 
+## The layout
+
+- **The top bar.** The button of the left panel; the name of the experiment with what is in the scene under it, which opens the lists of experiments and molecules, **New** and **Find…**; start or pause, one step, reset; the time; the thermostat's temperature and the speed, a word each; **Layers**; the settings of the run; **Agent**.
+- **The film strip** under it: how long the run is, with the moment the world stands at marked at its end.
+- **The left panel**, closed at first, with three tabs. **Experiment** says what a ready-made experiment is about; **World** and **Journal** are empty so far.
+- **The scene**, with the tools of the pointer at its left edge: **Look**, **Carry**, and the button of the molecule editor.
+- **The records** under the scene: the plot of the energies of a run. They fold to their heading.
+- **The right column**: the summary of the scene and the energy levels.
+
+**Layers** is what is drawn. One picture of the electrons: **Level cloud**, **Surface potential** or **Equipotentials**. On top of it, any of: **Molecule body**, **Atom names**, **Cut**, **Wall** (the circle of the wall; the wall itself is a setting of the run). The settings of a layer stand under it. The number on the button is how many things are drawn on top.
+
 ## Elements and electrons
 
 All 86 elements GFN2-xTB has parameters for, H to Rn. The basis has s, p and d functions, and all three are drawn. There are no f functions: the 4f electrons of the lanthanides count as core, so each lanthanide is a metal with three valence electrons. The radii and valence counts the page uses are in `engine/src/units.js`; the masses are the engine's.
 
-The number of unpaired electrons (two for O₂, one for a radical) comes with the scene and can be changed under Settings in the dynamics panel. It only decides how electrons fill the orbitals: GFN2-xTB has no energy difference between up and down spin. The engine refuses an unpaired count of the wrong parity.
+The number of unpaired electrons (two for O₂, one for a radical) comes with the scene and can be changed in the settings of the run. It only decides how electrons fill the orbitals: GFN2-xTB has no energy difference between up and down spin. The engine refuses an unpaired count of the wrong parity.
 
 ## Electrostatic potential
 
-**Potential** in the top bar replaces the orbital with the surface of the electron cloud (valence density 0.002 e/bohr³, roughly where molecules touch), coloured by the potential there: red attracts a positive charge (lone pairs, π clouds, anions), blue repels it (acidic hydrogens, the empty orbital of boron, cations).
+**Surface potential** under Layers replaces the cloud of a level with the surface of the electron cloud (valence density 0.002 e/bohr³, roughly where molecules touch), coloured by the potential there: red attracts a positive charge (lone pairs, π clouds, anions), blue repels it (acidic hydrogens, the empty orbital of boron, cations).
 
 The colour scale is either fixed at 3 V, so molecules can be compared with each other, or, with **This molecule**, set to the largest value in the scene when it is created.
 
 The potential is computed from point charges, dipoles and quadrupoles on the nuclei and bond midpoints, corrected for the size of the clouds. On the surface it is within about 0.002 Eh (0.05 V) of the potential of the density itself; errors of the minimal-basis density carry over.
 
-**Equipotentials** (the third view) draw the cloud in grey and two surfaces at ± the slider value (0.1–10 V): red for minus, blue for plus. A surface is not drawn inside the cloud, is cut off 10 bohr from it, and is missing where the potential never reaches the value.
+**Equipotentials** (the third picture) draw the cloud in grey and two surfaces at ± the slider value (0.1–10 V): red for minus, blue for plus. A surface is not drawn inside the cloud, is cut off 10 bohr from it, and is missing where the potential never reaches the value.
 
 ## Dynamics
 
-**The wall.** An invisible sphere around the centre of the scene pushes back any nucleus that leaves it (a spring of 0.1 Eh/bohr² that takes no energy away), so fragments stay in view. It is drawn as a dashed circle while a run exists or the settings are open. Its radius defaults to 1.3 Å beyond the farthest nucleus and can be changed under Settings.
+**The wall.** An invisible sphere around the centre of the scene pushes back any nucleus that leaves it (a spring of 0.1 Eh/bohr² that takes no energy away), so fragments stay in view. It is drawn as a dashed circle while a run exists or the settings of the run are open, unless the layer **Wall** is off. Its radius defaults to 1.3 Å beyond the farthest nucleus and can be changed in the settings of the run.
 
 With the wall off, fragments fly away. The view follows the centre of what remains, without zooming, and a fragment 10 Å from everything else is dropped from the run, carrying the charge and unpaired electrons found on it. **Reset** brings everything back.
 
-**Moving molecules.** When the scene is in more than one fragment (two molecules, or the parts of one that fell apart), dragging a nucleus moves the fragment it is in now and Shift-drag rotates it. What the fragments are is read from the bonds as they are, not from which molecule an atom came with. A single intact molecule is not pulled apart: dragging it rotates the view. During a run, the clock stops while a molecule is held and resumes with the old velocities when it is released. During a step, only the forces of the calculation, the thermostat and the wall act on the nuclei.
+**Moving molecules.** When the scene is in more than one fragment (two molecules, or the parts of one that fell apart), with the **Carry** tool dragging a nucleus moves the fragment it is in now and Shift-drag rotates it. With **Look**, the tool the page starts with, every drag turns the view. What the fragments are is read from the bonds as they are, not from which molecule an atom came with. A single intact molecule is not pulled apart: dragging it rotates the view. During a run, the clock stops while a molecule is held and resumes with the old velocities when it is released. During a step, only the forces of the calculation, the thermostat and the wall act on the nuclei.
 
 ## Molecule editor
 
-**Edit** opens the current scene in the editor; **New** starts from methane.
+The pencil among the tools of the scene opens the current scene in the editor; **New**, under the name of the experiment, starts from methane.
 
 - Every atom arrives with its hydrogens; click a hydrogen to replace it with the selected element.
 - Drag from atom to atom to draw a bond; click a bond to make it double or triple.
@@ -59,7 +70,7 @@ The same functions are also registered with the browser as tools (WebMCP), each 
 
 In the page, time passes at a pace the person can watch: `run` goes through the page's clock and answers when the run has come to stand, with the reply the engine gives for the whole of it.
 
-The **Agent** panel is there from the start, folded to one line that says, to the person and to an agent that reads the page, that agents can work here and where to begin (`window.chemsim.help()`). It unfolds with the agent's first request. What the person has over the agent there:
+The text of the page says, to an agent that reads it, that agents can work here and where to begin (`window.chemsim.help()`); the line is not in sight. The **Agent** button of the top bar carries the pace in a word, its dot fills with the agent's first request, and it opens a panel with what the person has over the agent:
 
 - **Pace.** At Slow and Normal every action is shown as a movement with a pause after it, and the agent's runs go at most 5 or 20 fs/s; at Fast, as quickly as the agent asks. A caption over the scene says what the agent is doing, and a feed keeps its actions, questions, answers and findings.
 - **Ask me first.** Whatever changes the world waits on a card over the scene: a single request is allowed or refused, a batch is run whole, gone through step by step, or refused. Questions about the world are not asked about.

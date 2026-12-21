@@ -1,7 +1,9 @@
-// The panel of the dynamics: start, pause, a step, reset; the thermostat's temperature and the
-// speed; the settings (time step, coupling, electronic temperature, the solvent, the wall, the
-// unpaired electrons); the plot of the energies. It shows the run and its settings and hands what the
-// person changes to the page, which knows what that means for the run.
+// The controls of the dynamics. In the top bar: start or pause, a step, reset, and the
+// thermostat's temperature and the speed said in a word each. In the panel of the settings of
+// the run: the temperature, the speed, the time step, coupling, electronic temperature, the
+// solvent, the wall, the unpaired electrons. Under the scene: the plot of the energies. It
+// shows the run and its settings and hands what the person changes to the page, which knows
+// what that means for the run.
 import { drawEnergy } from '../chart.js';
 import { BOHR_ANGSTROM } from '../../engine/src/units.js';
 import { SOLVENTS, mediumLabel } from '../solvents.js';
@@ -11,8 +13,8 @@ const sliderFromSpeed = (fs) => (fs <= 0 ? 100 : Math.round(100 * Math.log10(fs 
 
 // state: the world as the page has it (settings, md, molecule, unpaired). run: what the
 // controls do: toggle() (start or pause), step(), reset(), set(key, value) for a setting of
-// state.settings, wall(on), wallRadius(angstrom), unpaired(n), wallShown() (the settings were
-// opened or closed, and with them the circle of the wall), wallRadiusNow() (bohr, for the field).
+// state.settings, wall(on), wallRadius(angstrom), unpaired(n), wallRadiusNow() (bohr, for the
+// field).
 // refresh() after the run or its settings change; chart(history) with every frame.
 export function createDynamicsPanel({ state, run }) {
   const $ = (id) => document.getElementById(id);
@@ -24,10 +26,15 @@ export function createDynamicsPanel({ state, run }) {
   }
   function refresh() {
     const st = state.settings, md = state.md;
-    $('md-run').textContent = md?.running ? '⏸ Pause' : '▶ Start';
-    $('md-run').setAttribute('aria-pressed', String(!!md?.running));
+    const isRunning = Boolean(md?.running);
+    // The button shows what a press will do: its icon follows aria-pressed (style.css).
+    $('md-run').setAttribute('aria-label', isRunning ? 'Pause' : 'Start');
+    $('md-run').setAttribute('aria-pressed', String(isRunning));
     $('md-reset').disabled = !md;
     $('md-chart').hidden = !md;
+    $('records-empty').hidden = Boolean(md);
+    $('chip-temperature').textContent = st.thermostat ? `${st.temperature} K` : 'no thermostat';
+    $('chip-speed').textContent = st.speed > 0 ? `${st.speed} fs/s` : 'max';
     $('md-temp').value = st.temperature;
     $('md-temp-out').textContent = `${st.temperature} K`;
     $('md-speed').value = sliderFromSpeed(st.speed);
@@ -69,12 +76,10 @@ export function createDynamicsPanel({ state, run }) {
     const v = +e.target.value;
     run.wallRadius(Number.isFinite(v) && v > 0 ? Math.min(30, v) : null);
   });
-  $('md-settings').addEventListener('toggle', () => run.wallShown());
   $('unpaired').addEventListener('change', (e) => run.unpaired(+e.target.value));
 
   return {
     refresh,
     chart: (history) => drawEnergy($('md-chart'), history),
-    settingsOpen: () => $('md-settings').open,
   };
 }

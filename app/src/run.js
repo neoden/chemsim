@@ -165,7 +165,7 @@ export function createRun(page) {
     if (f.error) {
       if (md.dropping) { md.dropping = null; md.keepAll = true; } // what is left cannot be solved alone: nothing is taken out in this run
       setStatus(f.converged === false
-        ? `The electronic problem did not converge (${f.error}). The dynamics has been stopped: it cannot go on with unconverged forces. This usually means that atoms came too close together or that an occupied and an empty level have almost the same energy. Raise the electronic temperature under “Settings” (to 1500–3000 K, say) and press “Start” again, or press “Reset”.`
+        ? `The electronic problem did not converge (${f.error}). The dynamics has been stopped: it cannot go on with unconverged forces. This usually means that atoms came too close together or that an occupied and an empty level have almost the same energy. Raise the electronic temperature in the settings of the run (to 1500–3000 K, say) and press “Start” again, or press “Reset”.`
         : `Calculation error: ${f.error}. The dynamics has been stopped.`, true);
       page.runChanged();
       return;
@@ -237,7 +237,6 @@ export function createRun(page) {
       wallChanged();
     },
     wallRadiusNow: () => (state.md ? state.md.wallRadius : wallFor(state.molecule.positions)),
-    wallShown: () => { page.redraw(); }, // the wall is shown while the settings are open
     unpaired(n) {
       state.unpaired = n;
       // the running session goes on with the new spin state, from the same nuclei

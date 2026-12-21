@@ -19,6 +19,11 @@ export function viewFromUrl(params, { reduceMotion = false } = {}) {
     mode: ['esp', 'equi'].includes(params.get('view')) ? params.get('view') : 'orbital',
     orbital: -1, // the orbital drawn, by its number; set for every new scene
     body: params.get('body') !== '0', // the grey cloud of the total density around the orbital
+    names: true, // the name of each atom at its nucleus
+    wallRing: true, // the circle of the wall of a run; whether there is a wall is the run's setting
+    // what the pointer does in the picture: 'look' turns the view, 'carry' moves the
+    // molecule whose nucleus is dragged
+    tool: params.get('tool') === 'carry' ? 'carry' : 'look',
     wobble: params.has('wobble') ? params.get('wobble') === '1' : !reduceMotion,
     equiVolts: Math.max(0.1, Math.min(10, +params.get('ev') || 1)),
     // the colours of the potential: on the scale that is the same for every molecule

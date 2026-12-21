@@ -29,7 +29,7 @@ try {
     await until(() => s.md?.steps > 0);
     const e0 = s.md.etot;
     await sleep(3000);
-    note('while running the button reads "pause"', d.getElementById('md-run').textContent.includes('Pause'));
+    note('while running the button reads "pause"', d.getElementById('md-run').getAttribute('aria-label') === 'Pause');
     note(`water runs: ${s.md.steps} steps, ${(s.md.time / 1000).toFixed(2)} ps in 3 s; ${s.frames} frames shown`, s.md.running && s.md.steps > 500 && s.frames > 50);
     out.speed.push(`H2O: ${Math.round(s.md.rate)} steps/s (full speed, frames drawn at the same time)`);
     note(`without thermostat the total energy moved by ${Math.abs(s.md.etot - e0).toExponential(1)} Eh over ${(s.md.time / 1000).toFixed(2)} ps`, Math.abs(s.md.etot - e0) < 5e-5);
@@ -39,7 +39,7 @@ try {
     await sleep(200);
     const paused = s.md.steps;
     await sleep(400);
-    note('pause stops the clock', s.md.steps === paused && d.getElementById('md-run').textContent.includes('Start'));
+    note('pause stops the clock', s.md.steps === paused && d.getElementById('md-run').getAttribute('aria-label') === 'Start');
     const t = s.md.time;
     d.getElementById('md-step').click();
     await until(() => s.md.steps === paused + 1, 3000);

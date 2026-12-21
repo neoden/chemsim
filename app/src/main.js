@@ -14,7 +14,12 @@ import { createRun } from './run.js';
 import { createCanvasInput, local, unproject, atomAt } from './canvas-input.js';
 import { createLevels } from './ui/levels.js';
 import { createInfo } from './ui/info.js';
-import { createDisplay } from './ui/display.js';
+import { createLayers } from './ui/layers.js';
+import { createFrame } from './ui/frame.js';
+import { createFilm } from './ui/film.js';
+import { createTools } from './ui/tools.js';
+import { createExperimentTab } from './ui/experiment.js';
+import { timeText } from './ui/format.js';
 import { createCutPanel } from './ui/cut.js';
 import { createDynamicsPanel } from './ui/dynamics.js';
 
@@ -158,10 +163,10 @@ function showLegendOfTwo(reading) {
   }
 }
 
-const SEVERAL_HINT = 'More than one molecule: drag any nucleus to move the molecule it is in now (with Shift, to rotate it). While the dynamics runs, it stops until you let go.';
+const SEVERAL_HINT = 'More than one molecule: with the Carry tool, drag any nucleus to move the molecule it is in now (with Shift, to rotate it). While the dynamics runs, it stops until you let go.';
+// What the line of the scene says when nothing else is to be said. What a ready-made
+// experiment is about is in the "Experiment" tab of the left panel.
 const sceneNote = () => {
-  const e = state.experiment;
-  if (e) return `${e.pull ?? e.todo} What should happen: ${e.expect}`;
   if (fragmentsNow().count < 2) return state.molecule.note || '';
   return SEVERAL_HINT;
 };
@@ -242,7 +247,28 @@ async function recomputeMoved(positions) {
 
 // the summary over the panels (ui/info.js), for the world as it is now
 const compositionNow = () => pretty(composition(state.molecule, fragmentsNow()));
-const buildInfo = () => info.show({ result: state.result, md: state.md, formula: compositionNow(), unpaired: state.unpaired, solvent: state.settings.solvent });
+// Writes a text into an element only when it has changed: these are written with every frame.
+function setText(element, text) {
+  if (element.textContent !== text) {
+    element.textContent = text;
+  }
+}
+
+// What the top bar and the film strip say of the world as it is now: the name of the
+// experiment, what the scene consists of, the time.
+function showTopBar() {
+  const md = state.md;
+  const time = md ? md.time : 0;
+  setText($('scene-title'), state.experiment?.title ?? 'Untitled experiment');
+  setText($('scene-state'), `${md ? 'now' : 'not started'}: ${compositionNow()}`);
+  setText($('time-now'), timeText(time));
+  film.show(md ? time : null);
+}
+
+const buildInfo = () => {
+  info.show({ result: state.result, md: state.md, formula: compositionNow(), unpaired: state.unpaired, solvent: state.settings.solvent });
+  showTopBar();
+};
 const selectOrbital = (m) => setView({ orbital: m });
 
 // the camera distance that frames what is drawn
@@ -300,20 +326,56 @@ function resize() {
   if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; dirty = true; }
 }
 
-// exact: the orbital evaluated at every ray step rather than read from its grid (see fog.js)
-function render(ts, exact = false) {
-  const wob = view.wobble && !hands.drag && !edit.active;
-  const camera = wob ? turnCamera(view.camera, 0.22 * Math.sin(ts * 0.0008), 0) : { ...view.camera };
+// ---- the wobble: the picture sways slowly about the upright axis of the view, so that its
+// depth is seen. The sway is counted from the moment it began, so it begins from where the
+// view stands. When it stops (the view is taken by hand, the editor opens, the wobble is
+// switched off) the view stays where the sway has brought it: nothing jumps back.
+const SWAY_WIDEST = 0.22; // radians to either side
+const SWAY_PER_MILLISECOND = 0.0008; // radians of the phase of the sway
+// beganAt: the time of the page's clock at which the sway began, null while there is none;
+// angle: how far it has turned the picture in the last frame, radians.
+const sway = { beganAt: null, angle: 0 };
+
+const swayAllowed = () => view.wobble && !hands.drag && !edit.active;
+
+// Ends the sway, leaving the view as the last frame showed it.
+function stopSway() {
+  if (sway.beganAt === null) return;
+  Object.assign(view.camera, turnCamera(view.camera, sway.angle, 0));
+  sway.beganAt = null;
+  sway.angle = 0;
+}
+
+// How far the sway turns the picture at this time of the page's clock, radians. Begins the
+// sway when it is allowed and ends it when it is not.
+function swayAt(time) {
+  if (!swayAllowed()) {
+    stopSway();
+    return 0;
+  }
+  if (sway.beganAt === null) {
+    sway.beganAt = time;
+  }
+  sway.angle = SWAY_WIDEST * Math.sin((time - sway.beganAt) * SWAY_PER_MILLISECOND);
+  return sway.angle;
+}
+
+// swayAngle: how far the wobble turns the picture in this frame, radians (swayAt); 0 draws the
+// view as it stands. exact: the orbital evaluated at every ray step rather than read from its
+// grid (see fog.js)
+function render(swayAngle, exact = false) {
+  const camera = swayAngle ? turnCamera(view.camera, swayAngle, 0) : { ...view.camera };
   renderer.setPlane(view.cut.on && !edit.active ? cutPlane(camera) : null);
   if (state.result && !(edit.active && !edit.cloud)) renderer.draw(camera, { body: view.body, exact, view: view.mode, espScale: view.mode === 'equi' ? view.equiVolts / HARTREE_EV : espFull(view) }); else renderer.clear();
   placeLabels(camera);
   shownCamera = camera;
   if (edit.active) edit.draw(camera);
-  // the wall: a sphere, which is (nearly) a circle on the screen. Shown while there is a run
-  // for it to act in, or while its setting is in sight. Before a run it stands about the
-  // centre of the scene; in a run, where it is in the world.
+  // the wall: a sphere, which is (nearly) a circle on the screen. Shown while its layer is on
+  // and there is a run for it to act in, or its setting is in sight. Before a run it stands
+  // about the centre of the scene; in a run, where it is in the world.
   {
-    const md = state.md, R = state.settings.wall && state.result && !edit.active && (md || dynamics.settingsOpen()) ? (md ? md.wallRadius : run.wallFor(state.molecule.positions)) : 0;
+    const md = state.md, ringInSight = view.wallRing && (md || layout.popovers.isOpen('run-settings'));
+    const R = state.settings.wall && state.result && !edit.active && ringInSight ? (md ? md.wallRadius : run.wallFor(state.molecule.positions)) : 0;
     const at = run.wallInView(), ro = cameraBasis(camera).ro;
     const D = Math.hypot(at[0] - ro[0], at[1] - ro[1], at[2] - ro[2]), w = canvas.clientWidth, h = canvas.clientHeight, c = $('wall-ring').firstElementChild;
     const [x, y] = project(at, camera, w, h);
@@ -326,14 +388,14 @@ function render(ts, exact = false) {
 function frame(ts) {
   resize();
   if (agent.cameraTick(ts)) dirty = true;
-  const wob = view.wobble && !hands.drag && !edit.active;
+  const wob = swayAllowed();
   // frames that follow one another: the wobble, the view being turned by hand, the editor at work
   const live = wob || (dirty && (hands.drag || edit.active));
   if ((state.result || edit.active) && (dirty || wob)) {
     // if continuous rendering is too slow (under some 28 frames a second), lower the resolution
     if (live && last) { slow = ts - last > 36 ? slow + 1 : 0; if (slow > 6 && scale > 0.55) { scale *= 0.8; slow = 0; resize(); } }
     last = live ? ts : 0;
-    render(ts);
+    render(swayAt(ts));
     dirty = false;
     overlay = false;
     drawnAt = ts;
@@ -341,7 +403,7 @@ function frame(ts) {
   } else if (!refined && !hands.drag && !state.md?.running && ts - drawnAt > STILL_MS) {
     // nothing has changed for a while: the same frame once more, exactly
     last = 0;
-    render(ts, true);
+    render(swayAt(ts), true);
     refined = true;
     overlay = false;
   } else {
@@ -356,6 +418,7 @@ function frame(ts) {
 // ---- what follows a change of the view
 onView(['orbital'], () => renderer.select(view.orbital));
 onView(['mode'], () => refreshPotential());
+onView(['names'], () => { labels.hidden = !view.names; });
 onView(null, () => { dirty = true; });
 
 // ---- controls
@@ -364,6 +427,7 @@ const leaveExperiment = () => {
   if (state.experiment) Object.assign(state.settings, { etemp: 300, temperature: 300, solvent: null });
   state.experiment = null;
   $('experiment').value = '';
+  experimentTab.show(null);
 };
 $('mol').addEventListener('change', (e) => { state.mol = e.target.value; params.delete('orb'); leaveExperiment(); run.stop(); recompute(); });
 $('mol2').addEventListener('change', (e) => { state.second = e.target.value; params.delete('orb'); leaveExperiment(); run.stop(); recompute(); });
@@ -372,7 +436,12 @@ function startExperiment(key) {
   const e = EXPERIMENTS.find((x) => x.key === key);
   state.experiment = e ?? null;
   $('experiment').value = e ? key : '';
-  if (!e) { setStatus(sceneNote()); return; }
+  experimentTab.show(state.experiment);
+  if (!e) { setStatus(sceneNote()); showTopBar(); return; }
+  // what the experiment is about comes into sight with it
+  layout.left.open('experiment');
+  // an experiment that is done by hand starts with the tool for it
+  setView({ tool: e.pull ? 'carry' : 'look' });
   state.mol = e.first; state.second = e.second || '';
   $('mol').value = state.mol; $('mol2').value = state.second;
   Object.assign(state.settings, { temperature: e.temperature ?? 300, etemp: e.etemp ?? 300, solvent: e.solvent ?? null, speed: e.speed ?? 60, thermostat: true });
@@ -420,10 +489,20 @@ const refreshMd = () => {
   $('legend-equi-solvent').hidden = !inSolvent;
 };
 
-// ---- the panels (ui/)
+// ---- the frame (ui/frame.js, ui/film.js) and the panels (ui/)
+// A panel of the top bar has opened or closed: the circle of the wall is drawn while the
+// settings of the run are in sight.
+const layout = createFrame({ popoverChanged: () => { dirty = true; } });
+layout.popovers.add('scene', $('scene-open'), $('scene-popover'));
+layout.popovers.add('layers', $('layers-open'), $('layers-popover'));
+layout.popovers.add('run-settings', $('run-settings-open'), $('run-settings'), [$('chip-temperature'), $('chip-speed')]);
+layout.popovers.add('agent', $('agent-open'), $('agent-popover'));
+const film = createFilm($('film'));
+const experimentTab = createExperimentTab($('tab-experiment'));
+const tools = createTools($('tools'), { view, set: setView, onView });
 const info = createInfo($('info'));
 const levels = createLevels($('levels'), { view, onView, select: selectOrbital });
-createDisplay({ view, set: setView, onView });
+createLayers({ view, set: setView, onView });
 const cutPanel = createCutPanel({ view, onView, setCut, limit: cutLimit });
 const dynamics = createDynamicsPanel({ state, run: run.controls });
 
@@ -499,7 +578,7 @@ function showSkeleton(scene) {
   dirty = true;
 }
 
-const EDIT_LOCKS = '.bar .field, #edit-open, #edit-new, #find-open, #md-panel, #cut-panel';
+const EDIT_LOCKS = '#scene-popover .field, #edit-open, #edit-new, #find-open, #time-buttons, #run-settings, #cut-panel';
 const edit = createEditMode({
   state, canvas, engine, setStatus, turnView,
   show: showEdited,
@@ -513,9 +592,12 @@ const edit = createEditMode({
   barHeight: (h) => { statusEl.style.top = h ? `${h + 20}px` : ''; },
   // everything that works on a finished scene stands still while the molecule is being made
   enter() {
+    stopSway();
     run.stop();
     leaveExperiment();
     input.use(edit.pointer);
+    layout.popovers.close();
+    tools.lock(true);
     for (const el of document.querySelectorAll(EDIT_LOCKS)) el.inert = true;
     for (const el of document.querySelectorAll('.two-only')) el.hidden = true;
     $('stage').classList.add('editing');
@@ -523,6 +605,7 @@ const edit = createEditMode({
   // back to an ordinary scene: the molecule with this key, or the one that was there before
   leave(key) {
     $('stage').classList.remove('editing');
+    tools.lock(false);
     input.use(hands);
     shows++;
     if (key) { state.mol = key; state.second = ''; }
@@ -561,13 +644,15 @@ function turnView(dx, dy) {
 const membersOf = (member) => state.molecule.elements.map((_, k) => k).filter(member);
 const nucleusAt = (x, y) => (state.result ? atomAt(canvas, shownCamera, state.molecule.positions, x, y, 18) : -1);
 
-// The page's hands: dragging empty space turns the view; dragging a nucleus moves the fragment
-// it is in, and with Shift turns it about its centre. drag: what they hold while the
-// button is down, null otherwise.
+// The page's hands: dragging turns the view; with the Carry tool (ui/tools.js), dragging a
+// nucleus moves the fragment it is in, and with Shift turns it about its centre. drag: what
+// they hold while the button is down, null otherwise.
 const hands = {
   drag: null,
   down(e) {
-    const [x, y] = local(canvas, e), k = nucleusAt(x, y), drag = hands.drag = { x: e.clientX, y: e.clientY, moved: 0, mode: 'view' };
+    stopSway(); // what is taken hold of is the picture as it is drawn
+    const [x, y] = local(canvas, e), drag = hands.drag = { x: e.clientX, y: e.clientY, moved: 0, mode: 'view' };
+    const k = view.tool === 'carry' ? nucleusAt(x, y) : -1;
     // what is moved by hand is the fragment the nucleus is in right now; with a single
     // fragment there is nothing to rearrange
     const parts = k >= 0 ? fragmentsNow() : null;
@@ -588,7 +673,7 @@ const hands = {
     if (!drag) {
       // show that a nucleus can be taken hold of
       const [x, y] = local(canvas, e);
-      canvas.style.cursor = nucleusAt(x, y) >= 0 && fragmentsNow().count > 1 ? 'pointer' : '';
+      canvas.style.cursor = view.tool === 'carry' && nucleusAt(x, y) >= 0 && fragmentsNow().count > 1 ? 'pointer' : '';
       return;
     }
     const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
@@ -653,6 +738,7 @@ window.chemsim = {
   ready,
   state,
   pageView: view, // how the page looks at the world (view.js); chemsim.view() is the agents' question about the camera
+  shownCamera: () => shownCamera, // the camera of the last drawn frame, the wobble included
   renderer,
   selectOrbital,
   // Feeds a frame of the dynamics by hand (checks of the error path). `frame` itself is the

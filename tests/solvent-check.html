@@ -66,7 +66,7 @@ try {
       inVacuum - inHexane > 0.05 && inHexane > inWater);
 
     // The legend of the potential says what is drawn of a molecule in a solvent.
-    page.document.querySelector('#view-mode [data-v="esp"]').click();
+    page.document.querySelector('input[name="picture"][value="esp"]').click();
     await sleep(300);
     const noteOfSolvent = page.document.getElementById('legend-esp-solvent');
     note('the legend of the potential says that the solvent\'s own part is not drawn', noteOfSolvent.hidden === false);

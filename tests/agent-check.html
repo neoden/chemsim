@@ -63,8 +63,8 @@ try {
   const hint = page.getElementById('agent-hint');
   const readable = page.body.innerText;
   note(`the page says so in its text: "${hint.textContent}"`,
-    /window\.chemsim\.help\(\)/.test(readable) && hint.getClientRects().length > 0 && !page.getElementById('agent-panel').hidden);
-  note('the controls of the agent are folded until an agent does something', page.getElementById('agent-controls').open === false);
+    /window\.chemsim\.help\(\)/.test(readable) && hint.getClientRects().length > 0);
+  note('the “Agent” button does not say that an agent has worked here until one does', !page.getElementById('agent-open').classList.contains('seen') && page.getElementById('agent-popover').hidden);
 
   // help() leads in: what this is, and the topics to read. describe() is the reference.
   const LIMIT = 1100; // some browser tools cut an answer off after about a thousand characters
@@ -159,8 +159,8 @@ try {
       && feedText().some((text) => /^distance N1 B1 → /.test(text)));
   const captionElement = page.getElementById('agent-caption');
   note(`the caption over the scene too: "${captionElement.textContent}"`, /^Agent: move the fragment of B1/.test(captionElement.textContent) && !captionElement.hidden);
-  note('the controls unfolded when the agent acted, "Normal" pressed',
-    page.getElementById('agent-controls').open === true && page.querySelector('#agent-pace [data-v="normal"]').getAttribute('aria-pressed') === 'true');
+  note('the “Agent” button shows that an agent has acted, at the pace "normal"',
+    page.getElementById('agent-open').classList.contains('seen') && page.getElementById('agent-pace-word').textContent === 'normal' && page.querySelector('#agent-pace [data-v="normal"]').getAttribute('aria-pressed') === 'true');
 
   const journalBefore = (await journalEntries()).length;
   const refused = await act({ action: 'place', what: 'nowhere', at: angstrom([0, 0, 0]) });
@@ -174,7 +174,7 @@ try {
   const ran = json(await chemsim.run({ for: femtoseconds(20) }));
   note(`run for 20 fs answers as the engine does: ${ran.steps} steps to ${ran.at?.time?.amount} fs, state ${ran.state}`,
     ran.steps === 40 && Math.abs(ran.at.time.amount - 20) < 1e-9 && ran.from?.step === 0 && ran.state === 'ready' && Array.isArray(ran.events));
-  note('the page shows the run paused again', !state.md.running && page.getElementById('md-run').textContent.includes('Start'));
+  note('the page shows the run paused again', !state.md.running && page.getElementById('md-run').getAttribute('aria-label') === 'Start');
   note(`watching, the agent's run went at ${state.settings.speed} fs/s, not at full speed`, state.settings.speed === 20);
 
   const badRun = json(await chemsim.run({ for: 20 }));
