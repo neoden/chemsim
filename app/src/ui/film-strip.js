@@ -2,7 +2,13 @@
 // what happened along the way. It is a slider: a press or a drag on it looks at the moment
 // under the pointer, the arrow keys go a moment back and forth. It knows nothing of what a
 // moment holds: the page tells it the times, and hears where the person wants to look.
+//
+// What happened is marked on the strip: what the world did with a white diamond, what was
+// done to it with a dot of its author's colour, a note with a small flag. Marks that would
+// stand too close are one mark with their count. A mark of one thing looks at its moment
+// when pressed (a note is opened); a mark of several opens the journal where they are.
 import { timeText } from './format.js';
+import { severalSaid, AGENT, PERSON } from '../journal.js';
 
 // At most this many marks of time are written under the strip, the zero not counted.
 const MOST_TIME_MARKS = 4;
@@ -11,12 +17,12 @@ const MOST_TIME_MARKS = 4;
 // end, where its text is longer and stands to the left of it.
 const ROOM_FOR_THE_MOMENT = 0.06;
 const ROOM_FOR_THE_MOMENT_AT_THE_END = 0.16;
-// Events closer together than this on the strip, px, are shown as one mark with their count.
-const EVENTS_MERGE_WITHIN = 14;
+// Marks closer together than this on the strip, px, are shown as one mark with their count.
+const MARKS_MERGE_WITHIN = 14;
 // The room a letter of a label takes, px: labels are not measured, they change with every frame.
 const WIDTH_OF_A_LETTER = 6.4;
 const GAP_BETWEEN_LABELS = 12;
-// How many of the events of one mark its hint lists.
+// How many of the things of one mark its hint lists.
 const MOST_LINES_IN_A_HINT = 4;
 
 // The round time between two marks, fs: 1, 2 or 5 times a power of ten, the smallest that
@@ -48,14 +54,37 @@ function elementsFor(count, kept, make) {
   return kept.slice(0, count);
 }
 
+// The look of a mark: by what it stands for.
+function lookOfMark(entries) {
+  const several = entries.length > 1;
+  const allBy = (author) => entries.every((entry) => entry.kind !== 'event' && entry.by === author);
+  const classes = ['film-event'];
+  if (several) {
+    classes.push('several');
+    if (allBy(AGENT)) classes.push('by-agent');
+    else if (allBy(PERSON)) classes.push('by-person');
+    // among other things, something of the agent's
+    else if (entries.some((entry) => entry.by === AGENT)) classes.push('with-agent');
+    return classes.join(' ');
+  }
+  const only = entries[0];
+  if (only.kind === 'event') return 'film-event';
+  classes.push(only.kind === 'note' ? 'note' : 'action');
+  classes.push(`by-${only.by}`);
+  return classes.join(' ');
+}
+
 // box: the element of the strip. The person's wishes: seek(time) looks at the moment
-// nearest to a time, fs; back() and forward() go one moment; toStart(), toNow().
+// nearest to a time, fs; back() and forward() go one moment; toStart(), toNow();
+// openNote(id) shows what a note was written about; openJournal(time) opens the journal
+// at a moment.
 //
-// show({ from, to, time, isNow, events }): the film runs from `from` to `to`, fs; the
-// moment that is looked at is at `time`, and isNow says that it is the last one, where the
-// world stands. events: what happened, [{ time, text }], in the order of time.
-// show(null): there is no run.
-export function createFilmStrip(box, { seek, back, forward, toStart, toNow }) {
+// show({ from, to, time, isNow, started, marks }): the film runs from `from` to `to`, fs;
+// the moment that is looked at is at `time`, and isNow says that it is the last one, where
+// the world stands. started: time has gone in the world. marks: what happened, entries
+// of the journal (journal.js) in the order of time: { id, time, kind, by, text }.
+// show(null): there is no world.
+export function createFilmStrip(box, { seek, back, forward, toStart, toNow, openNote, openJournal }) {
   const inside = element('div', 'film-inside');
   const played = element('span', 'film-played');
   const zero = element('span', 'film-mark first');
@@ -107,42 +136,56 @@ export function createFilmStrip(box, { seek, back, forward, toStart, toNow }) {
     });
   }
 
-  // The events as marks: those that would stand closer than EVENTS_MERGE_WITHIN to the
-  // first of a mark join it. Answers [{ time, share, events }].
-  function mergedEvents(width) {
+  // What happened, as marks: the things that would stand closer than MARKS_MERGE_WITHIN
+  // to the first of a mark join it. Answers [{ time, share, entries }].
+  function mergedMarks(width) {
     const merged = [];
-    for (const event of shown.events) {
-      const share = shareOf(event.time);
+    for (const entry of shown.marks) {
+      const share = shareOf(entry.time);
       const last = merged[merged.length - 1];
-      if (last && (share - last.share) * width < EVENTS_MERGE_WITHIN) {
-        last.events.push(event);
+      if (last && (share - last.share) * width < MARKS_MERGE_WITHIN) {
+        last.entries.push(entry);
       } else {
-        merged.push({ time: event.time, share, events: [event] });
+        merged.push({ time: entry.time, share, entries: [entry] });
       }
     }
     return merged;
   }
 
   function hintOf(mark) {
-    const lines = mark.events.slice(0, MOST_LINES_IN_A_HINT).map((event) => `${timeText(event.time)}: ${event.text}`);
-    const more = mark.events.length - lines.length;
+    const told = mark.entries.slice(0, MOST_LINES_IN_A_HINT);
+    const lines = told.map((entry) => {
+      const text = entry.kind === 'note' ? `“${entry.text}”` : entry.text;
+      return `${timeText(entry.time)}: ${text}`;
+    });
+    const more = mark.entries.length - lines.length;
     if (more > 0) lines.push(`and ${more} more`);
+    if (mark.entries.length > 1) lines.push('Click to open the journal here.');
     return lines.join('\n');
   }
 
-  function labelOf(mark) {
-    const first = mark.events[0].text;
-    const more = mark.events.length - 1;
-    return more > 0 ? `${first} · and ${more} more` : first;
+  // The marks that are on the strip now.
+  let merged = [];
+
+  // A press on a mark: of one thing, its moment or its note; of several, the journal.
+  function pressed(mark) {
+    const entries = merged[Number(mark.dataset.number)].entries;
+    if (entries.length > 1) {
+      openJournal(entries[0].time);
+    } else if (entries[0].kind === 'note') {
+      openNote(entries[0].id);
+    } else {
+      seek(entries[0].time);
+    }
   }
 
   function showEvents() {
     const width = inside.clientWidth;
-    const merged = mergedEvents(width);
+    merged = mergedMarks(width);
     const marks = elementsFor(merged.length, eventMarks, () => {
       const mark = element('button', 'film-event');
       mark.type = 'button';
-      mark.addEventListener('click', () => seek(Number(mark.dataset.time)));
+      mark.addEventListener('click', () => pressed(mark));
       inside.append(mark);
       return mark;
     });
@@ -155,15 +198,17 @@ export function createFilmStrip(box, { seek, back, forward, toStart, toNow }) {
     let roomFrom = 0;
     merged.forEach((group, index) => {
       const mark = marks[index];
-      const several = group.events.length > 1;
+      const several = group.entries.length > 1;
+      mark.dataset.number = String(index);
       mark.dataset.time = String(group.time);
       mark.title = hintOf(group);
-      mark.textContent = several ? String(group.events.length) : '';
-      mark.classList.toggle('several', several);
+      mark.textContent = several ? String(group.entries.length) : '';
+      const look = lookOfMark(group.entries);
+      if (mark.className !== look) mark.className = look;
       mark.style.left = `${100 * group.share}%`;
 
       const label = labels[index];
-      const text = labelOf(group);
+      const text = severalSaid(group.entries);
       const labelWidth = text.length * WIDTH_OF_A_LETTER;
       // Centred over its mark, and kept inside the strip.
       const left = Math.max(0, Math.min(width - labelWidth, group.share * width - labelWidth / 2));
@@ -192,7 +237,8 @@ export function createFilmStrip(box, { seek, back, forward, toStart, toNow }) {
     const share = shareOf(shown.time);
     played.style.width = `${100 * share}%`;
     cursor.style.left = `${100 * share}%`;
-    cursorText.hidden = false;
+    // Until time goes the strip has no length, and the time is in the top bar alone.
+    cursorText.hidden = !shown.started;
     cursorText.style.left = `${100 * share}%`;
     cursorText.textContent = shown.isNow ? `${timeText(shown.time)} · now` : timeText(shown.time);
     // The text stands to the right of the moment at the start of the strip, to the left of
@@ -202,14 +248,14 @@ export function createFilmStrip(box, { seek, back, forward, toStart, toNow }) {
     cursorText.classList.toggle('at-the-end', atTheEnd);
     cursorText.classList.toggle('in-between', !atTheStart && !atTheEnd);
     // The start of the film is written where the time of the moment does not stand.
-    zero.hidden = atTheStart;
+    zero.hidden = atTheStart && shown.started;
     zero.textContent = shown.from === 0 ? '0' : timeText(shown.from);
     showTimeMarks(share);
     showEvents();
     box.setAttribute('aria-valuemin', String(shown.from));
     box.setAttribute('aria-valuemax', String(shown.to));
     box.setAttribute('aria-valuenow', String(shown.time));
-    box.setAttribute('aria-valuetext', cursorText.textContent);
+    box.setAttribute('aria-valuetext', shown.started ? cursorText.textContent : 'not started');
   }
 
   // ---- the pointer: a press looks at the moment under it, and so does every move while

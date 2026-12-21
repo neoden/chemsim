@@ -93,9 +93,11 @@ try {
   const labels = [...page.querySelectorAll('.film-event-label')].filter((label) => !label.hidden);
   note(`the engine's word that a bond formed has reached the page: ${events.map((event) => `${event.type} ${event.atoms.join('-')} at ${event.at.time.amount} fs`).join(', ')}`,
     events.length === 1 && events[0].type === 'bond-formed' && events[0].at.time.amount === 199.5);
-  note(`and stands on the strip as a mark: "${labels[0]?.textContent}", hint "${marks[0]?.title}"`,
-    marks.length === 1 && labels[0]?.textContent === 'Bond B1–N1 formed' && marks[0].title === '199.5 fs: Bond B1–N1 formed'
-    && Math.abs(parseFloat(marks[0].style.left) - 100 * 199.5 / 400) < 0.01);
+  // (the first mark of the strip is the push of the agent, at the start: journal-check.html)
+  const markOfTheBond = marks[1];
+  note(`and stands on the strip as a mark: "${labels[1]?.textContent}", hint "${markOfTheBond?.title}"`,
+    marks.length === 2 && labels[1]?.textContent === 'Bond B1–N1 formed' && markOfTheBond.title === '199.5 fs: Bond B1–N1 formed'
+    && Math.abs(parseFloat(markOfTheBond.style.left) - 100 * 199.5 / 400) < 0.01);
   note('at now nothing of the frame speaks of the past',
     chemsim.past() === null && $('past-banner').hidden && $('time-now').textContent === '400.0 fs' && $('scene-state').textContent === 'now: BH₃NH₃'
     && page.querySelector('.film-cursor-text').textContent === '400.0 fs · now' && !$('film-back').disabled && !$('md-reset').disabled);
@@ -161,10 +163,10 @@ try {
     Math.abs(chemsim.past().moment.time - 300) <= 4);
 
   // the mark of the event
-  marks[0].click();
+  markOfTheBond.click();
   const atTheBond = film.nearest(199.5);
-  await until(() => chemsim.past()?.drawn?.moment === film.moment(atTheBond));
-  note(`the mark of the bond looks at the moment nearest to it: ${$('time-now').textContent}`, Math.abs(film.moment(atTheBond).time - 199.5) <= 4);
+  const lookedAtTheBond = await until(() => chemsim.past()?.drawn?.moment === film.moment(atTheBond), 10000);
+  note(`the mark of the bond looks at the moment nearest to it: ${$('time-now').textContent}`, lookedAtTheBond && Math.abs(film.moment(atTheBond).time - 199.5) <= 4);
   // The first moment at which the bond is there, and the one before it.
   let bonded = 0;
   while (film.moment(bonded).time < 199.5) bonded += 1;

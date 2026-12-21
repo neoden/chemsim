@@ -2,9 +2,9 @@
 
 ## The layout
 
-- **The top bar.** The button of the left panel; the name of the experiment with what is in the scene under it, which opens the lists of experiments and molecules, **New** and **Find…**; start or pause, one step, reset; the time; the thermostat's temperature and the speed, a word each; **Layers**; the settings of the run; **Agent**.
-- **The film strip** under it: how long the run is, the moment that is looked at, and marks where a bond formed or broke.
-- **The left panel**, closed at first, with three tabs. **Experiment** says what a ready-made experiment is about; **World** is the summary of the world (the method and the energy, or the time, temperature and energies of a run; the gap, what is in the scene, the unpaired electrons, the solvent) over the tree of what is in it; **Journal** is empty so far.
+- **The top bar.** The button of the left panel; the name of the experiment with what is in the scene under it, which opens the lists of experiments and molecules, **New** and **Find…**; start or pause, one step, reset; the time, and the button that pins a note to it; the thermostat's temperature and the speed, a word each; **Layers**; the settings of the run; **Agent**.
+- **The film strip** under it: how long the run is, the moment that is looked at, and marks of what happened: what the world did, what was done to it, the notes.
+- **The left panel**, closed at first, with three tabs. **Experiment** says what a ready-made experiment is about; **World** is the summary of the world (the method and the energy, or the time, temperature and energies of a run; the gap, what is in the scene, the unpaired electrons, the solvent) over the tree of what is in it; **Journal** lists everything that happened in the world, with its time.
 - **The scene**, with the tools of the pointer at its left edge: **Look**, **Select**, **Carry**, and the button of the molecule editor.
 - **The records** under the scene: the plot of the energies of a run. They fold to their heading.
 - **The right column**: what is selected, the diagram of the energy levels, and what is known of the level drawn in the scene.
@@ -47,7 +47,7 @@ The shares, the overlaps and the character of a level are the engine's own readi
 
 The page keeps the moments of a run: where each atom was, what was measured there (the energies, the temperature), which atoms the world had, its charge, its unpaired electrons and the calculator with its settings. That is what the engine's `frame` answers, and enough to compute the picture of a moment again from the moment alone. The orbitals are not kept. The film is the page's memory: the engine keeps no past states and cannot be asked about one. It is gone with the run (**Reset**, another molecule, another world loaded by an agent).
 
-A press or a drag on the strip looks at the moment under the pointer; the two buttons before the start button go to the start of the film and one moment back, the step button goes one moment forward, and the arrow keys do the same on the strip. A mark on the strip says that a bond formed or broke and looks at that moment; marks that would stand closer than 14 px are one mark with their count.
+A press or a drag on the strip looks at the moment under the pointer; the two buttons before the start button go to the start of the film and one moment back, the step button goes one moment forward, and the arrow keys do the same on the strip. What happened is marked on the strip (see "The journal and the notes").
 
 While a past moment is looked at:
 
@@ -61,6 +61,22 @@ While a past moment is looked at:
 A change made while time stands (a molecule carried, an agent's action) takes the place of the last moment and adds none.
 
 The film never slows the run. Every frame that is drawn is a moment at no cost: what it reads from the engine is the moment. Reading a moment after a step that no frame follows takes about 0.14 ms, as long as a step of a small molecule, so it is done only while the run is held back by its pace and has the time: a run that is watched (30 or 60 fs/s, say) has every step on its film. A run at full speed has the moments of its frames, some 60 a second: for borane with ammonia one step in thirty. To look closely at something that went by at full speed, run it again at a speed one can watch.
+
+## The journal and the notes
+
+The **Journal** tab of the left panel lists everything that happened in the world, the earliest first: what was done to it and what it did, in one list. What happened at one moment stands under one heading with its time.
+
+- A dot marks what was done, by its author's colour: grey for the person, orange for an agent, hollow for what the page did by itself (the thermal velocities a world starts with, the wall fitted around a molecule that was carried, a fragment taken out after it flew away). A white diamond marks what the world did: a bond formed or broke, a named event of a scenario happened, the electrons were started again, the calculation failed.
+- A row says what was asked for: "Pushed NH₃ at BH₃ · 5 kcal/mol", "Placed N1 4.23 Å from B1", "Thermostat 450 K". The engine's own journal (the method `journal`) keeps what an action came to, a velocity for each atom, so that a run can be done again; the page lists the action as it passed through. A journal an agent loads to be replayed has only what its actions came to, and its rows say that ("Velocities set for NH₃").
+- An action that repeats one its author did at the same moment joins its row: a molecule carried by hand is many small moves and one row, "Moved NH₃"; a setting changed twice while time stands shows its last value.
+- A heading counts the actions under it when there are several ("3 agent actions", "2 actions by you"); what the page did by itself is not counted. What was set up before time first went folds into its heading once time goes; any moment with several rows folds and unfolds by a press on its heading.
+- The moment that is looked at has a row of its own, after everything that happened up to it ("400.0 fs · now", "197.5 fs · you are looking here"), and the list follows it. A press on a row looks at its moment.
+
+The film strip has the same as marks: a diamond for what the world did, a dot for what was done, a small flag for a note. Marks that would stand closer than 14 px are one mark with their count, coloured by its author when everything in it has one, and labelled in a few words ("3 agent actions", "Bond B1–N1 formed · 1 note"). A mark of one thing looks at its moment; a mark of several opens the journal where they are. What the page did by itself is not marked.
+
+A **note** is a few words pinned to a moment of the film, by the person (the button after the time in the top bar, then Enter) or by an agent. It goes to the moment that is looked at, also a past one, and remembers how the page looked at it: what was selected, the level that was drawn, the layers, the cut, the camera. A press on a note, in the journal or on the strip, looks at its moment that way again; a line over the scene has the words of the note, **Back** (to where the page looked before, and how) and a cross that stays. The cross of a note in the journal takes the note away. A note is no action on the world and the engine knows nothing of it.
+
+The journal and the notes are gone with the world, as the film is. Keeping them with a saved experiment is still to come.
 
 ## Elements and electrons
 

@@ -30,7 +30,9 @@
 //   { type: 'md', cmd: 'stop', session }                   the world is let go of
 //   { type: 'md', cmd: 'init', ..., pictures? }  pictures: false, the first frame goes out
 //        without its picture: the page has just computed the scene the world starts with.
-//   { type: 'md', cmd: 'set', session, params?, etemp?, solvent?, speed?, unpaired?, wall?, pictures?, also?, frame? }
+//   { type: 'md', cmd: 'set', session, params?, etemp?, solvent?, speed?, unpaired?, wall?, pictures?, also?, frame?, byPage? }
+//        byPage: true, the page changes the world by a rule of its own, nobody asked for it:
+//        the action goes into the journal as the page's.
 //        also: what the pictures of the frames have beside the orbitals, { bondOrders,
 //        sharesOn, levelInFull } (engine/src/page-module.js, writtenForModule): the
 //        page asks for what it shows (engine/src/page-module.js, electronicStructure).
@@ -74,7 +76,7 @@
 // The film out, to the page: the moments of the run, whether or not a frame was drawn of
 // them. Every frame that goes to the page is a moment; the steps between two frames are
 // moments too while the run keeps its pace with time to spare (see "the film" below).
-//   { type: 'film', session, anew, frames, events }
+//   { type: 'film', session, anew, frames, events, done }
 // frames: the moments since the last message, in their order:
 //   { step, time (fs), epot, ekin, etot (hartree), temperature (K), positions (bohr, flat, of
 //     every atom the world has had), head?, fragmentOf?, bonds? }
@@ -84,6 +86,9 @@
 // A moment with the step of the one before takes its place: the world was changed while
 // time stood. anew: the world is another one, and what the page has of the film is void.
 // events: what the engine's `run` reported since the last message, as it reports them.
+// done: what was done to the world since the last message, [{ at, by, do }]: the boundary
+// (as the engine writes a moment), the author as the journal has it, and the action as it
+// was asked for; for what a replayed journal did, the resolved action it has.
 // stopped: why a run that was going came to stand; reply: what the engine's `run` answered
 // for the whole of it. kept: the page's places of the atoms that stayed after a `drop`.
 // scene: the atoms of the world, when an agent added or removed some.
@@ -238,7 +243,19 @@ function ask(query) {
 // An action of the page at the current boundary, into the journal. The page does not read
 // reports: none is worked out.
 function act(caller, action) {
-  return must(caller, 'act', { do: action, report: false });
+  const reply = must(caller, 'act', { do: action, report: false });
+  noteDone(caller, action, reply.at);
+  return reply;
+}
+
+// ---- what was done to the world
+// Everything that is done to the world of the page is done here, by this worker: by the
+// person's hands and settings, by an agent, by the page itself. Each thing done is kept as
+// it was asked for, with its author and the boundary it was done at, and goes to the page
+// with the film: the page lists it in its journal. The engine's own journal keeps what an
+// action came to (the velocity of every atom), not what was asked (a push with an energy).
+function noteDone(by, action, at) {
+  run.film.done.push({ at, by, do: action });
 }
 
 // ---- the run
@@ -332,9 +349,10 @@ function meanWith(mean, measured) {
 
 function newFilm() {
   return {
-    // the moments and the events not yet sent
+    // the moments, the events and what was done to the world, not yet sent
     frames: [],
     events: [],
+    done: [],
     // the world is another one than the film sent so far was of
     anew: true,
     // the world has moved on since the last moment was put on the film
@@ -416,10 +434,11 @@ function noteEvents(events) {
 function sendFilm() {
   const film = run.film;
   if (film.owed) putOnFilm();
-  if (!film.frames.length && !film.events.length) return;
-  postMessage({ type: 'film', session: run.session, anew: film.anew, frames: film.frames, events: film.events });
+  if (!film.frames.length && !film.events.length && !film.done.length) return;
+  postMessage({ type: 'film', session: run.session, anew: film.anew, frames: film.frames, events: film.events, done: film.done });
   film.frames = [];
   film.events = [];
+  film.done = [];
   film.anew = false;
 }
 
@@ -651,9 +670,10 @@ async function startWorld(message) {
     also: message.also ?? null,
   };
   must(PERSON, 'start', { scenario: scenarioOf(message, thermostatSeed(seed, 0)) });
-  // The thermal velocities come from a stream of their own.
-  act(PERSON, { action: 'thermalize', temperature: kelvin(message.params.temperature), seed });
   run = started;
+  // The thermal velocities come from a stream of their own. Nobody asked for them: a world
+  // of the page starts with them.
+  act(PAGE, { action: 'thermalize', temperature: kelvin(message.params.temperature), seed });
   sendFrame();
 }
 
@@ -687,6 +707,10 @@ function takeOneStep() {
   run.whole = joined(run.whole, reply);
   run.film.owed = true;
   noteEvents(reply.events);
+  // What a journal that is replayed did on this step: resolved actions, under their authors.
+  for (const applied of reply.applied ?? []) {
+    run.film.done.push(applied);
+  }
   // The engine found the electrons on another solution and started them again: the person
   // is told with the next frame.
   const restarted = reply.events.find((event) => event.type === 'electrons-restarted');
@@ -842,7 +866,7 @@ function thermalizeAgainAtZero(params) {
   if (params.temperature === undefined || params.temperature === run.thermalizedAt) return;
   const frame = must(PERSON, 'frame');
   if (frame.at.step !== 0) return;
-  act(PERSON, { action: 'thermalize', temperature: kelvin(params.temperature), seed: run.seed });
+  act(PAGE, { action: 'thermalize', temperature: kelvin(params.temperature), seed: run.seed });
   run.thermalizedAt = params.temperature;
   putOnFilm();
   sendFilm();
@@ -888,11 +912,19 @@ function applySettings(message) {
 
   const changesTheWorld = Object.keys(change).length > 0;
   if (!changesTheWorld) return;
-  act(PERSON, { action: 'set', ...change });
+  // byPage: the page changes it by a rule of its own (the wall fitted around a molecule
+  // that was carried), nobody asked for it.
+  act(message.byPage ? PAGE : PERSON, { action: 'set', ...change });
   readTimeStep();
   // What is drawn depends on these: a new frame, unless the loop sends one anyway.
   const changesThePicture = change.calculator || change.world_unpaired !== undefined || change.wall !== undefined;
-  if (!run.running && changesThePicture) sendFrame();
+  if (run.running) return;
+  if (changesThePicture) {
+    sendFrame();
+  } else {
+    // What was done goes to the page's journal.
+    sendFilm();
+  }
 }
 
 // The ids of the atoms at these places of the page's scene.
@@ -926,14 +958,16 @@ function turn(message) {
 // What has flown away leaves the world: the run goes on with the atoms `keep` alone. The
 // query `part` says what the leaving atoms take with them: their charge and their unpaired
 // electrons, read from where the electrons of the world sit. If what is left cannot be
-// computed, the next step says so and the run stalls.
+// computed, the next step says so and the run stalls. It is a rule of the page, and the
+// page's own action.
 function drop(message) {
   const atoms = presentAtoms(must(PERSON, 'frame'));
   const kept = new Set(message.keep);
   const leaving = atoms.ids.filter((_, place) => !kept.has(place));
   const part = ask({ query: 'part', of: leaving });
   const removal = { action: 'remove', what: leaving, charge: part.charge, unpaired: part.unpaired };
-  const done = must(PERSON, 'act', { do: removal });
+  const done = must(PAGE, 'act', { do: removal });
+  noteDone(PAGE, removal, done.at);
   sendFrame({ kept: message.keep, charge: done.report.world_charge, unpaired: done.report.world_unpaired });
 }
 
@@ -1051,6 +1085,7 @@ async function actByAgent(methodArguments, glideMs) {
   const before = presentAtoms(must(PERSON, 'frame'));
   const reply = engine.call(AGENT, 'act', methodArguments);
   if (isRefusal(reply)) return { reply };
+  noteDone(AGENT, methodArguments.do, reply.at);
 
   const after = presentAtoms(must(PERSON, 'frame'));
   const sameAtoms = after.ids.join(' ') === before.ids.join(' ');
@@ -1078,6 +1113,14 @@ function startByAgent(methodArguments) {
   run.sceneChanged = true;
   // The film of the world before is not the film of this one.
   run.film = newFilm();
+  // What the scenario builds its world with was written by the agent, as actions are.
+  for (const action of methodArguments.scenario?.setup ?? []) {
+    noteDone(AGENT, action, reply.at);
+  }
+  // What a journal that the scenario replays did at its first boundary.
+  for (const entry of must(AGENT, 'journal').scenario.replay ?? []) {
+    run.film.done.push({ at: reply.at, by: entry.by, do: entry.do });
+  }
   readTimeStep();
   sendFrame();
   return { reply, page: pageState(true) };

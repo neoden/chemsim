@@ -29,6 +29,7 @@
   </div>
 
   <output id="time-now" class="time-now" title="The time of the world">0.0 fs</output>
+  <button type="button" id="note-write" class="icon-button" aria-expanded="false" aria-controls="note-popover" aria-label="Write a note at this moment" title="Note: pin a few words to this moment. It keeps what is on the screen."><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3.5 H13 V10.5 H7.5 L4.5 13 V10.5 H3 Z"></path><line x1="8" y1="5.5" x2="8" y2="8.5"></line><line x1="6.5" y1="7" x2="9.5" y2="7"></line></svg></button>
   <button type="button" id="chip-temperature" class="chip" aria-controls="run-settings" title="The temperature the thermostat holds"></button>
   <button type="button" id="chip-speed" class="chip" aria-controls="run-settings" title="How fast the world is played"></button>
 
@@ -47,6 +48,14 @@
     <span>Agent</span>
     <span class="muted" id="agent-pace-word"></span>
   </button>
+
+  <div class="popover" id="note-popover" role="group" aria-label="A note at this moment" hidden>
+    <textarea id="note-text" rows="3" maxlength="400" placeholder="What is to be seen here" aria-label="The note"></textarea>
+    <div class="row">
+      <span class="note" id="note-at"></span>
+      <button type="button" id="note-pin" title="Pin the note to this moment (Enter)">Pin</button>
+    </div>
+  </div>
 
   <div class="popover" id="scene-popover" role="group" aria-label="Experiment and molecules" hidden>
     <fieldset id="scene-fields">
@@ -160,9 +169,7 @@
       <dl id="info"></dl>
       <div id="world-tree"></div>
     </div>
-    <div class="tab-pane" id="tab-journal" role="tabpanel" hidden>
-      <p class="note">Everything that happens in the world will be listed here, with its time.</p>
-    </div>
+    <div class="tab-pane" id="tab-journal" role="tabpanel" hidden></div>
   </aside>
 
   <div class="middle">
@@ -201,9 +208,16 @@
           <button type="button" id="edit-cancel" title="Leave the editor and drop the changes">Cancel</button>
         </div>
       </div>
-      <div id="past-banner" role="status" hidden>
-        <span>You are looking at <b id="past-looked-at"></b>. <span id="past-now"></span></span>
-        <button type="button" id="past-back">Back to now</button>
+      <div id="stage-lines">
+        <div id="past-banner" role="status" hidden>
+          <span>You are looking at <b id="past-looked-at"></b>. <span id="past-now"></span></span>
+          <button type="button" id="past-back">Back to now</button>
+        </div>
+        <div id="note-open-line" role="status" hidden>
+          <span class="note-open-words"><span id="note-open-whose"></span><span id="note-open-text"></span></span>
+          <button type="button" id="note-back" title="Back to where you looked before the note, and how">Back</button>
+          <button type="button" id="note-keep" class="icon-button" aria-label="Stay here" title="Stay here: keep this view">×</button>
+        </div>
       </div>
       <p id="status" role="status"></p>
       <p id="agent-caption" role="status" hidden></p>

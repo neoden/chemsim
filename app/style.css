@@ -307,6 +307,28 @@ button[aria-selected="true"],
   background: var(--accent-bg);
 }
 
+#note-popover textarea {
+  width: 100%;
+  padding: 6px 8px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  color: var(--text);
+  font: inherit;
+  resize: vertical;
+}
+
+#note-popover .row > .note {
+  flex: 1 1 0;
+  margin: 0;
+  font-size: 12px;
+}
+
+#note-pin {
+  flex: none;
+  padding: 0 14px;
+}
+
 .popover .heading.second {
   margin-top: 8px;
 }
@@ -579,6 +601,49 @@ button[aria-selected="true"],
   transform: translateX(-50%);
 }
 
+/* what was done to the world at a moment: a dot of its author's colour */
+.film-event.action {
+  top: 25px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  transform: translateX(-50%);
+}
+
+/* a note: a small flag */
+.film-event.note {
+  top: 21px;
+  width: 9px;
+  height: 9px;
+  border-radius: 5px 5px 5px 0;
+  transform: translateX(-50%);
+}
+
+.film-event.by-person {
+  background: #c9ced8;
+}
+
+.film-event.by-agent {
+  background: var(--agent);
+}
+
+.film-event.by-other {
+  background: var(--muted);
+}
+
+/* several things, something of the agent's among them: its dot at the corner */
+.film-event.with-agent::after {
+  content: "";
+  position: absolute;
+  right: -6px;
+  top: -5px;
+  width: 6px;
+  height: 6px;
+  background: var(--agent);
+  border: 1px solid var(--panel);
+  border-radius: 50%;
+}
+
 .film-event-label {
   position: absolute;
   top: 3px;
@@ -668,6 +733,158 @@ main {
   margin: 0;
   text-align: right;
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+/* the journal: its rows reach the edges of the panel */
+#tab-journal {
+  padding: 2px 0 12px;
+}
+
+#tab-journal .note {
+  padding: 0 12px;
+}
+
+.journal {
+  display: flex;
+  flex-direction: column;
+}
+
+.journal button {
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  text-align: left;
+}
+
+/* the time of a moment, with what was done at it when it is much */
+.journal-heading {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 12px;
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.journal-heading .journal-words {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.journal-row {
+  flex: none;
+  display: flex;
+  align-items: stretch;
+}
+
+.journal-row:hover,
+.journal-heading:hover {
+  background: var(--control);
+}
+
+.journal-main {
+  flex: 1 1 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  height: auto;
+  min-height: 24px;
+  padding: 0 12px;
+}
+
+.journal-main .journal-words {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* whose it is: a dot for what was done (grey: you, orange: the agent, hollow: the page
+   itself), a white diamond for what the world did */
+.journal-mark {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+
+.by-agent .journal-mark {
+  background: var(--agent);
+}
+
+.by-page .journal-mark,
+.by-other .journal-mark {
+  background: transparent;
+  border: 1px solid var(--muted);
+}
+
+.of-world .journal-mark {
+  background: #ffffff;
+  border-radius: 0;
+  transform: rotate(45deg);
+}
+
+.by-page .journal-words {
+  color: var(--muted);
+}
+
+/* a note: its words whole, in as many lines as they take */
+.journal-row.note .journal-main {
+  align-items: flex-start;
+  padding-top: 3px;
+  padding-bottom: 5px;
+  color: #c9ced8;
+}
+
+.journal-row.note .journal-mark {
+  margin-top: 5px;
+  border-radius: 5px 5px 5px 0;
+}
+
+.journal-row.note .journal-words {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.journal-remove {
+  flex: none;
+  width: 26px;
+  height: auto;
+  padding: 0;
+  color: var(--muted);
+  visibility: hidden;
+}
+
+.journal-row:hover .journal-remove,
+.journal-remove:focus-visible {
+  visibility: visible;
+}
+
+.journal-remove:hover {
+  color: var(--text);
+}
+
+/* the moment that is looked at */
+.journal-looked-at {
+  flex: none;
+  display: flex;
+  align-items: center;
+  height: 26px;
+  padding: 0 12px;
+  background: var(--accent-bg);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
 
@@ -817,30 +1034,77 @@ main {
   gap: 4px;
 }
 
-/* while the page looks back: which moment is looked at, where the world stands, the way back */
-#past-banner {
+/* the lines over the scene, one under another: of the past, of a note that is open */
+#stage-lines {
   position: absolute;
   left: 50%;
   top: 10px;
   z-index: 2;
   display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  width: max-content;
+  max-width: calc(100% - 120px);
+  transform: translateX(-50%);
+}
+
+/* while the page looks back: which moment is looked at, where the world stands, the way back */
+#past-banner,
+#note-open-line {
+  display: flex;
   align-items: center;
   gap: 12px;
-  max-width: calc(100% - 120px);
+  max-width: 100%;
   padding: 6px 6px 6px 12px;
   background: var(--panel);
   border: 1px solid var(--agent);
   border-radius: 9px;
-  transform: translateX(-50%);
 }
 
-#past-banner button {
+#past-banner[hidden],
+#note-open-line[hidden] {
+  display: none;
+}
+
+#past-banner button,
+#note-back {
   flex: none;
   height: 28px;
   white-space: nowrap;
   background: var(--accent-bg);
   border-color: var(--accent-line);
   color: var(--accent);
+}
+
+/* a note that is open: whose it is and of which moment, its words, the way back */
+#note-open-line {
+  align-items: flex-start;
+  border-color: var(--line);
+}
+
+.note-open-words {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  max-width: 420px;
+  padding-top: 1px;
+}
+
+#note-open-whose {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+#note-open-text {
+  overflow-wrap: anywhere;
+}
+
+#note-keep {
+  flex: none;
+  width: 28px;
+  height: 28px;
 }
 
 /* the line of the scene: a hint, what is being calculated, what went wrong */
@@ -863,8 +1127,17 @@ main {
   top: 64px;
 }
 
-.stage.looking-back #status:not(.error) {
+.stage.looking-back #status:not(.error),
+.stage.showing-note #status:not(.error) {
   display: none;
+}
+
+.stage.showing-note #status {
+  top: 64px;
+}
+
+.stage.looking-back.showing-note #status {
+  top: 118px;
 }
 
 .legend {

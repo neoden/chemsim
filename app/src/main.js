@@ -21,6 +21,10 @@ import { createLayers } from './ui/layers.js';
 import { createFrame } from './ui/frame.js';
 import { createFilm } from './film.js';
 import { createFilmStrip } from './ui/film-strip.js';
+import { createJournal, authorOf, PERSON, PAGE } from './journal.js';
+import { rowSaid, whatItRepeats, eventRowSaid } from './journal-words.js';
+import { said } from './agent-words.js';
+import { createJournalList } from './ui/journal.js';
 import { inFemtoseconds } from './quantities.js';
 import { createTools } from './ui/tools.js';
 import { createExperimentTab } from './ui/experiment.js';
@@ -411,29 +415,80 @@ function setText(element, text) {
   }
 }
 
-// What happened in the run, for the marks of the film strip: [{ time (fs), text }]. Made
-// from the events of the film when they arrive.
-let eventsOnTheStrip = [];
+// ---- the journal (journal.js): what was done to the world, what the world did, the notes
+const journal = createJournal();
 
-function readEventsOfTheFilm() {
-  eventsOnTheStrip = [];
-  for (const event of film.events()) {
-    const formed = event.type === 'bond-formed';
-    if (!formed && event.type !== 'bond-broken') continue;
-    // In one order always, so that a bond has one name when it forms and when it breaks.
-    const atoms = [...event.atoms].sort();
-    eventsOnTheStrip.push({
-      time: inFemtoseconds(event.at.time),
-      text: `Bond ${atoms[0]}–${atoms[1]} ${formed ? 'formed' : 'broke'}`,
-    });
+// What the journal calls the atoms an action names: an id, a list of ids, or a selector
+// of the engine. A piece is called by its formula, as everywhere on the page; it is read in
+// the scene as it is when the action arrives.
+function nameInJournal(what) {
+  const scene = state.molecule;
+  const ids = scene ? idsOf(scene) : [];
+  // the element of an atom, also of one that is not in the scene (any more, or yet)
+  const elementOf = (id) => {
+    const place = ids.indexOf(id);
+    return place >= 0 ? scene.elements[place] : id.replace(/\d+$/, '');
+  };
+  if (typeof what === 'string') return what;
+  const isListOfIds = Array.isArray(what) && what.every((one) => typeof one === 'string');
+  if (isListOfIds) {
+    if (what.length === 1) return what[0];
+    if (what.length === 2) return `${what[0]} and ${what[1]}`;
+    return pretty(formulaOf(what.map(elementOf)));
+  }
+  const wholePieceOf = what?.fragment_of;
+  if (typeof wholePieceOf === 'string' && what.element === undefined && ids.includes(wholePieceOf)) {
+    const reading = fragmentsNow();
+    const piece = reading.fragmentOf[ids.indexOf(wholePieceOf)];
+    return pretty(formulaOf(scene.elements.filter((_, place) => reading.fragmentOf[place] === piece)));
+  }
+  if (what?.all !== undefined) return 'all atoms';
+  return said(what);
+}
+
+// What the run's worker tells of the world since its last message goes into the journal:
+// what was done (as it was asked for), and what the engine noticed.
+function takeIntoJournal(done, events) {
+  for (const one of done) {
+    journal.addAction({
+      time: inFemtoseconds(one.at.time),
+      step: one.at.step,
+      by: authorOf(one.by),
+      action: one.do,
+      repeats: whatItRepeats(one.do),
+    }, (actions) => rowSaid(actions, nameInJournal));
+  }
+  for (const event of events) {
+    const text = eventRowSaid(event);
+    if (text === null) continue;
+    journal.addEvent({ time: inFemtoseconds(event.at.time), step: event.at.step, text });
   }
 }
 
-// The film strip: the length of the film, the moment that is looked at, the events.
+// The marks of the film strip: what the journal has, less what the page did by itself.
+// Made anew when the journal has changed.
+let marksOnTheStrip = [];
+let marksMadeAt = -1;
+
+function marksNow() {
+  if (journal.changes() !== marksMadeAt) {
+    marksMadeAt = journal.changes();
+    marksOnTheStrip = journal.entries().filter((entry) => !(entry.kind === 'action' && entry.by === PAGE));
+  }
+  return marksOnTheStrip;
+}
+
+// The moment that is looked at: { time (fs), step, isNow }.
+function momentLookedAt() {
+  const md = state.md;
+  if (past) return { time: past.moment.time, step: past.moment.step, isNow: false };
+  return { time: md ? md.time : 0, step: md ? md.steps : 0, isNow: true };
+}
+
+// The film strip: the length of the film, the moment that is looked at, what happened.
 function showFilmStrip() {
   const last = film.last();
-  // A film of one moment has nothing to look back at.
-  if (!state.md || film.count() < 2) {
+  if (!state.md || !last) {
     filmStrip.show(null);
     return;
   }
@@ -442,8 +497,40 @@ function showFilmStrip() {
     to: last.time,
     time: past ? past.moment.time : last.time,
     isNow: !past,
-    events: eventsOnTheStrip,
+    // A film of one moment has nothing to look back at: time has not gone.
+    started: film.count() > 1,
+    marks: marksNow(),
   });
+}
+
+// The "Journal" tab, written only while it is in sight.
+function showJournal() {
+  if (!layout.left.shows('journal')) return;
+  if (!state.md || edit.active) {
+    journalList.show(null);
+    return;
+  }
+  journalList.show({
+    entries: journal.entries(),
+    changes: journal.changes(),
+    rearranged: journal.rearranged(),
+    lookedAt: momentLookedAt(),
+    start: film.count() ? film.moment(0).time : 0,
+    hasGone: state.md.steps > 0,
+  });
+}
+
+// Looks at the moment of the film nearest to a time, fs.
+function lookAtTime(time) {
+  return lookAt(film.nearest(time));
+}
+
+// A mark of the strip that stands for several things: the journal opens where they are.
+function openJournalAt(time) {
+  layout.left.open('journal');
+  showJournal();
+  journalList.reveal(time);
+  lookAtTime(time);
 }
 
 // What the top bar and the film strip say: the name of the experiment, what the scene
@@ -468,6 +555,8 @@ function showTopBar() {
   $('film-start').disabled = !canGoBack;
   $('film-back').disabled = !canGoBack;
   showFilmStrip();
+  showJournal();
+  showNoteControls();
 }
 
 // The summary of what is on the screen, at the top of the "World" tab: written only while
@@ -915,12 +1004,136 @@ function takeFilm(message) {
   if (!state.md || message.session !== state.md.session) return;
   if (message.anew) {
     film.clear();
+    forgetTheJournal();
     forgetThePast();
   }
   film.add(message.frames);
   film.addEvents(message.events);
-  if (message.events.length || message.anew) readEventsOfTheFilm();
+  takeIntoJournal(message.done, message.events);
+  // What was done while time stands comes without a frame: the strip and the journal show it.
+  if (message.done.length) showTopBar();
   if (past) past.worldMoved = true;
+}
+
+// ---- notes: words pinned to a moment of the film, which remember what was on the screen
+// A note is the page's own (it is no action on the world). It keeps the time of the moment
+// that was looked at when it was written and how the page looked at it: what was selected,
+// the level that was drawn, the layers, the camera. Opening it looks at that moment that
+// way again, and a line over the scene offers the way back to how the page looked before.
+
+// The fields of the view a note remembers, beside the camera (view.js).
+const NOTE_REMEMBERS = ['selection', 'orbital', 'mode', 'body', 'names', 'charges', 'skeleton', 'wallRing', 'equiVolts', 'espRange'];
+
+// How the page looks at the world now, as a note keeps it.
+function viewRemembered() {
+  const remembered = { cut: { ...view.cut }, camera: { ...shownCamera } };
+  for (const field of NOTE_REMEMBERS) {
+    remembered[field] = view[field];
+  }
+  return remembered;
+}
+
+// Looks at the world the way a note has kept.
+function bringBackView(remembered) {
+  // The view is turned for the person: an agent's hold of the camera ends, and the wobble
+  // begins again from where the view is put.
+  agent.personTook();
+  stopSway();
+  Object.assign(view.camera, remembered.camera);
+  const patch = { cut: { ...remembered.cut } };
+  for (const field of NOTE_REMEMBERS) {
+    patch[field] = remembered[field];
+  }
+  // A level of other electrons than the note saw has no place here.
+  const levelCount = shownResult()?.nmo ?? 0;
+  if (patch.orbital >= levelCount) delete patch.orbital;
+  setView(patch);
+  dirty = true;
+}
+
+// The note that is open: { id, before }, or null. before: where the page looked and how,
+// before the first note was opened: { number (of the moment, null: now), view }.
+let noteOpen = null;
+
+function showNoteOpen() {
+  const note = noteOpen ? journal.note(noteOpen.id) : null;
+  $('note-open-line').hidden = !note;
+  $('stage').classList.toggle('showing-note', Boolean(note));
+  if (!note) return;
+  const whose = note.by === PERSON ? 'Your note' : 'Note of the agent';
+  setText($('note-open-whose'), `${whose} at ${timeText(note.time)}`);
+  setText($('note-open-text'), note.text);
+}
+
+// Lets go of the open note without changing what is on the screen.
+function closeNote() {
+  noteOpen = null;
+  showNoteOpen();
+}
+
+// Pins a note to the moment that is looked at. Answers its id.
+function addNote(text, by = PERSON) {
+  const lookedAt = momentLookedAt();
+  const note = journal.addNote({ time: lookedAt.time, step: lookedAt.step, by, text, view: viewRemembered() });
+  showTopBar();
+  return note.id;
+}
+
+function removeNote(id) {
+  if (noteOpen?.id === id) closeNote();
+  journal.removeNote(id);
+  showTopBar();
+}
+
+// Looks at the moment of a note the way the note has kept.
+async function openNote(id) {
+  const note = journal.note(id);
+  if (!note) return;
+  const before = noteOpen ? noteOpen.before : { number: past ? past.number : null, view: viewRemembered() };
+  noteOpen = { id, before, onItsWay: true };
+  showNoteOpen();
+  await lookAtTime(note.time);
+  // Another note was opened meanwhile, or this one was let go of.
+  if (noteOpen?.id !== id) return;
+  noteOpen.onItsWay = false;
+  bringBackView(note.view);
+}
+
+// Back to where the page looked before a note was opened, and how.
+async function backFromNote() {
+  if (!noteOpen) return;
+  const before = noteOpen.before;
+  closeNote();
+  if (before.number === null) backToNow();
+  else await lookAt(before.number);
+  bringBackView(before.view);
+}
+
+// A note is open while the page looks at its moment: looking elsewhere lets go of it.
+function letGoOfNoteElsewhere() {
+  if (!noteOpen) return;
+  const note = journal.note(noteOpen.id);
+  const isAtItsMoment = note && Math.abs(momentLookedAt().time - note.time) < 1e-6;
+  // (while the page is on its way to the moment of the note, it is not there yet)
+  if (!isAtItsMoment && !noteOpen.onItsWay) closeNote();
+}
+
+// The button that writes a note, and the words of its panel: a note can be written of
+// any moment of a world, also of a past one.
+function showNoteControls() {
+  const canWrite = Boolean(state.md) && !edit.active;
+  $('note-write').disabled = !canWrite;
+  if (layout.popovers.isOpen('note')) {
+    setText($('note-at'), `Pinned to ${timeText(momentLookedAt().time)}. Keeps selection, level, layers and view.`);
+  }
+  letGoOfNoteElsewhere();
+}
+
+// Another world: its journal is another one, and the notes were of the world before.
+function forgetTheJournal() {
+  journal.clear();
+  journalList.forget();
+  closeNote();
 }
 
 // The plot of the energies, with a line at the moment that is looked at.
@@ -1205,9 +1418,9 @@ const run = createRun({
     showLegendOfTwo(fragmentsNow());
   },
   runStopped() {
-    // The film was of the run that is over.
+    // The film was of the run that is over, and so was the journal.
     film.clear();
-    readEventsOfTheFilm();
+    forgetTheJournal();
     forgetThePast();
     agent.wake(null);
     agent.releaseCamera(true);
@@ -1237,6 +1450,7 @@ const layout = createFrame({
   leftChanged: () => {
     showInfo();
     showSelection();
+    showJournal();
     askPicturesForWhatIsShown();
   },
 });
@@ -1245,7 +1459,9 @@ layout.popovers.add('layers', $('layers-open'), $('layers-popover'));
 layout.popovers.add('run-settings', $('run-settings-open'), $('run-settings'), [$('chip-temperature'), $('chip-speed')]);
 layout.popovers.add('agent', $('agent-open'), $('agent-popover'));
 const filmStrip = createFilmStrip($('film'), {
-  seek: (time) => lookAt(film.nearest(time)),
+  seek: (time) => lookAtTime(time),
+  openNote: (id) => openNote(id),
+  openJournal: (time) => openJournalAt(time),
   back: () => lookBy(-1),
   forward: () => lookBy(1),
   toStart: () => lookAt(0),
@@ -1254,6 +1470,34 @@ const filmStrip = createFilmStrip($('film'), {
 $('film-start').addEventListener('click', () => lookAt(0));
 $('film-back').addEventListener('click', () => lookBy(-1));
 $('past-back').addEventListener('click', () => backToNow());
+layout.popovers.add('note', $('note-write'), $('note-popover'));
+$('note-write').addEventListener('click', () => {
+  if (!layout.popovers.isOpen('note')) return;
+  showNoteControls();
+  $('note-text').focus();
+});
+// Pins what is written in the panel, if anything is.
+function pinWrittenNote() {
+  const text = $('note-text').value.trim();
+  if (!text) return;
+  addNote(text);
+  $('note-text').value = '';
+  layout.popovers.close();
+}
+$('note-pin').addEventListener('click', () => pinWrittenNote());
+$('note-text').addEventListener('keydown', (event) => {
+  // Enter pins the note; with Shift it is a new line.
+  if (event.key !== 'Enter' || event.shiftKey) return;
+  event.preventDefault();
+  pinWrittenNote();
+});
+$('note-back').addEventListener('click', () => backFromNote());
+$('note-keep').addEventListener('click', () => closeNote());
+const journalList = createJournalList($('tab-journal'), {
+  seek: (time) => lookAtTime(time),
+  openNote: (id) => openNote(id),
+  removeNote: (id) => removeNote(id),
+});
 const experimentTab = createExperimentTab($('tab-experiment'));
 const selectedBlock = createSelected($('selected'), { clear: () => setView({ selection: null }) });
 const worldTree = createWorldTree($('world-tree'), { atom: selectAtom, piece: selectPiece, pair: selectPair });
@@ -1355,7 +1599,7 @@ function showSkeleton(scene) {
   dirty = true;
 }
 
-const EDIT_LOCKS = '#scene-popover .field, #edit-open, #edit-new, #find-open, #time-buttons, #run-settings, #cut-panel';
+const EDIT_LOCKS = '#scene-popover .field, #edit-open, #edit-new, #find-open, #time-buttons, #note-write, #run-settings, #cut-panel';
 const edit = createEditMode({
   state, canvas, engine, setStatus, turnView,
   show: showEdited,
@@ -1552,6 +1796,15 @@ window.chemsim = {
   // What the pictures are asked to have beside the orbitals now: { bondOrders, sharesOn,
   // levelInFull }.
   pictureAlso: () => pictureAlso(),
+  // The journal of the page (journal.js); the notes: addNote(text, by) pins one to the moment
+  // that is looked at and answers its id, openNote(id), backFromNote(), removeNote(id);
+  // noteOpen(): the id of the note that is open, or null.
+  pageJournal: journal,
+  addNote,
+  openNote,
+  backFromNote,
+  removeNote,
+  noteOpen: () => noteOpen?.id ?? null,
   // Selects in the world, as a click would: null, { atoms: [id] }, { atoms: [id, id] }, { pieceOf: id }.
   setSelection: (selection) => setView({ selection }),
   // What is on the screen: the world as it is now, or the moment that is looked at.

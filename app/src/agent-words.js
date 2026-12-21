@@ -12,6 +12,11 @@ const UNIT_SAID = {
   A_fs: 'Å/fs', A_ps: 'Å/ps', kcal_mol_A: 'kcal/mol/Å',
 };
 
+// A unit as it is written for a person.
+export function unitSaid(unit) {
+  return UNIT_SAID[unit] ?? unit;
+}
+
 // A number as short as it can be read: 1234, 12.3, 0.0012.
 function rounded(value) {
   if (typeof value !== 'number') return String(value);

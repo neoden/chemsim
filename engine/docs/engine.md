@@ -149,16 +149,21 @@ isolated: the site sends the two headers for that (`app/_headers`), and without 
 page says so and computes nothing. If a thread fails, the run goes on: what the thread had
 in hand is told of as failed, and a new thread takes up the orders that wait.
 
-Everything the page does to the world goes through ordinary methods of the engine, and is
-journalled as `user`:
+Everything the page does to the world goes through ordinary methods of the engine. What a
+person asked for is journalled as `user`, what the page does by a rule of its own as `auto`:
 
-| What the page does | How |
-|---|---|
-| thermal velocities at the start | the action `thermalize` |
-| thermostat, wall, time step, electronic temperature, solvent, spin | the action `set` |
-| a molecule moved or turned by hand | the resolved actions `translate`, `rotate` |
-| a fragment that flew 10 Å away from everything else | the query `part` for the charge and the unpaired electrons it takes along, then the action `remove` |
-| energies and temperature to show | the queries `energy`, `temperature` |
+| What the page does | How | Journalled as |
+|---|---|---|
+| thermal velocities at the start | the action `thermalize` | `auto` |
+| thermostat, wall, time step, electronic temperature, solvent, spin | the action `set` | `user` |
+| a molecule moved or turned by hand | the resolved actions `translate`, `rotate` | `user` |
+| the wall fitted around a molecule that was moved by hand or added by an agent | the action `set` | `auto` |
+| a fragment that flew 10 Å away from everything else | the query `part` for the charge and the unpaired electrons it takes along, then the action `remove` | `auto` |
+| energies and temperature to show | the queries `energy`, `temperature` | not journalled |
+
+The page lists what was done in its own journal, in words (`app/src/journal.js`). It takes
+each action as it was asked for, where it passes through the run's worker: the engine's
+journal keeps what an action came to.
 
 The world's coordinates never move. The page looks at a point of its own — the middle of the
 nuclei, approached gradually so that a jump becomes a glide — and converts at one place:

@@ -201,8 +201,9 @@ try {
   note(`pause(): running ${paused.running}`, paused.running === false && !state.md.running);
 
   const authors = (await journalEntries()).map((entry) => `${entry.by}:${entry.do.action}`);
+  // (the thermal velocities a world of the page starts with are the page's own action)
   note(`journal: ${authors.join(' ')}`,
-    authors.includes('ai:rotate') && authors.includes('ai:translate') && authors.includes('ai:set') && authors.some((entry) => entry.startsWith('user:')));
+    authors.includes('ai:rotate') && authors.includes('ai:translate') && authors.includes('ai:set') && authors[0] === 'auto:set_state');
   const saved = json(await chemsim.save_world());
   note(`save_world: ${saved.scenario?.format}, ${saved.scenario?.world?.atoms?.length} atoms`,
     saved.scenario?.format === 'chemsim-scenario/1' && saved.scenario?.world?.atoms?.length === 8);

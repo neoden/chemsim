@@ -1,0 +1,338 @@
+<!doctype html><meta charset="utf-8"><title>journal check</title>
+<style>body{margin:0;background:#222}iframe{border:0;display:block}</style>
+<iframe id="app" width="1100" height="720"></iframe>
+<script type="module">
+// The journal and the notes: what was done to the world is listed as it was asked for,
+// with its author, under the time of its moment; what the world did stands in the same
+// list; both are marked on the film strip. A note pinned to a moment remembers what was on
+// the screen and brings it back.
+// The run is the one the mock-up of the page was drawn from: borane and ammonia, seed 7,
+// ammonia turned, placed and pushed at borane by an agent, 400 fs.
+import { project } from '/app/src/render/fog.js';
+
+const report = (name, body) => fetch('/__report/' + name, { method: 'POST', body });
+const appFrame = document.getElementById('app');
+const out = { ok: true, checks: [] };
+
+function note(text, good) {
+  out.checks.push(`${good ? 'ok   ' : 'WRONG'} ${text}`);
+  if (!good) out.ok = false;
+}
+
+const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+
+async function until(condition, milliseconds = 30000) {
+  const startedAt = performance.now();
+  while (!condition()) {
+    if (performance.now() - startedAt > milliseconds) return false;
+    await sleep(20);
+  }
+  return true;
+}
+
+async function openApp(query) {
+  const loaded = new Promise((resolve) => appFrame.addEventListener('load', resolve, { once: true }));
+  appFrame.src = '/app/index.html?wobble=0&' + query;
+  await loaded;
+  const appWindow = appFrame.contentWindow;
+  while (!appWindow.chemsim) await sleep(20);
+  await appWindow.chemsim.ready;
+  return appWindow;
+}
+
+const femtoseconds = (amount) => ({ unit: 'fs', amount });
+
+try {
+  const appWindow = await openApp('mol=bh3&second=nh3&seed=7&tool=carry');
+  const page = appWindow.document;
+  const chemsim = appWindow.chemsim;
+  const state = chemsim.state;
+  const film = chemsim.film;
+  const view = chemsim.pageView;
+  const journal = chemsim.pageJournal;
+  const canvas = page.getElementById('view');
+  const $ = (id) => page.getElementById(id);
+  const NITROGEN = 4;
+
+  // The rows of the Journal tab as they stand, each as "kind: words".
+  function rowsShown() {
+    const rows = [];
+    for (const row of page.querySelectorAll('#tab-journal .journal > *')) {
+      if (row.classList.contains('journal-heading')) rows.push(`heading: ${row.querySelector('.journal-words').textContent}`);
+      else if (row.classList.contains('journal-looked-at')) rows.push(`looked at: ${row.textContent}`);
+      else rows.push(`${row.className.replace('journal-row ', '')}: ${row.querySelector('.journal-words').textContent}`);
+    }
+    return rows;
+  }
+  const rowWith = (words) => [...page.querySelectorAll('#tab-journal .journal-row')].find((row) => row.textContent.includes(words));
+  const marksShown = () => [...page.querySelectorAll('.film-event')].filter((mark) => !mark.hidden);
+  const labelsShown = () => [...page.querySelectorAll('.film-event-label')].filter((label) => !label.hidden).map((label) => label.textContent);
+  // The journal of the engine, as an agent reads it: what it has in its replay section.
+  async function engineReplay() {
+    const answer = JSON.parse(JSON.stringify(await chemsim.journal()));
+    return answer.scenario.replay ?? [];
+  }
+  const fire = (type, x, y, extra = {}) => {
+    const box = canvas.getBoundingClientRect();
+    canvas.dispatchEvent(new appWindow.PointerEvent(type, { clientX: box.left + x, clientY: box.top + y, pointerId: 1, bubbles: true, ...extra }));
+  };
+  const onScreen = (atom) => project(Array.from(state.molecule.positions.slice(3 * atom, 3 * atom + 3)), view.camera, canvas.clientWidth, canvas.clientHeight);
+  const lookedAtTime = () => (chemsim.past() ? chemsim.past().moment.time : state.md.time);
+
+  $('left-toggle').click();
+  page.querySelector('[data-tab="journal"]').click();
+  await until(() => journal.entries().length > 0, 5000);
+
+  // ---- a world that was just loaded
+  note(`the journal of a world just loaded has what the page did by itself, and where the world stands: ${rowsShown().join(' | ')}`,
+    rowsShown().join(' | ') === 'heading: 0.0 fs | by-page: Thermal velocities 300 K | looked at: 0.0 fs · now · not started');
+  note('what the page did by itself is not marked on the strip', marksShown().length === 0);
+  const atLoad = await engineReplay();
+  note(`in the engine's journal the thermal velocities are the page's (author "${atLoad[0]?.by}"), and resolved: ${atLoad[0]?.do.action}`,
+    atLoad.length === 1 && atLoad[0].by === 'auto' && atLoad[0].do.action === 'set_state');
+
+  // ---- a molecule carried by hand before time goes
+  {
+    const energyBefore = state.result.energy;
+    const [x, y] = onScreen(NITROGEN);
+    fire('pointerdown', x, y);
+    for (let move = 1; move <= 8; move += 1) fire('pointermove', x + 5 * move, y - 3 * move);
+    fire('pointerup', x + 40, y - 24);
+    await until(() => state.result.energy !== energyBefore && journal.entries().some((entry) => entry.text === 'Moved NH₃'), 10000);
+    await sleep(300);
+    const replay = await engineReplay();
+    const moves = replay.filter((entry) => entry.do.action === 'translate');
+    const walls = replay.filter((entry) => entry.do.action === 'set');
+    const rows = rowsShown();
+    note(`one drag is ${moves.length} moves and ${walls.length} changes of the wall in the engine's journal, and one row of each in the page's: ${rows.join(' | ')}`,
+      moves.length === 8 && moves.every((entry) => entry.by === 'user') && walls.length >= 1 && walls.every((entry) => entry.by === 'auto')
+      && rows.filter((row) => row === 'by-person: Moved NH₃').length === 1 && rows.filter((row) => /^by-page: Wall \d+\.\d\d Å$/.test(row)).length === 1
+      && rows[0] === 'heading: 0.0 fs' && rows.at(-1) === 'looked at: 0.0 fs · now · not started');
+    const marks = marksShown();
+    note(`the move is marked at the start of the strip as the person's: "${labelsShown()[0]}", ${marks[0]?.className}`,
+      marks.length === 1 && labelsShown()[0] === 'Moved NH₃' && marks[0].className === 'film-event action by-person' && parseFloat(marks[0].style.left) === 0);
+  }
+
+  // ---- a setting changed before time goes
+  {
+    const temperature = $('md-temp');
+    temperature.value = '450';
+    temperature.dispatchEvent(new appWindow.Event('input', { bubbles: true }));
+    await until(() => rowWith('Thermostat 450 K'), 5000);
+    const rows = rowsShown();
+    note(`the thermostat set to 450 K is the person's action; the velocities the page draws again for it stay one row: ${rows.join(' | ')}`,
+      rows.includes('by-person: Thermostat 450 K') && rows.includes('by-page: Thermal velocities 450 K') && !rows.some((row) => row.includes('300 K'))
+      && rows[0] === 'heading: 0.0 fs · 2 actions by you');
+    note(`and the mark of the strip stands for both: "${labelsShown()[0]}"`, labelsShown()[0] === '2 actions by you' && marksShown()[0].className === 'film-event several by-person' && marksShown()[0].textContent === '2');
+  }
+
+  // ---- another world: its journal is another one
+  $('md-temp').value = '300';
+  $('md-temp').dispatchEvent(new appWindow.Event('input', { bubbles: true }));
+  await until(() => rowWith('Thermostat 300 K'), 5000);
+  $('md-reset').click();
+  await until(() => journal.entries().length === 1 && state.md?.steps === 0 && state.result, 10000);
+  await sleep(300);
+  note(`"Reset" starts another world, with a journal of its own: ${rowsShown().join(' | ')}`,
+    rowsShown().join(' | ') === 'heading: 0.0 fs | by-page: Thermal velocities 300 K | looked at: 0.0 fs · now · not started' && marksShown().length === 0);
+
+  // ---- what an agent does, and what the world does
+  page.querySelector('#agent-pace [data-v="fast"]').click();
+  await chemsim.act({ do: { action: 'orient', what: { fragment_of: 'N1' }, axis: { lone_pair_of: 'N1' }, toward: 'B1' } });
+  await chemsim.act({ do: { action: 'place', what: { fragment_of: 'N1' }, anchor: 'N1', at: { distance: { unit: 'A', amount: 4.23 }, from: 'B1' } } });
+  await chemsim.act({ do: { action: 'push', what: { fragment_of: 'N1' }, toward: { fragment_of: 'B1' }, energy: { unit: 'kcal_mol', amount: 5 } } });
+  await until(() => rowWith('Pushed'), 5000);
+  note(`the actions of an agent are rows in its words, as they were asked for: ${rowsShown().join(' | ')}`,
+    rowsShown().join(' | ') === [
+      'heading: 0.0 fs · 3 agent actions', 'by-page: Thermal velocities 300 K', 'by-agent: Turned NH₃ to face B1',
+      'by-agent: Placed N1 4.23 Å from B1', 'by-agent: Pushed NH₃ at BH₃ · 5 kcal/mol', 'looked at: 0.0 fs · now · not started',
+    ].join(' | '));
+  const pushedInEngine = (await engineReplay()).at(-1);
+  note(`while the engine's journal keeps what they came to: the push is "${pushedInEngine.do.action}" with a velocity for each atom`,
+    pushedInEngine.by === 'ai' && pushedInEngine.do.action === 'set_state' && pushedInEngine.do.velocities.amount.length === 4);
+
+  await chemsim.run({ for: femtoseconds(400) }, { wait_s: 120 });
+  await until(() => state.md.time === 400 && !state.md.running && state.result);
+  await sleep(300);
+  const bond = film.events().find((event) => event.type === 'bond-formed');
+  const bondAt = bond.at.time.amount;
+  const bondTime = `${bondAt.toFixed(1)} fs`;
+  note(`once time has gone the setup folds into its heading; the bond the world made is a row of the same list: ${rowsShown().join(' | ')}`,
+    rowsShown().join(' | ') === ['heading: 0.0 fs · 3 agent actions', `heading: ${bondTime}`, 'of-world: Bond B1–N1 formed', 'looked at: 400.0 fs · now'].join(' | ')
+    && page.querySelector('.journal-heading').getAttribute('aria-expanded') === 'false');
+  {
+    const marks = marksShown();
+    const labels = labelsShown();
+    note(`the strip has the same: "${labels.join('", "')}" (${marks.map((mark) => mark.className).join('; ')})`,
+      marks.length === 2 && labels.join(' | ') === '3 agent actions | Bond B1–N1 formed'
+      && marks[0].className === 'film-event several by-agent' && marks[0].textContent === '3' && marks[1].className === 'film-event'
+      && Math.abs(parseFloat(marks[1].style.left) - 100 * bondAt / 400) < 0.01);
+    note(`the hint of the mark of several lists them: "${marks[0].title.replace(/\n/g, ' / ')}"`,
+      marks[0].title === '0.0 fs: Turned NH₃ to face B1\n0.0 fs: Placed N1 4.23 Å from B1\n0.0 fs: Pushed NH₃ at BH₃ · 5 kcal/mol\nClick to open the journal here.');
+  }
+  await report('journal-live.png', chemsim.snapshot());
+
+  // ---- folding, and looking at the moment of a row
+  page.querySelector('.journal-heading').click();
+  note(`a press on the heading of the setup unfolds it: ${rowsShown().slice(0, 5).join(' | ')}`,
+    rowsShown().length === 8 && rowsShown()[4] === 'by-agent: Pushed NH₃ at BH₃ · 5 kcal/mol' && page.querySelector('.journal-heading').getAttribute('aria-expanded') === 'true');
+  rowWith('Bond B1–N1 formed').querySelector('button').click();
+  await until(() => chemsim.past()?.drawn && Math.abs(lookedAtTime() - bondAt) < 1, 10000);
+  {
+    const rows = rowsShown();
+    const lookedAtPlace = rows.findIndex((row) => row.startsWith('looked at'));
+    note(`a press on the row of the bond looks at its moment, and the row of the moment looked at stands after it: ${rows.slice(5).join(' | ')}`,
+      Math.abs(lookedAtTime() - bondAt) < 1e-9 && rows[lookedAtPlace] === `looked at: ${bondTime} · you are looking here` && rows[lookedAtPlace - 1] === 'of-world: Bond B1–N1 formed'
+      && lookedAtPlace === rows.length - 1);
+  }
+  rowWith('Pushed').querySelector('button').click();
+  await until(() => chemsim.past()?.drawn && lookedAtTime() === 0, 10000);
+  {
+    const rows = rowsShown();
+    note(`a press on a row of the setup looks at the start, and the row of the moment moves there: ${rows.slice(4).join(' | ')}`,
+      lookedAtTime() === 0 && rows[5] === 'looked at: 0.0 fs · you are looking here' && rows[6] === `heading: ${bondTime}`);
+  }
+
+  // ---- a note: written at a moment, it remembers what is on the screen
+  await chemsim.lookAt(film.nearest(bondAt));
+  await until(() => chemsim.past()?.drawn && Math.abs(lookedAtTime() - bondAt) < 1e-9, 10000);
+  chemsim.setSelection({ atoms: ['N1', 'B1'] });
+  $('names').click();
+  const levelAtNote = Math.max(0, view.orbital - 1);
+  chemsim.selectOrbital(levelAtNote);
+  Object.assign(view.camera, { yaw: 1.1, pitch: -0.4, distance: view.camera.distance * 1.3 });
+  await sleep(300);
+  const cameraAtNote = { ...view.camera };
+  $('note-write').click();
+  const pinnedTo = $('note-at').textContent;
+  const WORDS = 'The lone pair of nitrogen reaches into boron here.';
+  $('note-text').value = WORDS;
+  $('note-text').dispatchEvent(new appWindow.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+  await sleep(100);
+  const written = journal.entries().find((entry) => entry.kind === 'note');
+  note(`the button of the top bar opens a field that says where the note goes ("${pinnedTo}"), and Enter pins it to the moment looked at`,
+    pinnedTo === `Pinned to ${bondTime}. Keeps selection, level, layers and view.` && written?.text === WORDS && written.by === 'person'
+    && Math.abs(written.time - bondAt) < 1e-9 && $('note-popover').hidden && $('note-text').value === '');
+  {
+    const rows = rowsShown();
+    const marks = marksShown();
+    note(`the note is a row of the journal under its moment, and joins the mark of the bond on the strip: "${labelsShown()[1]}" (${marks[1]?.className})`,
+      rows.includes(`by-person note: “${WORDS}”`) && rows.indexOf(`by-person note: “${WORDS}”`) === rows.indexOf('of-world: Bond B1–N1 formed') + 1
+      && labelsShown()[1] === 'Bond B1–N1 formed · 1 note' && marks[1].className === 'film-event several' && marks[1].textContent === '2');
+  }
+  note('a note is no action on the world: the engine\'s journal has nothing of it', (await engineReplay()).length === 4);
+
+  // The page looks elsewhere and otherwise.
+  chemsim.backToNow();
+  await until(() => chemsim.past() === null, 5000);
+  chemsim.setSelection(null);
+  $('names').click();
+  Object.assign(view.camera, { yaw: 0.2, pitch: 0.1 });
+  await sleep(300);
+  const levelBefore = view.orbital;
+  const cameraBefore = { ...view.camera };
+
+  rowWith(WORDS).querySelector('.journal-main').click();
+  await until(() => chemsim.past()?.drawn && Math.abs(lookedAtTime() - bondAt) < 1e-9 && view.selection, 10000);
+  await sleep(200);
+  const sameCamera = (one, other) => Math.abs(one.yaw - other.yaw) < 1e-9 && Math.abs(one.pitch - other.pitch) < 1e-9 && Math.abs(one.distance - other.distance) < 1e-9;
+  note(`a press on the note looks at its moment the way it was looked at: N1 and B1 selected, level ${view.orbital + 1} drawn, the names off, the camera where it was`,
+    JSON.stringify(view.selection) === '{"atoms":["N1","B1"]}' && view.orbital === levelAtNote && view.names === false && sameCamera(view.camera, cameraAtNote)
+    && !$('names').checked);
+  const line = $('note-open-line').textContent.replace(/\s+/g, ' ').trim();
+  note(`a line over the scene has the words of the note and the way back: "${line}"`,
+    !$('note-open-line').hidden && $('note-open-whose').textContent === `Your note at ${bondTime}` && $('note-open-text').textContent === WORDS && chemsim.noteOpen() === written.id);
+  await report('journal-note.png', chemsim.snapshot());
+
+  $('note-back').click();
+  await until(() => chemsim.past() === null && view.selection === null, 5000);
+  await sleep(200);
+  note('"Back" returns to where the page looked before, and how: now, nothing selected, the names on, the camera and the level as they were',
+    chemsim.past() === null && view.selection === null && view.names === true && sameCamera(view.camera, cameraBefore) && view.orbital === levelBefore
+    && $('note-open-line').hidden && chemsim.noteOpen() === null);
+
+  // An open note is let go of when the page looks elsewhere.
+  await chemsim.openNote(written.id);
+  await until(() => chemsim.past()?.drawn && !$('note-open-line').hidden, 10000);
+  await chemsim.lookAt(film.nearest(100));
+  await until(() => chemsim.past()?.drawn && Math.abs(lookedAtTime() - 100) < 2, 10000);
+  note('looking at another moment lets go of the open note', $('note-open-line').hidden && chemsim.noteOpen() === null);
+  chemsim.backToNow();
+  await until(() => chemsim.past() === null, 5000);
+  chemsim.setSelection(null);
+  if (!view.names) $('names').click();
+
+  // ---- a note of the agent, a note alone on the strip, a note taken away
+  await chemsim.lookAt(film.nearest(300));
+  await until(() => chemsim.past()?.drawn && Math.abs(lookedAtTime() - 300) < 2, 10000);
+  const ofAgent = chemsim.addNote('From here on one level holds B1 and N1 together.', 'agent');
+  chemsim.backToNow();
+  await until(() => chemsim.past() === null, 5000);
+  await sleep(100);
+  {
+    const marks = marksShown();
+    const alone = marks[2];
+    note(`a note of the agent has the agent's colour in the journal and a mark of its own on the strip: "${labelsShown()[2]}" (${alone?.className})`,
+      Boolean(rowWith('From here on')) && rowWith('From here on').className === 'journal-row by-agent note'
+      && alone?.className === 'film-event note by-agent' && labelsShown()[2] === '“From here on one level holds B1 and…”');
+    alone.click();
+    await until(() => chemsim.past()?.drawn && chemsim.noteOpen() === ofAgent, 10000);
+    note(`a press on the mark of a note opens the note: "${$('note-open-whose').textContent}"`,
+      chemsim.noteOpen() === ofAgent && /^Note of the agent at (299|30\d)\.\d fs$/.test($('note-open-whose').textContent));
+    $('note-keep').click();
+    note('"Stay here" lets go of the note and leaves the page where it looks', $('note-open-line').hidden && chemsim.past() !== null);
+    rowWith('From here on').querySelector('.journal-remove').click();
+    await sleep(100);
+    note('the cross of a note takes it away, from the journal and from the strip', !rowWith('From here on') && marksShown().length === 2 && journal.note(ofAgent) === null);
+  }
+
+  // ---- a mark of several opens the journal where they are
+  chemsim.backToNow();
+  await until(() => chemsim.past() === null, 5000);
+  $('left-toggle').click();
+  page.querySelector('.journal-heading')?.click();
+  note('(the left panel is shut)', $('left').hidden);
+  marksShown()[1].click();
+  await until(() => chemsim.past()?.drawn && Math.abs(lookedAtTime() - bondAt) < 1e-9, 10000);
+  {
+    const list = $('tab-journal');
+    const heading = [...page.querySelectorAll('.journal-heading')].find((one) => one.textContent.startsWith(bondTime));
+    const inSight = heading && heading.getBoundingClientRect().top >= list.getBoundingClientRect().top - 1 && heading.getBoundingClientRect().bottom <= list.getBoundingClientRect().bottom + 1;
+    note('a press on a mark that stands for several things opens the journal at their moment, and looks at it',
+      !$('left').hidden && !$('tab-journal').hidden && inSight && Math.abs(lookedAtTime() - bondAt) < 1e-9);
+  }
+  await report('journal-past.png', chemsim.snapshot());
+
+  // ---- the person acts in a world that has gone: a row at its own time
+  chemsim.backToNow();
+  await until(() => chemsim.past() === null, 5000);
+  {
+    const temperature = $('md-temp');
+    temperature.value = '600';
+    temperature.dispatchEvent(new appWindow.Event('input', { bubbles: true }));
+    await until(() => rowWith('Thermostat 600 K'), 5000);
+    const rows = rowsShown();
+    note(`a setting changed at 400 fs is a row under 400 fs, and no velocities are drawn again: ${rows.slice(-3).join(' | ')}`,
+      rows.slice(-3).join(' | ') === 'heading: 400.0 fs | by-person: Thermostat 600 K | looked at: 400.0 fs · now' && !rows.some((row) => row.includes('Thermal velocities 600')));
+  }
+
+  // ---- a run that is watched: the list follows the moment
+  {
+    const run = chemsim.run({ for: femtoseconds(20) }, { wait_s: 60, speed: { unit: 'fs_per_s', amount: 100 } });
+    await until(() => state.md.time > 405, 10000);
+    const midway = rowsShown().at(-1);
+    await run;
+    await until(() => state.md.time === 420 && !state.md.running, 10000);
+    await sleep(200);
+    note(`while time goes the row of now goes with it: "${midway}", then "${rowsShown().at(-1)}"`,
+      /^looked at: 4(0[5-9]|1\d)\.\d fs · now$/.test(midway) && rowsShown().at(-1) === 'looked at: 420.0 fs · now');
+  }
+
+  out.rows = rowsShown();
+} catch (error) {
+  out.ok = false;
+  out.error = String(error?.stack ?? error);
+}
+await report('journal-check.json', JSON.stringify(out, null, 1));
+await report('done.json', JSON.stringify(out, null, 1));
+</script>

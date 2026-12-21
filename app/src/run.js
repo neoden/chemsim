@@ -274,7 +274,8 @@ export function createRun(page) {
     // scene that is loaded; later it only grows.
     const md = state.md, R = md.steps === 0 ? wallFor(positions) : Math.max(md.wallRadius, wallFor(positions));
     state.molecule = { ...state.molecule, positions };
-    if (R !== md.wallRadius) { md.wallRadius = R; if (state.settings.wall) engine.md('set', { session: md.session, wall: wallSent() }); }
+    // (the wall follows by the page's own rule: nobody asked for it)
+    if (R !== md.wallRadius) { md.wallRadius = R; if (state.settings.wall) engine.md('set', { session: md.session, wall: wallSent(), byPage: true }); }
     md.extent = md.steps === 0 ? md.wallRadius + 1 : Math.max(md.extent, md.wallRadius + 1);
     engine.md(change.cmd, { session: md.session, ...change });
     page.redraw();
