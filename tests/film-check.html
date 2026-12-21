@@ -279,22 +279,22 @@ try {
   await report('film-now.png', chemsim.snapshot());
 
   // ---- reset: the film is of the run that is over
-  const sessionBefore = state.md.session;
   $('md-reset').click();
-  await until(() => state.md && state.md.session !== sessionBefore && film.count() === 1);
+  await until(() => state.md && state.md.steps === 0 && film.count() === 1);
   await sleep(200);
-  note('"Reset" takes the film with the run: the new world has its one moment, at zero', film.count() === 1 && film.last().time === 0 && page.querySelector('.film-cursor-text').hidden
-    && [...page.querySelectorAll('.film-event')].every((mark) => mark.hidden) && $('film-back').disabled);
+  // (what was done at zero to set the world up is still done, and still marked there)
+  note('"Reset" takes the film with the run: the world, back at zero, has its one moment, and no mark after zero', film.count() === 1 && film.last().time === 0 && page.querySelector('.film-cursor-text').hidden
+    && [...page.querySelectorAll('.film-event')].every((mark) => mark.hidden || parseFloat(mark.style.left) === 0) && $('film-back').disabled);
 
   // ---- a film that is looked at when the run is reset
   $('md-run').click();
   await until(() => state.md?.time > 20);
   await lookAt(film.nearest(5));
   const sessionLookedAt = state.md.session;
-  chemsim.md.reset();
+  chemsim.md.anew();
   await until(() => state.md && state.md.session !== sessionLookedAt && state.result);
   await sleep(200);
-  note('a reset from elsewhere while the page looks back leaves nothing of the past on it',
+  note('a new world from elsewhere while the page looks back leaves nothing of the past on it',
     chemsim.past() === null && $('past-banner').hidden && !$('tool-carry').disabled && $('time-now').textContent === '0.0 fs');
 
   // ---- a run longer than the film keeps: the film has its last ten picoseconds

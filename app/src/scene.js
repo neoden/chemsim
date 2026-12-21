@@ -21,7 +21,11 @@ function centred(bohr) {
 // number of valence electrons, and the unpaired electrons a molecule has on its own:
 // what the library says (O2: 2), otherwise one if the count is odd
 const electronsOf = (m) => m.elements.reduce((s, el) => s + VALENCE[NUMBERS[el]], 0) - (m.charge || 0);
-const unpairedOf = (m) => m.unpaired ?? electronsOf(m) % 2;
+export const unpairedOf = (m) => m.unpaired ?? electronsOf(m) % 2;
+
+// The unpaired electrons two molecules have together: for two that each have some, the
+// difference, their spins opposite, which is the arrangement that lets them form a bond.
+export const unpairedTogether = (one, other) => (one && other ? Math.abs(one - other) : one + other);
 
 // first, second: library entries with .bohr; second may be null.
 // scene.unpaired is the number of unpaired electrons the scene starts with: a molecule's
@@ -49,7 +53,7 @@ export function buildScene(first, second) {
   return {
     key: `${first.key}+${second.key}`, name: `${first.name} + ${second.name}`, note: '', charge: (first.charge || 0) + (second.charge || 0),
     elements, numbers: elements.map((el) => NUMBERS[el]), positions: centred(all),
-    electrons: electronsOf(first) + electronsOf(second), unpaired: u1 && u2 ? Math.abs(u1 - u2) : u1 + u2,
+    electrons: electronsOf(first) + electronsOf(second), unpaired: unpairedTogether(u1, u2),
   };
 }
 
@@ -231,4 +235,81 @@ export function rotated(scene, member, u, a, w, b) {
     for (let d = 0; d < 3; d++) p[3 * k + d] = c[d] / n + v[d];
   }
   return p;
+}
+
+// positions with the atoms for which member(k) is true turned about the line through
+// `center` along the unit `axis`, by `angle` radians, right-handed: as the engine's action
+// `rotate` turns them.
+export function turnedAbout(scene, member, center, axis, angle) {
+  const positions = Float64Array.from(scene.positions);
+  const cosine = Math.cos(angle);
+  const sine = Math.sin(angle);
+  for (let atom = 0; atom < scene.elements.length; atom += 1) {
+    if (!member(atom)) continue;
+    const fromCenter = [0, 1, 2].map((part) => positions[3 * atom + part] - center[part]);
+    const along = axis[0] * fromCenter[0] + axis[1] * fromCenter[1] + axis[2] * fromCenter[2];
+    const across = [
+      axis[1] * fromCenter[2] - axis[2] * fromCenter[1],
+      axis[2] * fromCenter[0] - axis[0] * fromCenter[2],
+      axis[0] * fromCenter[1] - axis[1] * fromCenter[0],
+    ];
+    for (let part = 0; part < 3; part += 1) {
+      const turned = fromCenter[part] * cosine + across[part] * sine + axis[part] * along * (1 - cosine);
+      positions[3 * atom + part] = center[part] + turned;
+    }
+  }
+  return positions;
+}
+
+// Where the middle of a molecule goes when it is added to a scene: beside what is there, in
+// the direction `rightward` (a unit vector), on the line through the middle of the scene,
+// so far that GAP is left between the two along that direction. No atom of the molecule is
+// then nearer than GAP to an atom of the scene.
+// molecule: the positions of its atoms about their own middle, bohr, flat. Answers the
+// place of its middle in the coordinates of the scene.
+export function placeBeside(scene, molecule, rightward) {
+  const along = (positions, atom) => (
+    positions[3 * atom] * rightward[0] + positions[3 * atom + 1] * rightward[1] + positions[3 * atom + 2] * rightward[2]
+  );
+  const atomsThere = scene.positions.length / 3;
+  // into a scene with nothing in it: at the point the view looks at
+  if (atomsThere === 0) return [0, 0, 0];
+  const middle = [0, 0, 0];
+  let farthestThere = -Infinity;
+  for (let atom = 0; atom < atomsThere; atom += 1) {
+    for (let part = 0; part < 3; part += 1) middle[part] += scene.positions[3 * atom + part] / atomsThere;
+    farthestThere = Math.max(farthestThere, along(scene.positions, atom));
+  }
+  let nearestOfNew = Infinity;
+  for (let atom = 0; atom < molecule.length / 3; atom += 1) {
+    nearestOfNew = Math.min(nearestOfNew, along(molecule, atom));
+  }
+  const middleAlong = middle[0] * rightward[0] + middle[1] * rightward[1] + middle[2] * rightward[2];
+  const shift = farthestThere - middleAlong - nearestOfNew + GAP;
+  return middle.map((part, index) => part + shift * rightward[index]);
+}
+
+// The positions of a molecule about their own middle (bohr, flat).
+export function aboutItsMiddle(positions) {
+  return centred(positions);
+}
+
+// The two atoms nearest to each other, one of those for which member(k) is true and one of
+// the others: { from, to, distance (bohr) }, or null if either set is empty.
+export function nearestAcross(scene, member) {
+  const positions = scene.positions;
+  let nearest = null;
+  for (let own = 0; own < scene.elements.length; own += 1) {
+    if (!member(own)) continue;
+    for (let other = 0; other < scene.elements.length; other += 1) {
+      if (member(other)) continue;
+      const distance = Math.hypot(
+        positions[3 * own] - positions[3 * other],
+        positions[3 * own + 1] - positions[3 * other + 1],
+        positions[3 * own + 2] - positions[3 * other + 2],
+      );
+      if (!nearest || distance < nearest.distance) nearest = { from: own, to: other, distance };
+    }
+  }
+  return nearest;
 }

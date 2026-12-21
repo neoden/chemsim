@@ -21,7 +21,7 @@ try {
   out.groups = [...sel.querySelectorAll('optgroup')].map((g) => `${g.label}: ${g.children.length}`).join(', ');
   const status = () => d.getElementById('status');
   for (const key of keys) {
-    sel.value = key; sel.dispatchEvent(new w.Event('change'));
+    c.newWorld(key);
     const row = { key };
     const good = await until(() => s.molecule?.key === key && !status().classList.contains('error'), 8000);
     if (!good) { out.problems.push(`${key}: ${status().textContent || 'no result'}`); continue; }
@@ -34,7 +34,7 @@ try {
     const ran = await until(() => s.md?.steps >= 20 || status().classList.contains('error'), 8000);
     if (!ran || status().classList.contains('error')) out.problems.push(`${key}: dynamics: ${status().textContent || 'did not start'}`);
     else row.rate = Math.round(s.md.rate || 0);
-    await c.md.reset();
+    await c.md.anew();
     out.rows.push(`${key.padEnd(8)} ${String(row.atoms).padStart(2)} atoms  charge ${row.charge >= 0 ? '+' : ''}${row.charge}  ${row.electrons} valence e${row.unpaired ? `, ${row.unpaired} unpaired` : ''}`);
   }
   out.count = keys.length;

@@ -51,7 +51,7 @@ try {
     const rate = ((s.md?.steps ?? 0) - steps) / 3;
     c.md.pause();
     note(`${name}: the dynamics runs (${rate.toFixed(0)} steps a second)`, rate > 1 && !$('status').classList.contains('error'));
-    await c.md.reset();
+    await c.md.anew();
     out.rows.push(`${name.padEnd(13)} ${String(atoms).padStart(3)} atoms | built and shown in ${first.toFixed(0).padStart(5)} ms | frame: from the grid ${after.ms.toFixed(1).padStart(5)} ms, exact ${after.exactMs.toFixed(1).padStart(6)} ms (in the editor ${b.ms.toFixed(1)} / ${b.exactMs.toFixed(1)}) | filling the orbital grid ${after.orbGridMs.toFixed(1).padStart(5)} ms, the body grid ${after.gridMs.toFixed(1).padStart(5)} ms (${after.gridSize}) | relax and keep ${(relax / 1000).toFixed(1).padStart(5)} s | dynamics ${rate.toFixed(0).padStart(4)} steps/s | ${after.width}x${after.height}`);
   }
   w.localStorage.removeItem('chemsim.molecules');

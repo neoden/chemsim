@@ -42,9 +42,11 @@
 //   { type: 'md', cmd: 'shift', session, atoms, by }       a molecule moved by hand: by a vector, bohr
 //   { type: 'md', cmd: 'turn', session, atoms, axis, angle }   and turned about its centroid: about a unit axis, by an angle in rad
 //   { type: 'md', cmd: 'drop', session, keep }             the atoms that are not in `keep` leave the world
-//   { type: 'api', id, session, method, arguments, glideMs? }
-//        a method of the engine called by an agent in the page (window.chemsim, agent.js);
-//        answered with { type: 'api', id, reply, page? }
+//   { type: 'api', id, session, method, arguments, glideMs?, by? }
+//        a method of the engine called from the page: by an agent (window.chemsim,
+//        agent.js), or with by: 'person' by the person through the page's controls;
+//        answered with { type: 'api', id, reply, page? }. The method 'again' is the
+//        page's own: the world from time zero, as it was set up.
 //   { type: 'compute', id, numbers, positions, charge, etemp, solvent, unpaired, calculator?, also? }
 //        the picture of a molecule at rest: ordered from the thread of pictures, which
 //        answers the page itself. If several pile up, only the newest is computed.
@@ -76,7 +78,7 @@
 // The film out, to the page: the moments of the run, whether or not a frame was drawn of
 // them. Every frame that goes to the page is a moment; the steps between two frames are
 // moments too while the run keeps its pace with time to spare (see "the film" below).
-//   { type: 'film', session, anew, frames, events, done }
+//   { type: 'film', session, anew, again, frames, events, done }
 // frames: the moments since the last message, in their order:
 //   { step, time (fs), epot, ekin, etot (hartree), temperature (K), positions (bohr, flat, of
 //     every atom the world has had), head?, fragmentOf?, bonds? }
@@ -85,6 +87,8 @@
 // with the first moment and with a moment at which they have changed, and hold until the next.
 // A moment with the step of the one before takes its place: the world was changed while
 // time stood. anew: the world is another one, and what the page has of the film is void.
+// again (with anew): it is the same world started again from time zero, as it was set up:
+// what the page lists of time zero in its journal holds.
 // events: what the engine reported since the last message, as it reports them: what its
 // `run` noticed on the steps, and the bonds an action made or broke.
 // done: what was done to the world since the last message, [{ at, by, do }]: the boundary
@@ -325,6 +329,12 @@ function toPage(meta, molecule = null) {
     postMessage({ type: 'frame-not-pictured', number: replaced.number, shown });
   }
 
+  // What a picture has beside the orbitals names atoms by their places and a level by its
+  // number: those of the atoms the page had when it asked. A frame that brings other atoms
+  // is pictured with what names nothing; the page asks for the rest when it has the atoms.
+  if (run.also && (meta.scene || meta.kept)) {
+    run.also = { ...run.also, sharesOn: null, levelInFull: null };
+  }
   const also = run.also;
   postMessage({ type: 'frame', number, meta, pictured: true, also });
   orderedFrame = { number, meta };
@@ -359,6 +369,8 @@ function newFilm() {
     done: [],
     // the world is another one than the film sent so far was of
     anew: true,
+    // that other world is the same one started again from time zero, as it was set up
+    again: false,
     // the world has moved on since the last moment was put on the film
     owed: false,
     // how long a step takes, and reading the moment after it, ms: measured as the run goes
@@ -440,7 +452,7 @@ function sendFilm() {
   const film = run.film;
   if (film.owed) putOnFilm();
   if (!film.frames.length && !film.events.length && !film.done.length) return;
-  postMessage({ type: 'film', session: run.session, anew: film.anew, frames: film.frames, events: film.events, done: film.done });
+  postMessage({ type: 'film', session: run.session, anew: film.anew, again: film.anew && film.again, frames: film.frames, events: film.events, done: film.done });
   film.frames = [];
   film.events = [];
   film.done = [];
@@ -628,8 +640,10 @@ function sendFrame(extra = {}) {
     meta.scene = sceneNow();
     run.sceneChanged = false;
   }
-  // Without pictures (the page looks at a past moment) the frame goes out as it is.
-  toPage(meta, run.pictures ? moleculeOf(frame, atoms) : null);
+  // Without pictures (the page looks at a past moment) the frame goes out as it is; and so
+  // does the frame of a world with no atoms in it, which has no electrons to picture.
+  const hasAPicture = run.pictures && atoms.ids.length > 0;
+  toPage(meta, hasAPicture ? moleculeOf(frame, atoms) : null);
 }
 
 // The run cannot go on: the page is told why. `converged` false: it was the electrons that
@@ -974,16 +988,19 @@ function drop(message) {
   sendFrame({ kept: message.keep, charge: done.report.world_charge, unpaired: done.report.world_unpaired });
 }
 
-// ---- an agent in the page (window.chemsim, agent.js)
+// ---- the methods of the engine, called from the page: by an agent (window.chemsim,
+// agent.js) or by the person (the actions of the "Selected" block, a molecule added)
 // The methods of the engine pass through as they are. What the worker adds is the page's
 // side of an action: the picture follows what was done, and the wall grows around a molecule
 // that was added beyond it.
 
 // What the page takes over after an agent changed the world: its settings follow the model.
-function pageState(sceneChanged, wallGrownTo = null) {
+// added: the ids of the atoms that came into the world with the action.
+function pageState(sceneChanged, wallGrownTo = null, added = []) {
   const world = ask({ query: 'world' });
   const state = { model: ask({ query: 'model' }), charge: world.charge, unpaired: world.unpaired, scene_changed: sceneChanged };
   if (wallGrownTo !== null) state.wall_grown_to = bohr(wallGrownTo);
+  if (added.length) state.added = added;
   return state;
 }
 
@@ -1083,18 +1100,20 @@ async function glide(before, resolved, glideMs) {
   }
 }
 
-// An action of an agent. Answers what the engine answered, and what the page takes over.
-async function actByAgent(methodArguments, glideMs) {
+// An action asked for from the page, by an agent or by the person. Answers what the engine
+// answered, and what the page takes over.
+async function actFor(caller, methodArguments, glideMs) {
   const before = presentAtoms(must(PERSON, 'frame'));
-  const reply = engine.call(AGENT, 'act', methodArguments);
+  const reply = engine.call(caller, 'act', methodArguments);
   if (isRefusal(reply)) return { reply };
-  noteDone(AGENT, methodArguments.do, reply);
+  noteDone(caller, methodArguments.do, reply);
 
   const after = presentAtoms(must(PERSON, 'frame'));
   const sameAtoms = after.ids.join(' ') === before.ids.join(' ');
   let wallGrownTo = null;
+  let added = [];
   if (!sameAtoms) {
-    const added = after.ids.filter((id) => !before.ids.includes(id));
+    added = after.ids.filter((id) => !before.ids.includes(id));
     if (added.length) wallGrownTo = holdInWall(added);
     run.sceneChanged = true;
   } else if (glideMs && !run.running) {
@@ -1102,7 +1121,24 @@ async function actByAgent(methodArguments, glideMs) {
   }
   readTimeStep();
   if (!run.running) sendFrame();
-  return { reply, page: pageState(!sameAtoms, wallGrownTo) };
+  return { reply, page: pageState(!sameAtoms, wallGrownTo, added) };
+}
+
+// Another world begins in the run of the page: its film is new. done: what the journal of
+// the page lists at its first boundary, as it was asked for. isTheSameAgain: it is the
+// world there was, from time zero again.
+function beginAnotherWorld(reply, done, isTheSameAgain = false) {
+  run.running = false;
+  run.stop = null;
+  run.whole = null;
+  run.sceneChanged = true;
+  run.film = newFilm();
+  run.film.again = isTheSameAgain;
+  for (const one of done) {
+    run.film.done.push({ at: reply.at, by: one.by, do: one.do });
+  }
+  readTimeStep();
+  sendFrame();
 }
 
 // An agent loads a scenario: the world of the page is the one it describes. A scenario that
@@ -1110,22 +1146,32 @@ async function actByAgent(methodArguments, glideMs) {
 function startByAgent(methodArguments) {
   const reply = engine.call(AGENT, 'start', methodArguments);
   if (isRefusal(reply)) return { reply };
-  run.running = false;
-  run.stop = null;
-  run.whole = null;
-  run.sceneChanged = true;
-  // The film of the world before is not the film of this one.
-  run.film = newFilm();
-  // What the scenario builds its world with was written by the agent, as actions are.
+  // What the scenario builds its world with was written by the agent, as actions are; and
+  // what a journal that the scenario replays did at its first boundary.
+  const done = [];
   for (const action of methodArguments.scenario?.setup ?? []) {
-    run.film.done.push({ at: reply.at, by: AGENT, do: action });
+    done.push({ by: AGENT, do: action });
   }
-  // What a journal that the scenario replays did at its first boundary.
   for (const entry of must(AGENT, 'journal').scenario.replay ?? []) {
-    run.film.done.push({ at: reply.at, by: entry.by, do: entry.do });
+    done.push({ by: entry.by, do: entry.do });
   }
-  readTimeStep();
-  sendFrame();
+  beginAnotherWorld(reply, done);
+  return { reply, page: pageState(true) };
+}
+
+// The world starts again from time zero as it was set up: with everything that was done to
+// it before time first went. The engine's journal is a scenario that does a run again; cut
+// off after its first boundary, it is the world at zero. It replays what the actions came
+// to, so the world at zero is the same to the last digit, and a run from it goes the same
+// way. The journal of the page keeps what it lists of time zero, in the words it was asked
+// for with: nothing is told again.
+function startAgain() {
+  const journal = must(PERSON, 'journal').scenario;
+  const atZero = (journal.replay ?? []).filter((entry) => inFemtoseconds(entry.at) === 0);
+  const scenario = { ...journal, replay: atZero, events: [] };
+  const reply = engine.call(PERSON, 'start', { scenario });
+  if (isRefusal(reply)) return { reply };
+  beginAnotherWorld(reply, [], true);
   return { reply, page: pageState(true) };
 }
 
@@ -1142,16 +1188,21 @@ async function onApi(message) {
   if (!run || message.session !== run.session) {
     return { reply: { error: 'no run: the scene was changed or reset meanwhile', consequence: 'not_now' } };
   }
+  // by: 'person' for what the person does with the page's own controls; else an agent.
+  const caller = message.by === 'person' ? PERSON : AGENT;
   switch (message.method) {
     case 'act':
-      return actByAgent(message.arguments, message.glideMs);
+      return actFor(caller, message.arguments, message.glideMs);
     case 'start':
       return startByAgent(message.arguments);
+    // Not a method of the engine: the page's "Reset".
+    case 'again':
+      return startAgain();
     case 'run':
       // Time passes at the page's pace, through its clock: agent.js sends a clock command.
       return { reply: { error: 'run: in the page a run goes through the page\'s clock', consequence: 'mistake' } };
     default:
-      return { reply: engine.call(AGENT, message.method, message.arguments) };
+      return { reply: engine.call(caller, message.method, message.arguments) };
   }
 }
 

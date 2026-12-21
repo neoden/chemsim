@@ -136,7 +136,7 @@ try {
     return (charge > 0 ? '+' : '−') + Math.abs(charge).toFixed(2);
   };
   note(`the tree lists the pieces with their atoms and charges, then the bonds with their orders: ${rows.slice(0, 2).join(', ')}, … ${rows.slice(-2).join(', ')}`,
-    rows.length === 17 && rows[0] === 'BH₃ 4 atoms' && rows[1] === `B1 ${chargeWritten(BORON)}` && rows[5] === 'NH₃ 4 atoms'
+    rows.length === 17 && rows[0] === 'BH₃, borane 4 atoms' && rows[1] === `B1 ${chargeWritten(BORON)}` && rows[5] === 'NH₃, ammonia 4 atoms'
     && rows[6] === `N1 ${chargeWritten(NITROGEN)}` && rows[10] === 'Bonds order' && /^B1–H1 0\.9\d$/.test(rows[11]) && /^N1–H6 0\.9\d$/.test(rows[16]));
 
   rowOf('N1').click();
@@ -147,20 +147,20 @@ try {
   rowOf('B1–H1').click();
   note('a row of a bond selects its two atoms', JSON.stringify(view.selection) === '{"atoms":["B1","H1"]}' && rowOf('B1–H1').classList.contains('selected')
     && /Bonded · bond order 0\.9\d/.test(selectedText()));
-  rowOf('NH₃').click();
+  rowOf('NH₃, ammonia').click();
   await sleep(100);
   const piece = selectedText();
   note(`a row of a piece selects the piece: "${piece}"`,
-    JSON.stringify(view.selection) === '{"pieceOf":"N1"}' && rings().length === 4 && rowOf('NH₃').classList.contains('selected')
+    JSON.stringify(view.selection) === '{"pieceOf":"N1"}' && rings().length === 4 && rowOf('NH₃, ammonia').classList.contains('selected')
     && rowOf('H5').classList.contains('selected') && !rowOf('B1').classList.contains('selected')
     && /NH₃/.test(piece) && /4 atoms/.test(piece) && /Charge [+−]0\.0\d/.test(piece));
-  page.querySelector('#selected button').click();
-  note('the × of the block selects nothing', view.selection === null && !rowOf('NH₃').classList.contains('selected'));
+  page.querySelector('#selected button[aria-label="Select nothing"]').click();
+  note('the × of the block selects nothing', view.selection === null && !rowOf('NH₃, ammonia').classList.contains('selected'));
 
   // ---- the bond orders are computed only while something shows them
   note('while the tree is in sight the pictures are asked for the bond orders', chemsim.pictureAlso().bondOrders === true);
   $('left-toggle').click();
-  await chemsim.md.reset();
+  await chemsim.md.anew();
   await until(() => state.result);
   note('with the tree closed and nothing selected a new picture comes without them',
     chemsim.pictureAlso().bondOrders === false && state.result.bondOrders === null);
@@ -179,7 +179,7 @@ try {
   $('left-toggle').click();
   await until(() => treeRows().length > 0);
   note(`the tree has one piece now, and the new bond among its bonds: ${treeRows()[0].textContent}, ${rowOf('B1–N1')?.textContent}`,
-    treeRows()[0].firstChild.textContent === 'BH₃NH₃' && treeRows()[0].lastChild.textContent === '8 atoms'
+    treeRows()[0].firstChild.textContent === 'BH₃NH₃ (N1)' && treeRows()[0].lastChild.textContent === '8 atoms'
     && /^B1–N10\.6\d$/.test(rowOf('B1–N1')?.textContent) && rowOf('B1–N1').classList.contains('selected'));
 
   // ---- the same at a past moment: the numbers are those of the moment
@@ -190,7 +190,7 @@ try {
   note(`looking at ${chemsim.past().moment.time} fs, the block speaks of that moment: "${before}"`,
     /3\.\d\d Å/.test(before) && /Not bonded yet · bond order 0\.0\d/.test(before) && rings().length === 2);
   note('and so does the tree: two pieces, no bond between them',
-    treeRows()[0].firstChild.textContent === 'BH₃' && !rowOf('B1–N1') && rowOf('N1').lastChild.textContent === ((c) => (c > 0 ? '+' : '−') + Math.abs(c).toFixed(2))(chemsim.shown().result.charges[NITROGEN]));
+    treeRows()[0].firstChild.textContent === 'BH₃, borane' && !rowOf('B1–N1') && rowOf('N1').lastChild.textContent === ((c) => (c > 0 ? '+' : '−') + Math.abs(c).toFixed(2))(chemsim.shown().result.charges[NITROGEN]));
   $('past-back').click();
   await until(() => chemsim.past() === null && hasOrders());
 

@@ -21,7 +21,7 @@ import { composition, idsOf } from './scene.js';
 import { fromSMILES } from './smiles.js';
 import { findCompound } from './pubchem.js';
 import { BOHR_ANGSTROM, NUMBERS } from '../engine/src/units.js';
-import { inBohr, inFemtoseconds, inKelvin } from './quantities.js';
+import { inBohr, inFemtoseconds } from './quantities.js';
 import { createAgentCamera } from './agent-camera.js';
 import { PAGE_INTRODUCTION, PAGE_TOPICS, PAGE_NAMES, PAGE_DESCRIPTIONS, describedByThePage } from './agent-help.js';
 import { actionSaid, querySaid, runSaid, startSaid, lookSaid } from './agent-words.js';
@@ -114,7 +114,8 @@ export function createAgent(page) {
   async function agentRun() {
     await ready;
     if (edit.active) return refusal('the molecule editor is open; the person has to finish editing first', 'not_now');
-    if (!state.result) return refusal('the scene has not been computed (see the status line of the page)', 'not_now');
+    // (a world with nothing in it has nothing computed, and is a world all the same)
+    if (!state.result && !page.worldIsEmpty()) return refusal('the scene has not been computed (see the status line of the page)', 'not_now');
     if (!state.md) {
       mdStart();
       refreshMd();
@@ -126,7 +127,7 @@ export function createAgent(page) {
   async function onTheWorld(method, methodArguments, glideMs = 0) {
     const run = await agentRun();
     if (run.error) return { reply: run };
-    return engine.call(run.session, method, methodArguments, glideMs);
+    return engine.call(run.session, method, methodArguments, { glideMs });
   }
 
   // ---- what the person sees of an agent, and what they allow it
@@ -345,40 +346,6 @@ export function createAgent(page) {
     return { noted: true, at: { unit: 'fs', amount: pinned.time } };
   }
 
-  // ---- the page follows what an agent changed
-  // The model an agent may have changed, into the page's settings and controls.
-  function takeWorld({ model, charge, unpaired, scene_changed: sceneChanged }) {
-    const settings = state.settings;
-    const md = state.md;
-    const dynamics = model.dynamics;
-    const thermostat = dynamics.thermostat;
-    settings.dt = inFemtoseconds(dynamics.dt);
-    settings.thermostat = !!thermostat;
-    if (thermostat) {
-      settings.temperature = inKelvin(thermostat.temperature);
-      settings.tau = inFemtoseconds(thermostat.tau);
-    }
-    const electronicTemperature = model.calculator.settings.electronic_temperature;
-    if (electronicTemperature) settings.etemp = inKelvin(electronicTemperature);
-    settings.solvent = model.calculator.settings.solvent ?? null;
-    settings.wall = !!model.wall;
-    if (model.wall && md) {
-      md.wallRadius = inBohr(model.wall.radius);
-      md.wallCenter = [...inBohr(model.wall.center)];
-      md.extent = Math.max(md.extent, md.wallRadius + 1);
-    }
-    // A new set of atoms comes with its frame (run.js), with its charge and spin.
-    if (!sceneChanged) {
-      state.unpaired = unpaired;
-      const molecule = state.molecule;
-      if (charge !== molecule.charge) {
-        state.molecule = { ...molecule, charge, electrons: molecule.electrons + molecule.charge - charge };
-      }
-    }
-    refreshMd();
-    redraw();
-  }
-
   // ---- the methods of the engine, in the page
 
   // A run that paused on an event: the caption says on which, and at a watching pace the
@@ -459,8 +426,12 @@ export function createAgent(page) {
     agentSeen();
     if (pace()) caption(actionSaid(actArguments?.do));
     const { reply, page: pageState } = await onTheWorld('act', actArguments, pace()?.glide_ms ?? 0);
-    if (pageState) takeWorld(pageState);
+    if (pageState) page.followWorld(pageState);
     if (isRefusal(reply)) return reply;
+    // A molecule added under a name is known to the page by it.
+    const molecule = actArguments?.do?.molecule;
+    const nameItCameWith = typeof molecule === 'string' ? molecule : molecule?.name;
+    if (pageState?.added && nameItCameWith) page.moleculeCame(nameItCameWith, pageState.added);
     await pauseFor('hold_ms');
     if (pageState?.wall_grown_to) {
       return { ...reply, page: { wall_grown_to: pageState.wall_grown_to } };
@@ -473,9 +444,13 @@ export function createAgent(page) {
     agentSeen();
     if (pace()) caption(startSaid(startArguments));
     const { reply, page: pageState } = await onTheWorld('start', startArguments);
-    if (pageState) takeWorld(pageState);
-    // Another world: what was allowed was allowed in the world before.
-    if (!isRefusal(reply)) allowedWhileStanding = null;
+    if (pageState) page.followWorld(pageState);
+    // Another world: what was allowed was allowed in the world before, and the names of
+    // its molecules were the names of other atoms.
+    if (!isRefusal(reply)) {
+      allowedWhileStanding = null;
+      page.worldReplaced();
+    }
     return reply;
   }
 

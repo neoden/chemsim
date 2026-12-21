@@ -86,9 +86,9 @@ try {
   const fire = (type, x, y, extra = {}) => { const r = cv.getBoundingClientRect(); cv.dispatchEvent(new w.PointerEvent(type, { clientX: r.left + x, clientY: r.top + y, pointerId: 1, bubbles: true, ...extra })); };
   const screen = (k) => project(at(s.molecule.positions, k), c.pageView.camera, cv.clientWidth, cv.clientHeight);
   // ---- the second molecule comes from the library
-  const sel = d.getElementById('mol2'); sel.value = 'nh3'; sel.dispatchEvent(new w.Event('change'));
-  await until(() => c.fragments().count === 2, 5000);
-  note(`choosing NH3 as the second molecule gives a scene of ${s.molecule.elements.join('')} in ${c.fragments().count} fragments, B-N ${dist(s.molecule.positions, B, N).toFixed(2)} A`,
+  await c.addToWorld('nh3');
+  await until(() => c.fragments().count === 2 && s.result, 5000);
+  note(`adding NH3 to the world gives a scene of ${s.molecule.elements.join('')} in ${c.fragments().count} fragments, B-N ${dist(s.molecule.positions, B, N).toFixed(2)} A`,
     s.molecule.elements.join('') === 'BHHHNHHH' && Array.from(c.fragments().fragmentOf).join('') === '00001111');
   note('the legend explains the overlap colours', [...d.querySelectorAll('.two-only')].every((e) => !e.hidden));
   // ---- nothing running: dragging a nucleus moves its whole molecule, Shift-drag turns it
@@ -115,10 +115,10 @@ try {
   }
   // ---- third colour: bring NH3 to about 2.5 A from boron by hand, nothing running
   {
-    d.getElementById('mol2').value = ''; d.getElementById('mol2').dispatchEvent(new w.Event('change'));
-    await until(() => c.fragments().count === 1, 5000);
-    d.getElementById('mol2').value = 'nh3'; d.getElementById('mol2').dispatchEvent(new w.Event('change'));
-    await until(() => c.fragments().count === 2, 5000);
+    await c.newWorld('bh3');
+    await until(() => c.fragments().count === 1 && s.result, 5000);
+    await c.addToWorld('nh3');
+    await until(() => c.fragments().count === 2 && s.result, 5000);
     const before = await tint(c.snapshot());
     for (let round = 0; round < 6 && dist(s.molecule.positions, B, N) > 2.55; round++) {
       const p = s.molecule.positions, b = at(p, B), n = at(p, N), len = Math.hypot(...n.map((v, k) => v - b[k])), e = s.result.energy;
@@ -133,10 +133,10 @@ try {
       before.green + before.pink < 50 && t.green + t.pink > 300);
   }
   // ---- fresh scene, dynamics on: take nitrogen and carry it to boron
-  d.getElementById('mol2').value = ''; d.getElementById('mol2').dispatchEvent(new w.Event('change'));
-  await until(() => c.fragments().count === 1, 5000);
-  d.getElementById('mol2').value = 'nh3'; d.getElementById('mol2').dispatchEvent(new w.Event('change'));
-  await until(() => c.fragments().count === 2, 5000);
+  await c.newWorld('bh3');
+  await until(() => c.fragments().count === 1 && s.result, 5000);
+  await c.addToWorld('nh3');
+  await until(() => c.fragments().count === 2 && s.result, 5000);
   await report('hands-apart.png', c.snapshot());
   d.getElementById('md-run').click();
   await until(() => s.md?.steps > 20);

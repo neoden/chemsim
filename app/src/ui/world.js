@@ -28,14 +28,17 @@ function setText(element, text) {
 //   atom(id, withShift)   the atom, or with Shift the atom as the second of two
 //   piece(id)             the piece that has this atom in it
 //   pair(first, second)   the two atoms of a bond
+// and what the pointer tells: point(ids) when it is on the heading of a piece, with the
+// ids of the atoms of the piece; point(null) when it has left.
 //
 // show({ pieces, bonds, selected }):
-//   pieces    [{ name, atoms: [{ id, charge }] }], charge null while it is not computed
+//   pieces    [{ name, atoms: [{ id, charge }] }], charge null while it is not computed;
+//             name: the full name of the piece
 //   bonds     [{ ids: [first, second], order }], order null while it is not computed
 //   selected  { atoms: the ids of the selected atoms, pieceOf: the id that names the
 //             selected piece or null, isPair: two atoms are selected }
 // show(null): there is nothing to list.
-export function createWorldTree(pane, { atom, piece, pair }) {
+export function createWorldTree(pane, { atom, piece, pair, point }) {
   const list = document.createElement('div');
   list.className = 'tree';
   const empty = document.createElement('p');
@@ -60,6 +63,9 @@ export function createWorldTree(pane, { atom, piece, pair }) {
       const head = row('tree-piece');
       const anchor = one.atoms[0].id;
       head.button.addEventListener('click', () => piece(anchor));
+      const atomsOfThePiece = one.atoms.map((each) => each.id);
+      head.button.addEventListener('pointerenter', () => point(atomsOfThePiece));
+      head.button.addEventListener('pointerleave', () => point(null));
       list.append(head.button);
       pieceRows.push(head);
       for (const { id } of one.atoms) {

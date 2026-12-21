@@ -1,0 +1,415 @@
+<!doctype html><meta charset="utf-8"><title>actions check</title>
+<style>body{margin:0;background:#222}iframe{border:0;display:block}</style>
+<iframe id="app" width="1100" height="720"></iframe>
+<script type="module">
+// What the person does to the world by hand: the list "Do…" of what can be done with what is
+// selected, the card that asks for the numbers of an action, the two sliders that arrange
+// the molecules of two selected atoms, "Bring face to face", a molecule added to the world
+// and a new world begun, "Reset" back to time zero with the world as it was set up, and the
+// names of the pieces.
+const report = (name, body) => fetch('/__report/' + name, { method: 'POST', body });
+const appFrame = document.getElementById('app');
+const out = { ok: true, checks: [] };
+
+function note(text, good) {
+  out.checks.push(`${good ? 'ok   ' : 'WRONG'} ${text}`);
+  if (!good) out.ok = false;
+}
+
+const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+
+async function until(condition, milliseconds = 30000) {
+  const startedAt = performance.now();
+  while (!condition()) {
+    if (performance.now() - startedAt > milliseconds) return false;
+    await sleep(20);
+  }
+  return true;
+}
+
+async function openApp(query) {
+  const loaded = new Promise((resolve) => appFrame.addEventListener('load', resolve, { once: true }));
+  appFrame.src = '/app/index.html?wobble=0&' + query;
+  await loaded;
+  const appWindow = appFrame.contentWindow;
+  while (!appWindow.chemsim) await sleep(20);
+  await appWindow.chemsim.ready;
+  return appWindow;
+}
+
+const BOHR_ANGSTROM = 0.529177210903;
+
+try {
+  const appWindow = await openApp('mol=bh3&second=nh3&seed=7');
+  const page = appWindow.document;
+  const chemsim = appWindow.chemsim;
+  const state = chemsim.state;
+  const journal = chemsim.pageJournal;
+  const $ = (id) => page.getElementById(id);
+  const card = $('action-card');
+  const doButton = page.querySelector('.do-button');
+  const doMenu = page.querySelector('.do-menu');
+  const rowsSaid = () => chemsim.whatCanBeDone().map((row) => `${row.text} (${row.doneTo})`).join(' | ');
+  const journalSaid = () => journal.entries().map((entry) => entry.text);
+  const ask = async (query) => JSON.parse(JSON.stringify(await chemsim.query({ ask: query }))).answer;
+  const distanceOf = async (first, second) => (await ask({ query: 'distance', from: first, to: second })).amount;
+  const select = async (selection) => {
+    chemsim.setSelection(selection);
+    await sleep(120);
+  };
+  const idsNow = () => JSON.parse(JSON.stringify(state.molecule.ids ?? ['B1', 'H1', 'H2', 'H3', 'N1', 'H4', 'H5', 'H6']));
+  const placeOf = (id) => idsNow().indexOf(id);
+  const at = (id) => Array.from(state.molecule.positions.slice(3 * placeOf(id), 3 * placeOf(id) + 3));
+  const apart = (first, second) => Math.hypot(...at(first).map((part, axis) => part - at(second)[axis])) * BOHR_ANGSTROM;
+  // What is written in the card, and how to write into it.
+  const cardInputs = () => [...card.querySelectorAll('input[type="text"]')];
+  const cardLabels = () => [...card.querySelectorAll('.field > span')].map((span) => span.textContent);
+  const typeInto = (input, text) => {
+    input.value = text;
+    input.dispatchEvent(new appWindow.Event('input', { bubbles: true }));
+  };
+  const pressDo = () => card.querySelector('button.yes').click();
+
+  // ---- the list, by what is selected
+  await until(() => chemsim.whatCanBeDone().length > 0, 5000);
+  note(`with nothing selected the list has what needs no atoms named: ${rowsSaid()}`, rowsSaid() === 'Heat… (all atoms)');
+
+  await select({ atoms: ['N1'] });
+  note(`for an atom: what can be done with its molecule or with it: ${rowsSaid()}`,
+    rowsSaid() === 'Heat… (NH₃ or N1) | Shake… (NH₃) | Remove… (NH₃ or N1)');
+
+  await select({ pieceOf: 'N1' });
+  note(`for a molecule: ${rowsSaid()}`, rowsSaid() === 'Heat… (NH₃) | Shake… (NH₃) | Remove… (NH₃)');
+
+  await select({ atoms: ['B1', 'N1'] });
+  note(`for two atoms in two molecules: ${rowsSaid()}`,
+    rowsSaid() === 'Bring face to face (both) | Push together… (NH₃ → BH₃) | Heat… (both) | Shake… (each) | Remove… (NH₃ or BH₃)');
+
+  await select({ atoms: ['H1', 'H2'] });
+  note(`for two atoms of one molecule nothing is brought face to face, and one can be pushed at the other: ${rowsSaid()}`,
+    rowsSaid() === 'Push together… (H2 → H1) | Heat… (BH₃ or H2) | Shake… (BH₃) | Remove… (BH₃ or H2)');
+
+  // ---- the list on the screen
+  await select({ atoms: ['B1', 'N1'] });
+  doButton.click();
+  await sleep(50);
+  const items = [...doMenu.querySelectorAll('button')];
+  note(`the button opens the list under itself: ${items.length} rows, the first "${items[0]?.textContent}", each with the engine's words as its hint`,
+    !doMenu.hidden && items.length === 5 && items[0].textContent === 'Bring face to faceboth'
+    && items[1].title.startsWith('Sends atoms at a target with a collision energy') && doButton.getAttribute('aria-expanded') === 'true');
+  items[1].dispatchEvent(new appWindow.PointerEvent('pointerenter', { bubbles: false }));
+  await sleep(80);
+  const pointed = page.querySelectorAll('#marks circle.pointed');
+  const pointedShown = [...pointed].filter((ring) => ring.style.display !== 'none').length;
+  note(`the pointer on a row rings the atoms it would be done to in the scene: ${pointedShown} rings`, pointedShown === 8);
+  page.body.dispatchEvent(new appWindow.PointerEvent('pointerdown', { bubbles: true }));
+  await sleep(50);
+  note('a press elsewhere closes the list and takes the rings away',
+    doMenu.hidden && [...page.querySelectorAll('#marks circle.pointed')].every((ring) => ring.style.display === 'none'));
+
+  // ---- "Bring face to face"
+  {
+    // (the library has the two facing each other already: they are turned away first)
+    const aside = { unit: 'A', amount: [0, 12, 3] };
+    await chemsim.doAction({ action: 'orient', what: { fragment_of: 'N1' }, axis: { lone_pair_of: 'N1' }, toward: aside });
+    await chemsim.doAction({ action: 'orient', what: { fragment_of: 'B1' }, axis: { normal_of: { fragment_of: 'B1' } }, toward: aside });
+    await until(() => journalSaid().filter((text) => text.startsWith('Turned')).length === 2, 5000);
+    const angleBefore = (await ask({ query: 'axis_angle', axis: { lone_pair_of: 'N1' }, to: 'B1' })).amount;
+    await chemsim.chooseToDo(0);
+    await until(() => journalSaid().filter((text) => text.startsWith('Turned')).length === 4, 5000);
+    const loneAtBoron = (await ask({ query: 'axis_angle', axis: { lone_pair_of: 'N1' }, to: 'B1' })).amount;
+    const normalAtNitrogen = (await ask({ query: 'axis_angle', axis: { normal_of: { fragment_of: 'B1' } }, to: 'N1' })).amount;
+    note(`the lone pair of nitrogen was ${angleBefore.toFixed(0)}° off boron; after "Bring face to face" it is ${loneAtBoron.toFixed(1)}° off, and the normal of borane ${normalAtNitrogen.toFixed(1)}° off nitrogen`,
+      angleBefore > 30 && loneAtBoron < 3 && Math.min(normalAtNitrogen, 180 - normalAtNitrogen) < 3);
+    const turns = journalSaid().filter((text) => text.startsWith('Turned')).slice(2);
+    note(`it is two actions of the person in the journal: ${turns.join(' | ')}`,
+      turns.join(' | ') === 'Turned NH₃ to face B1 | Turned BH₃ to face N1' && journal.entries().filter((entry) => entry.text.startsWith('Turned')).every((entry) => entry.by === 'person'));
+  }
+
+  // ---- the two sliders
+  {
+    const arrange = page.querySelector('.arrange');
+    const [distance, twist] = arrange.querySelectorAll('input');
+    const shown = Number(distance.value);
+    note(`two atoms in two molecules have the sliders "Distance" and "Twist"; the distance stands at ${shown.toFixed(2)} Å, as the atoms are apart (${apart('B1', 'N1').toFixed(2)} Å)`,
+      !arrange.hidden && Math.abs(shown - apart('B1', 'N1')) < 0.006 && twist.value === '0');
+
+    const replayBefore = (JSON.parse(JSON.stringify(await chemsim.journal())).scenario.replay ?? []).length;
+    distance.dispatchEvent(new appWindow.PointerEvent('pointerdown', { bubbles: true }));
+    for (const value of [4.0, 3.8, 3.5, 3.2]) {
+      distance.value = String(value);
+      distance.dispatchEvent(new appWindow.Event('input', { bubbles: true }));
+    }
+    await sleep(60);
+    const gap = page.querySelector('#marks text.gap');
+    note(`while the slider is held the molecule moves in the picture (${apart('B1', 'N1').toFixed(2)} Å), and a dashed line says how far the nearest atoms are: "${gap.textContent}"`,
+      Math.abs(apart('B1', 'N1') - 3.2) < 1e-6 && gap.style.display !== 'none' && / Å$/.test(gap.textContent));
+    distance.dispatchEvent(new appWindow.Event('change', { bubbles: true }));
+    await until(() => journalSaid().includes('Placed N1 3.20 Å from B1'), 5000);
+    await sleep(300);
+    const inTheEngine = await distanceOf('B1', 'N1');
+    const replay = JSON.parse(JSON.stringify(await chemsim.journal())).scenario.replay ?? [];
+    const placings = journalSaid().filter((text) => text.startsWith('Placed'));
+    note(`let go, it is one action for the engine (${replay.length - replayBefore} more in its journal, "${replay.at(-1)?.do.action}" by "${replay.at(-1)?.by}") and one row: ${placings.join(' | ')}; the engine has the atoms ${inTheEngine.toFixed(4)} Å apart`,
+      replay.length - replayBefore >= 1 && replay.at(-1).by === 'user' && placings.length === 1 && Math.abs(inTheEngine - 3.2) < 1e-6
+      && page.querySelector('#marks text.gap').style.display === 'none');
+
+    const hydrogenBefore = at('H4');
+    twist.value = '90';
+    twist.dispatchEvent(new appWindow.Event('input', { bubbles: true }));
+    twist.dispatchEvent(new appWindow.Event('change', { bubbles: true }));
+    await until(() => journalSaid().some((text) => text.startsWith('Turned NH₃') && !text.includes('face')), 5000);
+    await sleep(300);
+    const moved = Math.hypot(...at('H4').map((part, axis) => part - hydrogenBefore[axis])) * BOHR_ANGSTROM;
+    const stillApart = await distanceOf('B1', 'N1');
+    note(`the twist turns ammonia about the line of the two atoms: a hydrogen moved ${moved.toFixed(2)} Å, nitrogen stayed ${stillApart.toFixed(4)} Å from boron`,
+      moved > 0.5 && Math.abs(stillApart - 3.2) < 1e-6);
+  }
+
+  // ---- the card of an action
+  {
+    await chemsim.chooseToDo(1);
+    await until(() => !card.hidden && cardInputs()[0]?.value !== '', 5000);
+    const title = card.querySelector('.title').textContent;
+    const energy = cardInputs()[0];
+    const hint = () => [...card.querySelectorAll('.hint')].filter((line) => !line.hidden).map((line) => line.textContent).join(' ');
+    note(`"Push together…" opens a card: "${card.querySelector('.when').textContent}", "${title}", fields ${cardLabels().join(', ')}; the energy is thermal: ${energy.value} kcal/mol, "${hint()}"`,
+      title === 'Push NH₃ at BH₃' && card.querySelector('.when').textContent === 'You are about to · 0.0 fs'
+      && cardLabels().join(', ') === 'Push, At, Collision energy, Aim off centre by' && energy.value === '0.9' && hint() === 'Typical thermal collision at 300 K');
+    note(`a field says what the engine says of it: "${energy.closest('.field').title.slice(0, 40)}…"`, energy.closest('.field').title.startsWith('the collision energy'));
+
+    typeInto(energy, '5');
+    note(`with 5 written: "${hint()}"`, hint() === '5.6 × a thermal collision at 300 K');
+
+    const [what, toward] = card.querySelectorAll('select');
+    what.value = '1';
+    what.dispatchEvent(new appWindow.Event('change', { bubbles: true }));
+    await sleep(50);
+    note(`what is pushed can be the other molecule: "${card.querySelector('.title').textContent}", and the two are never the same (${what.selectedOptions[0].text} at ${toward.selectedOptions[0].text}); what was written stays (${cardInputs()[0].value})`,
+      card.querySelector('.title').textContent === 'Push BH₃ at NH₃' && toward.value === '0' && cardInputs()[0].value === '5');
+    what.value = '0';
+    what.dispatchEvent(new appWindow.Event('change', { bubbles: true }));
+
+    typeInto(energy, 'much');
+    pressDo();
+    await sleep(100);
+    note(`what is not a number is not sent: "${card.querySelector('.problem').textContent}"`,
+      !card.hidden && card.querySelector('.problem').textContent === 'Collision energy is not a number');
+    typeInto(energy, '-5');
+    pressDo();
+    await until(() => card.querySelector('.problem').textContent !== '' || card.hidden, 5000);
+    note(`what the engine refuses stays in the card, in its words: "${card.querySelector('.problem').textContent.slice(0, 70)}…"`,
+      !card.hidden && card.querySelector('.problem').textContent.length > 10 && !journalSaid().some((text) => text.startsWith('Pushed')));
+
+    typeInto(energy, '5');
+    pressDo();
+    await until(() => card.hidden, 5000);
+    await until(() => journalSaid().includes('Pushed NH₃ at BH₃ · 5 kcal/mol'), 5000);
+    const collision = await ask({ query: 'collision', of: { fragment_of: 'N1' }, with: { fragment_of: 'B1' } });
+    note(`"Do" does it and closes the card: the journal has "${journalSaid().at(-1)}", and the two close in with ${collision.kinetic.amount.toFixed(2)} kcal/mol`,
+      journalSaid().at(-1) === 'Pushed NH₃ at BH₃ · 5 kcal/mol' && Math.abs(collision.kinetic.amount - 5) < 0.01);
+  }
+
+  // ---- "Reset": time zero again, with the world as it was set up
+  {
+    const atZero = Float64Array.from(state.molecule.positions);
+    const rowsAtZero = journalSaid().join(' | ');
+    await chemsim.run({ for: { unit: 'fs', amount: 60 } }, { speed: { unit: 'fs_per_s', amount: 0 } });
+    await until(() => state.md.time >= 60 && !state.md.running, 30000);
+    const energyAt60 = state.md.etot;
+    const movedInTheRun = Math.abs(apart('B1', 'N1') - 3.2);
+    $('md-reset').click();
+    await until(() => state.md.time === 0 && state.md.steps === 0 && chemsim.film.count() === 1, 10000);
+    await sleep(500);
+    let farthestOff = 0;
+    state.molecule.positions.forEach((coordinate, place) => {
+      farthestOff = Math.max(farthestOff, Math.abs(coordinate - atZero[place]));
+    });
+    note(`after 60 fs (the atoms ${movedInTheRun.toFixed(2)} Å nearer) "Reset" stands the world at zero as it was set up: the atoms are where they were put (off by ${farthestOff.toExponential(1)} bohr at most), ${(await distanceOf('B1', 'N1')).toFixed(2)} Å apart`,
+      movedInTheRun > 0.05 && farthestOff < 1e-6 && state.md.steps === 0);
+    note(`the journal has what was done at zero, in the words it was asked for with: ${journalSaid().join(' | ')}`,
+      journalSaid().join(' | ') === rowsAtZero && rowsAtZero.includes('Pushed NH₃ at BH₃ · 5 kcal/mol'));
+    await chemsim.run({ for: { unit: 'fs', amount: 60 } }, { speed: { unit: 'fs_per_s', amount: 0 } });
+    await until(() => state.md.time >= 60 && !state.md.running, 30000);
+    note(`a run from it goes the same way again: the total energy after 60 fs differs by ${Math.abs(state.md.etot - energyAt60).toExponential(1)} Eh`,
+      Math.abs(state.md.etot - energyAt60) < 1e-9);
+    $('md-reset').click();
+    await until(() => state.md.time === 0 && chemsim.film.count() === 1, 10000);
+    await sleep(300);
+  }
+
+  // ---- in the past nothing is done
+  {
+    await chemsim.run({ for: { unit: 'fs', amount: 20 } }, { speed: { unit: 'fs_per_s', amount: 0 } });
+    await until(() => state.md.time >= 20 && !state.md.running, 30000);
+    await chemsim.lookAt(0);
+    await sleep(200);
+    note(`while the page looks back "Do…" stands still and says why ("${doButton.title}"), and the sliders are gone`,
+      doButton.disabled && /only at now/.test(doButton.title) && page.querySelector('.arrange').hidden && $('scene-fields').disabled);
+    await chemsim.backToNow();
+    await sleep(200);
+    note('back at now they are there again, also after time has gone', !doButton.disabled && !page.querySelector('.arrange').hidden);
+  }
+
+  // ---- a new world, and a molecule added to it
+  {
+    $('scene-open').click();
+    $('mol').value = 'h2o';
+    $('mol').dispatchEvent(new appWindow.Event('change', { bubbles: true }));
+    await sleep(100);
+    note('choosing a molecule in the list changes nothing by itself', state.molecule.elements.length === 8);
+    $('world-new').click();
+    await until(() => state.molecule.elements.length === 3 && state.md?.steps === 0 && state.result, 10000);
+    await sleep(300);
+    note(`"New world" makes the world that molecule alone, at time zero: ${chemsim.composition()}, ${state.md.time} fs, journal: ${journalSaid().join(' | ')}`,
+      chemsim.composition() === 'H₂O' && state.md.time === 0 && journalSaid().join(' | ') === 'Thermal velocities 300 K');
+
+    const waterBefore = Float64Array.from(state.molecule.positions);
+    $('scene-open').click();
+    $('mol').value = 'nh3';
+    $('world-add').click();
+    await until(() => state.molecule.elements.length === 7 && state.result, 10000);
+    await sleep(400);
+    let waterMoved = 0;
+    waterBefore.forEach((coordinate, place) => {
+      waterMoved = Math.max(waterMoved, Math.abs(state.molecule.positions[place] - coordinate));
+    });
+    const nearest = (await ask({ query: 'contacts', of: { fragment_of: 'N1' }, with: { fragment_of: 'O1' } }))[0]?.distance.amount
+      ?? null;
+    note(`"Add to world" brings ammonia in beside the water, which stays where it was (moved ${waterMoved.toExponential(1)} bohr): ${chemsim.composition()}; the nearest atoms are ${nearest === null ? '?' : nearest.toFixed(2)} Å apart`,
+      chemsim.composition() === 'H₂O + NH₃' && waterMoved < 1e-9 && nearest !== null && nearest > 3.5);
+    note(`it is the person's action in the journal: ${journalSaid().join(' | ')}`, journalSaid().includes('Added NH₃, ammonia'));
+
+    // names
+    await chemsim.addToWorld('h2o');
+    await until(() => state.molecule.elements.length === 10 && state.result, 10000);
+    await sleep(400);
+    $('left-toggle').click();
+    page.querySelector('[data-tab="world"]').click();
+    await sleep(300);
+    const headings = [...page.querySelectorAll('.tree-piece:not(.tree-heading) > span:first-child')].map((span) => span.textContent);
+    note(`two molecules of water are told apart by an atom; the tree has the full names: ${headings.join(' | ')}`,
+      headings.join(' | ') === 'H₂O, water (O1) | NH₃, ammonia | H₂O, water (O2)');
+    await select({ atoms: ['O1', 'O2'] });
+    note(`and the list the short ones: ${rowsSaid()}`, rowsSaid().includes('Push together… (H₂O (O2) → H₂O (O1))'));
+
+    await select({ pieceOf: 'O2' });
+    page.querySelector('.rename-open').click();
+    const input = page.querySelector('.rename-row input');
+    input.value = 'guest';
+    page.querySelector('.rename-row button').click();
+    await sleep(200);
+    const renamed = [...page.querySelectorAll('.tree-piece:not(.tree-heading) > span:first-child')].map((span) => span.textContent);
+    note(`a molecule can be given a name of one's own: "${page.querySelector('.selected-name').textContent}", in the tree ${renamed.join(' | ')}; the other water needs no atom any more`,
+      page.querySelector('.selected-name').textContent === 'guest' && renamed.join(' | ') === 'H₂O, water | NH₃, ammonia | guest · H₂O, water'
+      && rowsSaid() === 'Heat… (guest) | Shake… (guest) | Remove… (guest)');
+
+    // heating one molecule
+    await chemsim.chooseToDo(0);
+    await until(() => !card.hidden && cardInputs()[0]?.value !== '', 5000);
+    note(`"Heat…" asks for a temperature and a seed: "${card.querySelector('.title').textContent}", ${cardLabels().join(', ')}, ${cardInputs()[0].value} K`,
+      card.querySelector('.title').textContent === 'Heat guest' && cardLabels().join(', ') === 'Temperature, Seed' && cardInputs()[0].value === '300' && /^\d+$/.test(cardInputs()[1].value));
+    typeInto(cardInputs()[0], '600');
+    pressDo();
+    await until(() => card.hidden && journalSaid().at(-1) === 'Thermal velocities 600 K for guest', 5000);
+    note(`done: "${journalSaid().at(-1)}"`, journalSaid().at(-1) === 'Thermal velocities 600 K for guest');
+
+    // taking a molecule out
+    await chemsim.chooseToDo(2);
+    await until(() => !card.hidden && cardInputs()[0]?.value !== '', 5000);
+    note(`"Remove…" has the charge and the spin the engine reads on what leaves: ${cardLabels().join(', ')}: ${cardInputs().map((one) => one.value).join(', ')}`,
+      card.querySelector('.title').textContent === 'Remove guest' && cardLabels().join(', ') === 'Charge, Unpaired e⁻' && cardInputs()[0].value === '0' && cardInputs()[1].value === '0');
+    pressDo();
+    await until(() => card.hidden && state.molecule.elements.length === 7 && state.result, 10000);
+    await sleep(300);
+    note(`done: ${chemsim.composition()}, "${journalSaid().at(-1)}"; what was selected is not in the world any more ("${page.querySelector('.selected-note').textContent}")`,
+      chemsim.composition() === 'H₂O + NH₃' && journalSaid().at(-1) === 'Removed guest' && /not in the world/i.test(page.querySelector('.selected-note').textContent));
+
+    // "Reset" keeps what was added and taken out at zero
+    await chemsim.run({ for: { unit: 'fs', amount: 10 } }, { speed: { unit: 'fs_per_s', amount: 0 } });
+    await until(() => state.md.time >= 10 && !state.md.running, 30000);
+    $('md-reset').click();
+    await until(() => state.md.time === 0 && chemsim.film.count() === 1 && state.result, 10000);
+    await sleep(400);
+    const afterReset = [...page.querySelectorAll('.tree-piece:not(.tree-heading) > span:first-child')].map((span) => span.textContent);
+    note(`after a run and "Reset" the world is still water and ammonia at zero, with their names: ${chemsim.composition()}, ${afterReset.join(' | ')}`,
+      chemsim.composition() === 'H₂O + NH₃' && state.md.steps === 0 && afterReset.join(' | ') === 'H₂O, water | NH₃, ammonia');
+  }
+
+  // ---- a molecule with unpaired electrons
+  {
+    await chemsim.newWorld('h2o');
+    await until(() => state.molecule.elements.length === 3 && state.result, 10000);
+    await chemsim.addToWorld('o2');
+    await until(() => state.molecule.elements.length === 5 && state.result, 10000);
+    await sleep(400);
+    const world = await ask({ query: 'world' });
+    note(`oxygen added to water brings its two unpaired electrons: the world has ${world.unpaired}, the page ${state.unpaired}`, world.unpaired === 2 && state.unpaired === 2);
+  }
+
+  // ---- a world with nothing in it
+  {
+    await chemsim.newWorld('h2o');
+    await until(() => state.molecule.elements.length === 3 && state.result, 10000);
+    await select({ pieceOf: 'O1' });
+    await chemsim.chooseToDo(2);
+    await until(() => !card.hidden && cardInputs()[0]?.value !== '', 5000);
+    card.querySelector('.buttons button:not(.yes)').click();
+    note('"Cancel" closes the card and nothing is done', card.hidden && journalSaid().join(' | ') === 'Thermal velocities 300 K');
+
+    await chemsim.chooseToDo(2);
+    await until(() => !card.hidden && cardInputs()[0]?.value !== '', 5000);
+    pressDo();
+    await until(() => card.hidden && state.molecule.elements.length === 0, 10000);
+    await sleep(400);
+    const pixel = new Uint8Array(4);
+    const gl = chemsim.renderer.gl;
+    chemsim.snapshot();
+    gl.readPixels(gl.drawingBufferWidth >> 1, gl.drawingBufferHeight >> 1, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+    note(`the last molecule can be taken out: the world is empty, and the page says so: "${$('scene-state').textContent}", "${$('status').textContent.slice(0, 19)}…"; nothing is drawn (the middle of the picture is ${Array.from(pixel).slice(0, 3).join(' ')}), nothing is listed`,
+      $('scene-state').textContent === 'not started: nothing' && $('status').textContent.startsWith('The world is empty') && !$('status').classList.contains('error')
+      && pixel[0] < 40 && pixel[1] < 40 && pixel[2] < 50 && page.querySelectorAll('#labels > *').length === 0
+      && doButton.disabled && page.querySelectorAll('#levels .level, #levels [data-level]').length === 0);
+
+    $('md-run').click();
+    await until(() => state.md.steps >= 4, 10000);
+    $('md-run').click();
+    await until(() => !state.md.running, 5000);
+    note(`time goes in it all the same: ${state.md.steps} steps, no error`, state.md.steps >= 4 && !$('status').classList.contains('error'));
+    const emptyMoment = chemsim.film.count() - 2;
+
+    const added = JSON.parse(JSON.stringify(await chemsim.act({ do: { action: 'add', molecule: 'h2' , center: { unit: 'A', amount: [0, 0, 0] } } })));
+    note(`an agent is not kept out of an empty world (its add of a molecule the world does not know is answered by the engine: "${String(added.error).slice(0, 40)}…")`,
+      !/has not been computed/.test(String(added.error)));
+    await chemsim.addToWorld('nh3');
+    await until(() => state.molecule.elements.length === 4 && state.result, 10000);
+    await sleep(400);
+    let farthest = 0;
+    for (let place = 0; place < 12; place += 3) {
+      farthest = Math.max(farthest, Math.hypot(state.molecule.positions[place], state.molecule.positions[place + 1], state.molecule.positions[place + 2]));
+    }
+    note(`a molecule added to the empty world stands in the middle of the picture (its farthest atom ${(farthest * BOHR_ANGSTROM).toFixed(2)} Å from it): ${chemsim.composition()}`,
+      chemsim.composition() === 'NH₃' && farthest * BOHR_ANGSTROM < 1.5 && !doButton.disabled);
+
+    await chemsim.lookAt(emptyMoment);
+    await sleep(400);
+    note(`a moment at which the world was empty can be looked at: "${$('scene-state').textContent}", ${chemsim.shown().molecule.elements.length} atoms on the screen`,
+      /: nothing$/.test($('scene-state').textContent) && chemsim.shown().molecule.elements.length === 0 && !$('status').classList.contains('error'));
+    await chemsim.backToNow();
+    await until(() => chemsim.shown().molecule.elements.length === 4 && chemsim.shown().result, 5000);
+
+    $('md-reset').click();
+    await until(() => state.md.steps === 0 && chemsim.film.count() === 1 && state.molecule.elements.length === 0, 10000);
+    await sleep(300);
+    note(`"Reset" goes back to the world as it was at zero, which was empty: ${chemsim.composition()}, journal: ${journalSaid().join(' | ')}`,
+      chemsim.composition() === 'nothing' && journalSaid().join(' | ') === 'Thermal velocities 300 K | Removed H₂O');
+  }
+
+  out.rows = journalSaid();
+} catch (error) {
+  out.ok = false;
+  out.error = String(error?.stack ?? error);
+}
+await report('actions-check.json', JSON.stringify(out, null, 1));
+await report('done.json', JSON.stringify(out, null, 1));
+</script>

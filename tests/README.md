@@ -13,6 +13,7 @@ node tests/levels-layout.test.mjs  # the diagram of levels: where a line stands,
 node tests/film.test.mjs           # the film: the moments in their order, the last ten picoseconds of a long run kept
 node tests/chart.test.mjs          # the plot of the energies: a long run is drawn whole, a short event in it is not lost
 node tests/journal.test.mjs        # the journal of the page: the words of a row, what is one row, the order, the counts, the label of a mark
+node tests/actions.test.mjs        # what can be done with what is selected: how the engine's description of an action is read, what is offered, the form and the action written from it; the names of the pieces
 ```
 
 The calculator in these is the page's module (`engine/chemsim_page.wasm`), through `tools/calculator.mjs`.
@@ -30,6 +31,7 @@ node tests/run-browser.mjs film-check.html         # the film: every step kept, 
 node tests/run-browser.mjs selection-check.html    # the selection: an atom, two atoms, a piece, in the scene and in the tree of the world; the Selected block now and in the past; the layers at the atoms; bond orders only while shown
 node tests/run-browser.mjs levels-check.html       # the diagram of levels: heights, colours by the selection, the shape of a line by the pair, the block of the level drawn against the engine's own answer, a run, a past moment, many levels, zoom
 node tests/run-browser.mjs journal-check.html      # the journal and the notes: what was done as it was asked for, with its author; the marks of the strip; folding; a row looks at its moment; a note remembers the screen and brings it back
+node tests/run-browser.mjs actions-check.html     # what the person does to the world: the list "Do…", the card of an action, the sliders of two atoms, face to face, a molecule added, a new world, reset to time zero as it was set up, the names of the pieces
 node tests/run-browser.mjs md-check.html           # dynamics: start, pause, step, reset, speed, no orbital flicker, the wall
 node tests/run-browser.mjs solvent-check.html      # the solvent: chosen at rest and in a run, by a person and by an agent; the picture is in it; experiments start in vacuum
 node tests/run-browser.mjs agent-check.html        # the API for agents (window.chemsim): the engine's methods through the page, building and relaxing molecules (SMILES, PubChem played back), batches, pace, approval, the camera, loading a scenario

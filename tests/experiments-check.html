@@ -38,7 +38,7 @@ try {
     d.getElementById('md-run').click();
     if (!got || failed || !same(after, e.products)) out.problems.push(`${e.key}: expected ${e.products}, the scene reads ${after}${failed ? '; ' + status.textContent.slice(0, 80) : ''}`);
     else out.rows.push(`${e.title}: ${before} -> ${after} after ${(time / 1000).toFixed(2)} ps`);
-    await c.md.reset();
+    await c.md.anew();
   }
   // spin by hand: two hydrogen atoms with parallel spins stay apart; set to 0 unpaired, they bond
   {
@@ -62,7 +62,7 @@ try {
       out.problems.push(`spin by hand: with 2 unpaired the scene read ${apart}, after switching to 0 it reads ${c.composition()}; options ${options}; level marks ${marks}; ${status.textContent.slice(0, 60)}`);
     else out.rows.push(`spin by hand: 2 unpaired electrons -> ${apart} after 3 s (levels: ${marks}); switched to 0 -> ${c.composition()}`);
     d.getElementById('md-run').click();
-    await c.md.reset();
+    await c.md.anew();
   }
   // the solvent by hand: ammonia and hydrogen chloride hold each other in vacuum with the proton
   // on the chlorine; put into water, the proton goes over to the nitrogen; back in vacuum it returns
@@ -94,14 +94,14 @@ try {
       out.problems.push(`solvent by hand: met ${met}; in vacuum the scene read ${inVacuum}, in water ${inWater}, back in vacuum ${back}; ${status.textContent.slice(0, 60)}`);
     else out.rows.push(`solvent by hand: the two met after ${(time / 1000).toFixed(2)} ps as ${inVacuum}; in water -> ${inWater}; back in vacuum -> ${back}`);
     d.getElementById('md-run').click();
-    await c.md.reset();
+    await c.md.anew();
   }
   // choosing a molecule by hand leaves the experiment and its special settings
   list.value = 'neutral'; list.dispatchEvent(new w.Event('change'));
   await until(() => s.experiment?.key === 'neutral', 5000);
-  const mol = d.getElementById('mol'); mol.value = 'h2o'; mol.dispatchEvent(new w.Event('change'));
+  c.newWorld('h2o');
   await until(() => s.molecule?.key.startsWith('h2o'), 5000);
-  if (s.experiment || list.value !== '' || s.settings.etemp !== 300) out.problems.push('changing the molecule by hand should leave the experiment and reset its electronic temperature');
+  if (s.experiment || list.value !== '' || s.settings.etemp !== 300) out.problems.push('a new world with a molecule should leave the experiment and reset its electronic temperature');
   out.ok = out.problems.length === 0 && out.listed === EXPERIMENTS.length;
 } catch (e) { out.ok = false; out.error = String(e.stack || e); }
 await report('done.json', JSON.stringify(out, null, 1));

@@ -2,7 +2,7 @@ import { registerTools } from './agent-webmcp.js';
 import { createEngineClient } from './workers/client.js';
 import { FogRenderer, project, cameraBasis, turnCamera } from './render/fog.js';
 import * as P from './plane.js';
-import { buildScene, translated, rotated, NO_TURN, thenTurned, asOneTurn, fragments, readingOf, marksOfTwo, composition, bondsOf, idsOf, formulaOf } from './scene.js';
+import { buildScene, translated, rotated, turnedAbout, placeBeside, aboutItsMiddle, nearestAcross, unpairedOf, unpairedTogether, NO_TURN, thenTurned, asOneTurn, fragments, readingOf, marksOfTwo, composition, bondsOf, idsOf, formulaOf } from './scene.js';
 import { afterClickOnAtom, inScene } from './selection.js';
 import { createEditMode, savedMolecules } from './editmode.js';
 import { createView, viewFromUrl, espFull } from './view.js';
@@ -23,12 +23,17 @@ import { createFilm } from './film.js';
 import { createFilmStrip } from './ui/film-strip.js';
 import { createJournal, authorOf, PERSON, AGENT, PAGE } from './journal.js';
 import { rowSaid, whatItRepeats, eventRowSaid } from './journal-words.js';
-import { said } from './agent-words.js';
+import { said, unitSaid } from './agent-words.js';
+import { createNames } from './names.js';
+import { actionsRead, offersFor, unitOf, valuesOfExample, written, writtenBare } from './actions.js';
+import { ONE_AT_A_TIME, inTheOrderOfTheList, labelOfAction, labelOfField, doneTo, titleOf, thermalEnergy, collisionSaid } from './action-words.js';
 import { createJournalList } from './ui/journal.js';
 import { inFemtoseconds } from './quantities.js';
 import { createTools } from './ui/tools.js';
 import { createExperimentTab } from './ui/experiment.js';
 import { createSelected } from './ui/selected.js';
+import { createDoList } from './ui/do-list.js';
+import { createActionCard } from './ui/action-card.js';
 import { createWorldTree } from './ui/world.js';
 import { createSceneMarks } from './ui/scene-marks.js';
 import { timeText, fmt } from './ui/format.js';
@@ -43,8 +48,11 @@ const setStatus = (text, error = false) => { statusEl.textContent = text; status
 const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 
 const state = {
+  // The molecules of the library the world was begun with, by their keys: one, or the two
+  // of a ready-made experiment (second: '' for none). What was added to the world since is
+  // in the world, not here.
   mol: params.get('mol') || 'h2o',
-  second: params.get('second') || '', // key of the second molecule in the scene, or ''
+  second: params.get('second') || '',
   unpaired: 0, // number of unpaired electrons in the scene (set from the scene, changeable in the settings)
   experiment: null, // the chosen entry of EXPERIMENTS, until the molecules are changed by hand
   result: null,
@@ -103,28 +111,25 @@ canvas.addEventListener('webglcontextlost', (e) => {
 const engine = createEngineClient();
 
 const withBohr = (m) => ({ ...m, bohr: Float64Array.from(m.xyz, (v) => v / BOHR_ANGSTROM) });
-// a molecule in both lists, under the heading of its group; one that is there already is renamed
+// a molecule in the list, under the heading of its group; one that is there already is renamed
 function listMolecule(m) {
-  for (const select of [$('mol'), ...(m.optimized !== false ? [$('mol2')] : [])]) {
-    const old = [...select.options].find((o) => o.value === m.key);
-    if (old) { old.text = m.name; continue; }
-    const name = m.group || 'Other';
-    let group = [...select.querySelectorAll('optgroup')].find((g) => g.label === name);
-    if (!group) { group = document.createElement('optgroup'); group.label = name; select.append(group); }
-    group.append(new Option(m.name, m.key));
-  }
+  const select = $('mol');
+  const old = [...select.options].find((o) => o.value === m.key);
+  if (old) { old.text = m.name; return; }
+  const name = m.group || 'Other';
+  let group = [...select.querySelectorAll('optgroup')].find((g) => g.label === name);
+  if (!group) { group = document.createElement('optgroup'); group.label = name; select.append(group); }
+  group.append(new Option(m.name, m.key));
 }
 
 async function loadLibrary() {
   const lib = await (await fetch(new URL('./library.json', import.meta.url))).json();
   // the library, then the molecules the user has made in the editor
   library = [...lib.molecules, ...savedMolecules()].map(withBohr);
-  $('mol2').add(new Option('— none —', ''));
   library.forEach(listMolecule);
   if (!library.some((m) => m.key === state.mol)) state.mol = library[0].key;
   $('mol').value = state.mol;
   if (!library.some((m) => m.key === state.second)) state.second = '';
-  $('mol2').value = state.second;
   // formulas as people write them, for the "now in the scene" line: taken from the library
   // names (their composition in the program's own order -> the text before the comma)
   for (const m of library) {
@@ -149,11 +154,39 @@ const FORMULAS = {
   H3LiO: 'LiH·H₂O', H3NaO: 'NaH·H₂O', H4NaO2: 'NaOH·H₂O', CHLiO2: 'LiH·CO₂', Be2H4: 'Be₂H₄', C2H3O2: 'CH₃COO', CHO2: 'HCOO',
 };
 const SUB = '₀₁₂₃₄₅₆₇₈₉';
-// 'H2O + H4N' -> 'H₂O + NH₄'
-const pretty = (text) => text.split(' + ').map((part) => {
+// 'H2O + H4N' -> 'H₂O + NH₄'; of a world with nothing in it, ''
+const pretty = (text) => (text === '' ? [] : text.split(' + ')).map((part) => {
   const [, count, f] = part.match(/^(\d+ )?(.+)$/);
   return (count ? count.trim() + ' ' : '') + (FORMULAS[f] ?? f.replace(/\d/g, (d) => SUB[d]));
 }).join(' + ');
+
+// ---- what the pieces of the world are called (names.js)
+const names = createNames({ formulaSaid: (elements) => pretty(formulaOf(elements)) });
+
+// The pieces of a scene as its reading of fragments has them: for each the ids and the
+// elements of its atoms, in the order of the fragments.
+function piecesOf(molecule, reading) {
+  const ids = idsOf(molecule);
+  const pieces = Array.from({ length: reading.count }, () => ({ atoms: [], elements: [] }));
+  reading.fragmentOf.forEach((fragment, place) => {
+    pieces[fragment].atoms.push(ids[place]);
+    pieces[fragment].elements.push(molecule.elements[place]);
+  });
+  return pieces;
+}
+
+// The names of the pieces of a scene, by the numbers of its fragments: [{ short, full }].
+// They are worked out once for a scene and a reading, and again when a name is given.
+let namedFor = { molecule: null, fragmentOf: null, changes: -1, pieces: [], names: [] };
+function piecesNamed(molecule, reading) {
+  const isTheSame = namedFor.molecule?.elements === molecule.elements && namedFor.molecule?.ids === molecule.ids
+    && namedFor.fragmentOf === reading.fragmentOf && namedFor.changes === names.changes();
+  if (!isTheSame) {
+    const pieces = piecesOf(molecule, reading);
+    namedFor = { molecule, fragmentOf: reading.fragmentOf, changes: names.changes(), pieces, names: names.of(pieces) };
+  }
+  return namedFor;
+}
 
 // The fragments the scene is in now: { fragmentOf: for every atom the number of its fragment,
 // count }. In a run the engine says, with the frame that is on the screen. With no run the
@@ -216,10 +249,14 @@ function showLegendOfTwo(reading) {
   }
 }
 
-const SEVERAL_HINT = 'More than one molecule: with the Carry tool, drag any nucleus to move the molecule it is in now (with Shift, to rotate it). While the dynamics runs, it stops until you let go.';
+const SEVERAL_HINT = 'More than one molecule: select an atom in each (click one, Shift-click the other) to set how far apart and how turned they are, and “Do…” for what else can be done. Or carry a molecule with the Carry tool.';
 // What the line of the scene says when nothing else is to be said. What a ready-made
 // experiment is about is in the "Experiment" tab of the left panel.
+const EMPTY_HINT = 'The world is empty. Press its name at the top left, choose a molecule and “Add to world”.';
+// Whether the world of the page has no atom in it: everything was taken out.
+const worldIsEmpty = () => Boolean(state.md) && state.molecule.elements.length === 0;
 const sceneNote = () => {
+  if (worldIsEmpty()) return EMPTY_HINT;
   if (fragmentsNow().count < 2) return state.molecule.note || '';
   return SEVERAL_HINT;
 };
@@ -333,11 +370,27 @@ async function recompute() {
   dirty = true;
   setCut({}); // the cut stays inside the disc of the new scene
   cutPanel.refresh();
-  // The engine's world of the scene, standing at time zero (run.js).
-  if (!state.md) run.start();
+  // The engine's world of the scene, standing at time zero (run.js). The molecules it
+  // begins with are known by the names the library has for them.
+  if (!state.md) {
+    run.start();
+    nameTheMoleculesOfTheScene();
+  }
   refreshMd();
   askPicturesForWhatIsShown();
   resolveReady();
+}
+
+// A world has begun from molecules of the library: their atoms are remembered under their
+// names. The first molecule has the first atoms of the scene, the second the rest.
+function nameTheMoleculesOfTheScene() {
+  names.clear();
+  const ids = idsOf(state.molecule);
+  const first = library.find((m) => m.key === state.mol);
+  const second = library.find((m) => m.key === state.second);
+  if (!first) return;
+  names.register(first.name, ids.slice(0, first.elements.length));
+  if (second) names.register(second.name, ids.slice(first.elements.length));
 }
 
 // the same scene with the nuclei somewhere else (dynamics, or moved by hand): orbitals keep
@@ -352,6 +405,15 @@ function showMoved(positions, res) {
     return;
   }
   drawShown(before);
+  if (fitWhenShown) {
+    fitWhenShown = false;
+    // as far as a scene of these nuclei is looked at from when it is loaded
+    let farthest = 0;
+    for (let place = 0; place < positions.length; place += 3) {
+      farthest = Math.max(farthest, Math.hypot(positions[place], positions[place + 1], positions[place + 2]));
+    }
+    view.camera.distance = Math.max(view.camera.distance, 2.3 * (farthest + 2.6));
+  }
   window.chemsim?.onShown?.(); // lets the checks look at every frame
 }
 
@@ -406,8 +468,9 @@ async function recomputeMoved(positions) {
 }
 
 // the summary over the panels (ui/info.js), for the world as it is now
-const compositionNow = () => pretty(composition(state.molecule, fragmentsNow()));
-const compositionShown = () => pretty(composition(shownMolecule(), fragmentsShown()));
+// (a world, or a moment of it, with no atoms has "nothing" in it)
+const compositionNow = () => pretty(composition(state.molecule, fragmentsNow())) || 'nothing';
+const compositionShown = () => pretty(composition(shownMolecule(), fragmentsShown())) || 'nothing';
 // Writes a text into an element only when it has changed: these are written with every frame.
 function setText(element, text) {
   if (element.textContent !== text) {
@@ -418,9 +481,9 @@ function setText(element, text) {
 // ---- the journal (journal.js): what was done to the world, what the world did, the notes
 const journal = createJournal();
 
-// What the journal calls the atoms an action names: an id, a list of ids, or a selector
-// of the engine. A piece is called by its formula, as everywhere on the page; it is read in
-// the scene as it is when the action arrives.
+// What the page calls the atoms an action names: an id, a list of ids, a selector of the
+// engine, or a list of selectors. A piece is called by its short name (names.js); it is read
+// in the scene as it is when it is asked about.
 function nameInJournal(what) {
   const scene = state.molecule;
   const ids = scene ? idsOf(scene) : [];
@@ -434,13 +497,19 @@ function nameInJournal(what) {
   if (isListOfIds) {
     if (what.length === 1) return what[0];
     if (what.length === 2) return `${what[0]} and ${what[1]}`;
+    // the atoms of a whole piece are the piece
+    const named = scene ? piecesNamed(scene, fragmentsNow()) : null;
+    const asText = [...what].sort().join(' ');
+    const piece = named ? named.pieces.findIndex((one) => [...one.atoms].sort().join(' ') === asText) : -1;
+    if (piece >= 0) return named.names[piece].short;
     return pretty(formulaOf(what.map(elementOf)));
   }
+  if (Array.isArray(what)) return what.map(nameInJournal).join(' and ');
   const wholePieceOf = what?.fragment_of;
   if (typeof wholePieceOf === 'string' && what.element === undefined && ids.includes(wholePieceOf)) {
     const reading = fragmentsNow();
     const piece = reading.fragmentOf[ids.indexOf(wholePieceOf)];
-    return pretty(formulaOf(scene.elements.filter((_, place) => reading.fragmentOf[place] === piece)));
+    return piecesNamed(scene, reading).names[piece].short;
   }
   if (what?.all !== undefined) return 'all atoms';
   return said(what);
@@ -667,8 +736,7 @@ function showLevels(isAnother = false) {
   const also = pictureAlso();
   let pieceName = '';
   if (found.kind === 'piece') {
-    const inThePiece = molecule.elements.filter((_, atom) => found.places.includes(atom));
-    pieceName = pretty(formulaOf(inThePiece));
+    pieceName = piecesNamed(molecule, reading).names[reading.fragmentOf[found.places[0]]].short;
   }
 
   const levelsShown = Array.from(res.eps, (energy, place) => ({ energy: energy * HARTREE_EV, electrons: res.occ[place] }));
@@ -705,6 +773,18 @@ function showLevels(isAnother = false) {
 // The rings drawn around the selected atoms: [{ place, role }] (ui/scene-marks.js). Worked
 // out when the selection or the scene changes, drawn with every frame.
 let ringsShown = [];
+// The thin rings around the atoms of what the pointer is on in a list (pointAt).
+let ringsPointed = [];
+// The rows of the "Do…" list as they are now (showWhatCanBeDone), and what they were made for.
+let rowsToDo = [];
+let rowsMadeFor = '';
+// The actions of the engine as the page has read them from its description (learnActions).
+let actionsKnown = [];
+// The slider of the arrangement that is held, or null (slide).
+let sliding = null;
+// The camera backs off to hold the whole scene when its next picture is shown: a molecule
+// was added.
+let fitWhenShown = false;
 
 // When the bond between two atoms last formed and last broke, up to a time, by the events
 // of the film: { formedAt, brokeAt }, each fs or null.
@@ -736,8 +816,9 @@ function sceneAsRead() {
     bonds: bondsShown(),
     chargeOf: (place) => (res?.charges ? res.charges[place] : null),
     orderOf: (first, second) => (res?.bondOrders ? res.bondOrders[first * atomCount + second] : null),
-    // the name of the piece a place is in: its formula
-    pieceOf: (place) => pretty(formulaOf(molecule.elements.filter((_, other) => reading.fragmentOf[other] === reading.fragmentOf[place]))),
+    // the names of the piece a place is in (names.js): the short one, and the full one
+    pieceOf: (place) => piecesNamed(molecule, reading).names[reading.fragmentOf[place]].short,
+    fullNameOf: (place) => piecesNamed(molecule, reading).names[reading.fragmentOf[place]].full,
   };
 }
 
@@ -752,7 +833,15 @@ function describeSelected(scene, found) {
       const ofAtom = scene.chargeOf(place);
       charge = ofAtom === null || charge === null ? null : charge + ofAtom;
     }
-    return { kind: 'piece', name: scene.pieceOf(found.places[0]), atomCount: found.places.length, charge };
+    return {
+      kind: 'piece',
+      name: scene.pieceOf(found.places[0]),
+      fullName: scene.fullNameOf(found.places[0]),
+      label: names.labelOf(found.places.map((place) => ids[place])),
+      atomCount: found.places.length,
+      charge,
+      canRename: found.places.length > 1,
+    };
   }
   if (found.kind === 'atom') {
     const place = found.places[0];
@@ -772,10 +861,13 @@ function describeSelected(scene, found) {
   const lookedAt = past ? past.moment.time : (md ? md.time : 0);
   const history = historyOfBond(ids[first], ids[second], lookedAt);
   const sameFragment = scene.reading.fragmentOf[first] === scene.reading.fragmentOf[second];
+  // Two atoms in two molecules: the molecules are arranged with the sliders, at now.
+  const canArrange = !sameFragment && !past && Boolean(md);
   return {
     kind: 'pair',
     names: [ids[first], ids[second]],
     distance,
+    arrange: canArrange ? { moved: scene.pieceOf(second) } : null,
     bond: {
       bonded,
       since: bonded ? history.formedAt : null,
@@ -796,7 +888,7 @@ function describeWorld(scene, found) {
     ids.forEach((id, place) => {
       if (reading.fragmentOf[place] === fragment) atoms.push({ id, charge: scene.chargeOf(place) });
     });
-    if (atoms.length) pieces.push({ name: scene.pieceOf(ids.indexOf(atoms[0].id)), atoms });
+    if (atoms.length) pieces.push({ name: scene.fullNameOf(ids.indexOf(atoms[0].id)), atoms });
   }
   return {
     pieces,
@@ -817,12 +909,14 @@ function showSelection() {
     ringsShown = [];
     selectedBlock.show({ kind: 'none' });
     worldTree.show(null);
+    showWhatCanBeDone();
     return;
   }
   const scene = sceneAsRead();
   const found = inScene(view.selection, scene.ids, scene.reading.fragmentOf);
   ringsShown = found.places.map((place, index) => ({ place, role: found.kind === 'pair' && index === 1 ? 'second' : 'first' }));
   selectedBlock.show(describeSelected(scene, found));
+  showWhatCanBeDone();
   // The tree is made only while it is in sight.
   if (layout.left.shows('world')) worldTree.show(describeWorld(scene, found));
   dirty = true;
@@ -879,6 +973,9 @@ function lockTheWorld(isLocked) {
   $('past-banner').hidden = !isLocked;
   // The line of the scene gives way to the line of the past, unless it tells of an error.
   $('stage').classList.toggle('looking-back', isLocked);
+  // An action that was about to be done was about to be done at now.
+  if (isLocked) actionCard.close();
+  showWhatCanBeDone();
   // "Reset" is also off while there is no run (ui/dynamics.js).
   if (!isLocked) refreshMd();
 }
@@ -960,6 +1057,13 @@ async function lookAt(number, again = false, byThePlay = false) {
   drawChart();
 
   const { molecule, origin } = sceneOfMoment(moment);
+  // A moment at which the world had no atoms has no electrons to compute.
+  if (!molecule.elements.length) {
+    fixedStatusOfThePast();
+    past.drawn = { moment, molecule, result: null, origin };
+    drawNothing();
+    return;
+  }
   // The electrons of the moment, from the moment alone and with the calculator it had: the
   // same calculation as when it was now.
   const res = await engine.compute({
@@ -980,6 +1084,16 @@ async function lookAt(number, again = false, byThePlay = false) {
   const before = shownResult();
   past.drawn = { moment, molecule, result: res, origin };
   drawShown(before, true);
+}
+
+// What is on the screen has no atoms: the picture is empty, and so is everything that
+// speaks of atoms and electrons.
+function drawNothing() {
+  showLegendOfTwo({ count: 0 });
+  buildLabels();
+  showLevels(true);
+  buildInfo();
+  dirty = true;
 }
 
 // An error of a moment that could not be computed goes away with the next that can.
@@ -1081,7 +1195,9 @@ function takeFilm(message) {
   if (message.anew) {
     film.clear();
     plotted = { from: 0, atoms: null, head: null };
-    forgetTheJournal();
+    // Of a world started again from zero the journal keeps what it has of time zero.
+    if (message.again) backToZeroInTheJournal();
+    else forgetTheJournal();
     forgetThePast();
   }
   // (the last moment may be taken the place of: it is looked into again)
@@ -1219,6 +1335,13 @@ function forgetTheJournal() {
   closeNote();
 }
 
+// The world is back at time zero ("Reset"): the journal with it.
+function backToZeroInTheJournal() {
+  journal.backToZero();
+  journalList.forget();
+  closeNote();
+}
+
 // The plot of the energies is drawn from the film: of the moments since the atoms of the
 // world last changed (the energy of other atoms is another energy), with a line at the
 // moment that is looked at.
@@ -1325,7 +1448,12 @@ function placeLabels(camera) {
     sceneMarks.draw({ at: (place) => points[place], rings: [], bonds: null });
     return;
   }
-  sceneMarks.draw({ at: (place) => points[place], rings: ringsShown, bonds: view.skeleton ? bondsShown() : null });
+  sceneMarks.draw({
+    at: (place) => points[place],
+    rings: [...ringsShown, ...ringsPointed],
+    bonds: view.skeleton ? bondsShown() : null,
+    gap: gapOfTheCarried(),
+  });
 }
 
 function resize() {
@@ -1428,7 +1556,8 @@ function frame(ts) {
   const wob = swayAllowed();
   // frames that follow one another: the wobble, the view being turned by hand, the editor at work
   const live = wob || (dirty && (hands.drag || edit.active));
-  if ((state.result || edit.active) && (dirty || wob)) {
+  // (a world with nothing in it is drawn too: as nothing)
+  if ((state.result || edit.active || worldIsEmpty()) && (dirty || wob)) {
     // if continuous rendering is too slow (under some 28 frames a second), lower the resolution
     if (live && last) { slow = ts - last > 36 ? slow + 1 : 0; if (slow > 6 && scale > 0.55) { scale *= 0.8; slow = 0; resize(); } }
     last = live ? ts : 0;
@@ -1446,8 +1575,10 @@ function frame(ts) {
     overlay = false;
   } else {
     last = 0;
-    // the editor's skeleton alone (the cursor moved over an atom): the cloud is not redrawn for that
+    // what is drawn over the picture alone (the editor's skeleton when the cursor moved over
+    // an atom, the rings of what the pointer is on in a list): the cloud is not redrawn for that
     if (overlay && edit.active) edit.draw(shownCamera);
+    else if (overlay && shownResult()) placeLabels(shownCamera);
     overlay = false;
   }
   requestAnimationFrame(frame);
@@ -1476,8 +1607,16 @@ const leaveExperiment = () => {
   $('experiment').value = '';
   experimentTab.show(null);
 };
-$('mol').addEventListener('change', (e) => { state.mol = e.target.value; params.delete('orb'); leaveExperiment(); run.stop(); recompute(); });
-$('mol2').addEventListener('change', (e) => { state.second = e.target.value; params.delete('orb'); leaveExperiment(); run.stop(); recompute(); });
+// The list of molecules only chooses one: "New world" and "Add to world" bring it in
+// (newWorld and addToWorld, below).
+$('world-new').addEventListener('click', () => {
+  layout.popovers.close();
+  newWorld($('mol').value);
+});
+$('world-add').addEventListener('click', () => {
+  layout.popovers.close();
+  addToWorld($('mol').value);
+});
 // an experiment sets the molecules and everything the run needs
 function startExperiment(key) {
   const e = EXPERIMENTS.find((x) => x.key === key);
@@ -1490,7 +1629,7 @@ function startExperiment(key) {
   // an experiment that is done by hand starts with the tool for it
   setView({ tool: e.pull ? 'carry' : 'look' });
   state.mol = e.first; state.second = e.second || '';
-  $('mol').value = state.mol; $('mol2').value = state.second;
+  $('mol').value = state.mol;
   Object.assign(state.settings, { temperature: e.temperature ?? 300, etemp: e.etemp ?? 300, solvent: e.solvent ?? null, speed: e.speed ?? 60, thermostat: true });
   freshScene = true; // the scene's (or the experiment's) number of unpaired electrons is taken afresh
   params.delete('orb');
@@ -1505,7 +1644,7 @@ const run = createRun({
   state, view, engine, setStatus, sceneNote, pretty,
   seed: params.has('seed') ? +params.get('seed') : undefined,
   planeRadius: () => renderer.scene.planeRadius,
-  holding: () => hands.drag?.mode === 'move' || hands.drag?.mode === 'turn',
+  holding: () => hands.drag?.mode === 'move' || hands.drag?.mode === 'turn' || sliding !== null,
   redraw: () => { dirty = true; },
   runChanged: () => refreshMd(),
   chart: () => drawChart(),
@@ -1516,6 +1655,13 @@ const run = createRun({
   atomsChanged() {
     agent.atomsRenumbered();
     hands.drop();
+    sliding = null;
+    // what the pictures were asked to have named the atoms there were
+    alsoAsked = '';
+    // the line of the scene speaks of what is in it now
+    if (!statusEl.classList.contains('error')) setStatus(sceneNote());
+    // no picture comes of a world with nothing in it: what was drawn of the atoms goes now
+    if (worldIsEmpty()) drawNothing();
     buildLabels();
     showLegendOfTwo(fragmentsNow());
   },
@@ -1529,6 +1675,7 @@ const run = createRun({
     agent.releaseCamera(true);
   },
   recompute: () => recompute(),
+  startAgain: () => startAgain(),
   recomputeAt: (positions) => recomputeMoved(positions),
   pictureAlso: () => pictureAlso(),
 });
@@ -1613,8 +1760,19 @@ const journalList = createJournalList($('tab-journal'), {
   removeNote: (id) => removeNote(id),
 });
 const experimentTab = createExperimentTab($('tab-experiment'));
-const selectedBlock = createSelected($('selected'), { clear: () => setView({ selection: null }) });
-const worldTree = createWorldTree($('world-tree'), { atom: selectAtom, piece: selectPiece, pair: selectPair });
+const selectedBlock = createSelected($('selected'), {
+  clear: () => setView({ selection: null }),
+  slide: (which, value, from) => slide(which, value, from),
+  letGo: () => letGoOfSlider(),
+  rename: (label) => renameSelected(label),
+  point: (isOn) => pointAt(isOn ? atomsSelected() : null),
+});
+const doList = createDoList(selectedBlock.doButton, selectedBlock.doMenu, {
+  choose: (index) => chooseToDo(index),
+  point: (atoms) => pointAt(atoms),
+});
+const actionCard = createActionCard($('action-card'));
+const worldTree = createWorldTree($('world-tree'), { atom: selectAtom, piece: selectPiece, pair: selectPair, point: (atoms) => pointAt(atoms) });
 const sceneMarks = createSceneMarks($('marks'));
 const tools = createTools($('tools'), { view, set: setView, onView });
 const info = createInfo($('info'));
@@ -1715,7 +1873,7 @@ function showSkeleton(scene) {
   dirty = true;
 }
 
-const EDIT_LOCKS = '#scene-popover .field, #edit-open, #edit-new, #find-open, #time-buttons, #note-write, #run-settings, #cut-panel';
+const EDIT_LOCKS = '#scene-popover .field, #world-new, #world-add, #edit-open, #edit-new, #find-open, #time-buttons, #note-write, #run-settings, #cut-panel';
 const edit = createEditMode({
   state, canvas, engine, setStatus, turnView,
   show: showEdited,
@@ -1748,7 +1906,7 @@ const edit = createEditMode({
     if (key) { state.mol = key; state.second = ''; }
     if (!library.some((m) => m.key === state.mol)) state.mol = library[0].key;
     if (!library.some((m) => m.key === state.second)) state.second = '';
-    $('mol').value = state.mol; $('mol2').value = state.second;
+    $('mol').value = state.mol;
     params.delete('orb');
     // the controls come back once the scene they work on is there
     const unlock = () => { for (const el of document.querySelectorAll(EDIT_LOCKS)) el.inert = false; };
@@ -1761,13 +1919,463 @@ const edit = createEditMode({
   },
   removeMolecule(key) {
     library = library.filter((m) => m.key !== key);
-    for (const select of [$('mol'), $('mol2')]) {
-      const o = [...select.options].find((x) => x.value === key), group = o?.parentElement;
-      o?.remove();
-      if (group?.tagName === 'OPTGROUP' && !group.children.length) group.remove();
-    }
+    const o = [...$('mol').options].find((x) => x.value === key), group = o?.parentElement;
+    o?.remove();
+    if (group?.tagName === 'OPTGROUP' && !group.children.length) group.remove();
   },
 });
+
+// ---- what the person does to the world
+// A molecule of the library begins a new world, or is added to the one there is. What is
+// selected can be acted on: "Do…" in the "Selected" block lists the actions of the engine
+// that take it, and one card asks for the numbers of the action that was chosen. The list
+// and the card are made from the engine's own description of its actions (actions.js); the
+// words are in action-words.js. Three things the page does with its own hands, because no
+// form can ask for them: the two sliders of two selected atoms, and "Bring face to face".
+
+// An action that moves atoms is shown as a movement that takes this long, ms.
+const GLIDE_MS = 250;
+
+// Reads the engine's description of its actions, once.
+async function learnActions() {
+  const listed = (await engine.call(null, 'describe', {})).reply;
+  const described = (await engine.call(null, 'describe', { names: listed.names.actions })).reply;
+  actionsKnown = actionsRead(described);
+}
+
+// An action of the person, as the engine reads it. Answers { reply, followed }: what the
+// engine answered (a refusal has `error`, in its words) and what the page took over.
+async function actAsThePerson(action, glideMs = 0) {
+  if (past) return { reply: { error: NOW_ONLY }, followed: null };
+  const { reply, followed } = await run.act(action, glideMs);
+  if (reply.error) return { reply, followed };
+  if (statusEl.classList.contains('error')) setStatus(sceneNote());
+  // A molecule that came under a name is known by it.
+  const nameItCameWith = typeof action.molecule === 'string' ? action.molecule : action.molecule?.name;
+  if (followed?.added && nameItCameWith) names.register(nameItCameWith, followed.added);
+  return { reply, followed };
+}
+
+// The same, answering what the engine answered.
+async function doAction(action, glideMs = 0) {
+  return (await actAsThePerson(action, glideMs)).reply;
+}
+
+// The ids of the atoms that are selected: of a piece, all its atoms.
+function atomsSelected() {
+  const molecule = shownMolecule();
+  if (!molecule) return [];
+  const ids = idsOf(molecule);
+  const found = inScene(view.selection, ids, fragmentsShown().fragmentOf);
+  return found.places.map((place) => ids[place]);
+}
+
+// What is selected, as the actions take it (actions.js): the pieces that have selected
+// atoms in them, and the selected atoms that are not a whole piece. Of two atoms the one
+// selected second comes first: its molecule is the one that is moved.
+function subjectsSelected() {
+  const scene = state.molecule;
+  const ids = idsOf(scene);
+  const reading = fragmentsNow();
+  const found = inScene(view.selection, ids, reading.fragmentOf);
+  if (found.kind === 'none' || found.kind === 'missing') return { pieces: [], atoms: [] };
+  const atomsOfThePieceAt = (place) => ids.filter((_, other) => reading.fragmentOf[other] === reading.fragmentOf[place]);
+  const pieceAt = (place) => ({ selector: { fragment_of: ids[place] }, atoms: atomsOfThePieceAt(place) });
+  if (found.kind === 'piece') {
+    return { pieces: [pieceAt(ids.indexOf(view.selection.pieceOf))], atoms: [] };
+  }
+  const places = [...found.places].reverse();
+  const pieces = [];
+  const atoms = [];
+  for (const place of places) {
+    const isInAPieceTaken = pieces.some((piece) => piece.atoms.includes(ids[place]));
+    if (!isInAPieceTaken) pieces.push(pieceAt(place));
+    if (atomsOfThePieceAt(place).length > 1) atoms.push({ selector: ids[place], atoms: [ids[place]] });
+  }
+  return { pieces, atoms };
+}
+
+// What the page calls a subject of an action.
+function subjectSaid(subject) {
+  return subject.selector === null ? 'all atoms' : nameInJournal(subject.selector);
+}
+
+// Writes the "Do…" list for what is selected now. Called whenever the selection is shown:
+// the list is made again only when it would differ.
+function showWhatCanBeDone() {
+  // (nor is anything done to a world with nothing in it: a molecule is added first)
+  if (edit.active || !state.md || !state.result) {
+    rowsToDo = [];
+    rowsMadeFor = '';
+    doList.show([]);
+    return;
+  }
+  if (past) {
+    rowsToDo = [];
+    rowsMadeFor = '';
+    doList.show([], NOW_ONLY);
+    return;
+  }
+  const selected = subjectsSelected();
+  const madeFor = JSON.stringify([selected, view.selection, names.changes(), actionsKnown.length]);
+  if (madeFor === rowsMadeFor) return;
+  rowsMadeFor = madeFor;
+
+  const rows = [];
+  const twoAtoms = view.selection?.atoms?.length === 2 ? view.selection.atoms : null;
+  if (twoAtoms && selected.pieces.length === 2) {
+    rows.push({
+      text: 'Bring face to face',
+      doneTo: 'both',
+      hint: `Turns the two molecules so that ${twoAtoms[0]} and ${twoAtoms[1]} face each other`,
+      atoms: selected.pieces.flatMap((piece) => piece.atoms),
+      take: () => faceToFace(twoAtoms[0], twoAtoms[1]),
+    });
+  }
+  for (const offer of inTheOrderOfTheList(offersFor(actionsKnown, selected, ONE_AT_A_TIME))) {
+    const asksFirst = offer.values.length > 0 || offer.takes.some((take) => take.choices.length > 1);
+    rows.push({
+      text: `${labelOfAction(offer.action.name)}${asksFirst ? '…' : ''}`,
+      doneTo: doneTo(offer, subjectSaid),
+      hint: offer.action.about,
+      atoms: offer.takes.flatMap((take) => take.choices[take.chosen].atoms),
+      take: () => (asksFirst ? openCard(offer) : doAction(writtenBare(offer, offer.takes.map((take) => take.chosen)), GLIDE_MS)),
+    });
+  }
+  rowsToDo = rows;
+  doList.show(rows);
+}
+
+// The person took a row of the list.
+function chooseToDo(index) {
+  return rowsToDo[index]?.take();
+}
+
+// The temperature thermal things are measured by: that of the thermostat, or room
+// temperature where it is set to nothing.
+const temperatureOfTheWorld = () => (state.settings.temperature > 0 ? state.settings.temperature : 300);
+
+// What the fields of a card have before the person writes: the values of the engine's own
+// example, and what the page knows better. The temperature is the world's; a seed is a new
+// one; a push is as hard as a thermal collision; what leaves the world takes the charge
+// and the spin the engine reads on it.
+async function firstValuesOf(offer, chosen, seed) {
+  const texts = valuesOfExample(offer);
+  const name = offer.action.name;
+  const field = (fieldName) => offer.values.find((one) => one.name === fieldName);
+  if (field('temperature')) texts.temperature = String(temperatureOfTheWorld());
+  if (field('seed')) texts.seed = String(seed);
+  if (name === 'push' && field('energy') && unitOf(offer, field('energy')) === 'kcal_mol') {
+    texts.energy = thermalEnergy(temperatureOfTheWorld()).toFixed(1);
+  }
+  if (name === 'shake' && field('duration') && unitOf(offer, field('duration')) === 'fs') {
+    texts.duration = '200';
+  }
+  if (name === 'remove' && state.md) {
+    const leaving = offer.takes[0].choices[chosen[0]].selector;
+    const answer = await engine.call(state.md.session, 'query', { ask: { query: 'part', of: leaving } }, { by: 'person' });
+    const part = answer.reply.answer;
+    if (part && field('charge')) texts.charge = String(part.charge);
+    if (part && field('unpaired')) texts.unpaired = String(part.unpaired);
+  }
+  return texts;
+}
+
+// What a card says under its fields.
+function hintsOf(offer, texts) {
+  const hints = {};
+  if (offer.action.name === 'push' && texts.energy !== undefined) {
+    const energy = Number(texts.energy.trim().replace(',', '.'));
+    const isANumber = texts.energy.trim() !== '' && Number.isFinite(energy);
+    hints.energy = collisionSaid(isANumber ? energy : null, temperatureOfTheWorld());
+  }
+  return hints;
+}
+
+// The card of an action: what it will be done to, its numbers, "Do" and "Cancel".
+function openCard(offer) {
+  const name = offer.action.name;
+  const seed = (Math.random() * 2 ** 31) | 0;
+  // (two fields that take from the same subjects share one list of names: the card tells
+  // by it that they must not take the same one)
+  const namesOfChoices = new Map();
+  for (const take of offer.takes) {
+    if (!namesOfChoices.has(take.choices)) namesOfChoices.set(take.choices, take.choices.map(subjectSaid));
+  }
+  actionCard.open({
+    when: timeText(state.md.time),
+    takes: offer.takes.map((take) => ({
+      label: labelOfField(name, take.field.name),
+      names: namesOfChoices.get(take.choices),
+      chosen: take.chosen,
+    })),
+    fields: offer.values.map((field) => ({
+      name: field.name,
+      label: labelOfField(name, field.name),
+      about: field.about,
+      unit: field.kind === 'amount' ? unitSaid(unitOf(offer, field)) : '',
+      kind: field.kind,
+      optional: !field.required,
+    })),
+    title: (chosen) => titleOf(writtenBare(offer, chosen), nameInJournal),
+    first: (chosen) => firstValuesOf(offer, chosen, seed),
+    hints: (chosen, texts) => hintsOf(offer, texts),
+    point: (chosen) => pointAt(offer.takes.flatMap((take, index) => take.choices[chosen[index]].atoms)),
+    async do(chosen, texts) {
+      const asked = written(offer, chosen, texts);
+      if (asked.problem) {
+        const label = labelOfField(name, asked.problem.field.name);
+        return { field: asked.problem.field.name, text: `${label} ${asked.problem.why}` };
+      }
+      const reply = await doAction(asked.action, GLIDE_MS);
+      return reply.error ? { field: null, text: reply.error } : null;
+    },
+    closed: () => pointAt(null),
+  });
+}
+
+// The axis a molecule faces another with at one of its atoms, as the engine reads axes:
+// the lone pair of the atom; or, where it has none, the normal of its molecule if that is
+// flat; or the line from the middle of the molecule to the atom. null: the atom has no
+// side to face with (it sits in the middle of a molecule that is not flat, or is alone).
+async function axisToFaceWith(atom) {
+  const candidates = [
+    { lone_pair_of: atom },
+    { normal_of: { fragment_of: atom } },
+    { from: { fragment_of: atom }, to: atom },
+  ];
+  for (const axis of candidates) {
+    const answer = await engine.call(state.md.session, 'query', { ask: { query: 'axis_direction', axis } }, { by: 'person' });
+    if (!answer.reply.error) return axis;
+  }
+  return null;
+}
+
+// "Bring face to face": each of the two molecules is turned so that its selected atom
+// faces the selected atom of the other. Two actions of the engine, one for each.
+async function faceToFace(first, second) {
+  let turned = 0;
+  for (const [atom, other] of [[second, first], [first, second]]) {
+    const axis = await axisToFaceWith(atom);
+    if (!axis) continue;
+    const reply = await doAction({ action: 'orient', what: { fragment_of: atom }, axis, toward: other }, GLIDE_MS);
+    if (reply.error) {
+      setStatus(reply.error, true);
+      return;
+    }
+    turned += 1;
+  }
+  if (!turned) setStatus(`Neither ${first} nor ${second} has a side to face with.`, true);
+}
+
+// "New world": the world is this molecule alone, at time zero.
+function newWorld(key) {
+  if (past || edit.active || !library.some((m) => m.key === key)) return undefined;
+  state.mol = key;
+  state.second = '';
+  $('mol').value = key;
+  params.delete('orb');
+  leaveExperiment();
+  run.stop();
+  return recompute();
+}
+
+// "Add to world": the molecule comes into the world as it is now. It stands beside what is
+// there, at the right of the picture as it is looked at, far enough to touch nothing. Its
+// unpaired electrons join those of the world as two molecules of a new scene would.
+// Answers what the engine answered.
+async function addToWorld(key) {
+  const entry = library.find((m) => m.key === key);
+  const md = state.md;
+  if (!entry || !md || past || edit.active) return { error: 'there is no world at now to add to' };
+  const own = aboutItsMiddle(entry.bohr);
+  const middle = placeBeside(state.molecule, own, cameraBasis(view.camera).rt);
+  // (the scene is drawn about the point the view looks at: the world has its own origin)
+  const center = middle.map((part, axis) => part + md.origin[axis]);
+  const positions = [];
+  for (let atom = 0; atom < entry.elements.length; atom += 1) {
+    positions.push([0, 1, 2].map((axis) => own[3 * atom + axis] * BOHR_ANGSTROM));
+  }
+  const molecule = { charge: entry.charge || 0, elements: [...entry.elements], positions: { unit: 'A', amount: positions }, name: entry.name };
+  const unpairedBefore = state.unpaired;
+  const { reply, followed } = await actAsThePerson({ action: 'add', molecule, center: { unit: 'bohr', amount: center } });
+  if (reply.error) {
+    setStatus(reply.error, true);
+    return reply;
+  }
+  fitWhenShown = true;
+  const unpairedWanted = unpairedTogether(unpairedBefore, unpairedOf(entry));
+  if (followed && followed.unpaired !== unpairedWanted) {
+    const spin = await doAction({ action: 'set', world_unpaired: unpairedWanted });
+    if (spin.error) setStatus(spin.error, true);
+  }
+  return reply;
+}
+
+// "Reset": the world from time zero again, as it was set up there. Where the engine cannot
+// do its journal again, the scene of the library is started from the beginning.
+async function startAgain() {
+  if (past) return;
+  actionCard.close();
+  if (!state.md) {
+    await recompute();
+    return;
+  }
+  const reply = await run.again();
+  if (reply.error) {
+    run.stop();
+    await recompute();
+    return;
+  }
+  // An agent that waited for its run waits no more, and the view looks at the middle of
+  // the scene again.
+  agent.wake(null);
+  agent.releaseCamera(true);
+  setStatus(sceneNote());
+  showTopBar();
+}
+
+// ---- the two sliders of two selected atoms that are in two molecules: "Distance" and
+// "Twist". They move the molecule of the atom selected second: along the line between the
+// two atoms, and about it. While a slider is held the page moves the molecule by itself, as
+// it does one carried by the pointer (run.js, hold); the world hears of it once, when the
+// slider is let go: a `place` for the distance, a `rotate` for the twist.
+//   which     'distance' or 'twist'
+//   scene     the scene as it was when the slider was taken
+//   first, second   the places of the two atoms
+//   member    whether an atom is of the molecule that is moved
+//   from      the value the slider had then; value: the value the world has taken
+//   resume    time was going, and goes on when the slider is let go
+
+// The line from the first atom to the second in a scene: { unit, length (bohr) }.
+function lineBetween(scene, first, second) {
+  const p = scene.positions;
+  const line = [0, 1, 2].map((axis) => p[3 * second + axis] - p[3 * first + axis]);
+  const length = Math.hypot(...line);
+  return { unit: line.map((part) => part / length), length };
+}
+
+// The person moves a slider. value: angstrom for the distance, degrees for the twist; from:
+// the value it had when they took it. Answers whether the world took the value.
+function slide(which, value, from) {
+  if (past || !state.md) return false;
+  if (!sliding) {
+    const scene = state.molecule;
+    const reading = fragmentsNow();
+    const found = inScene(view.selection, idsOf(scene), reading.fragmentOf);
+    if (found.kind !== 'pair') return false;
+    const [first, second] = found.places;
+    const piece = reading.fragmentOf[second];
+    if (reading.fragmentOf[first] === piece) return false;
+    sliding = {
+      which,
+      scene: { elements: scene.elements, positions: scene.positions },
+      first,
+      second,
+      member: (atom) => reading.fragmentOf[atom] === piece,
+      from,
+      value: from,
+      resume: false,
+    };
+    holdSway();
+    // (as a molecule carried by the pointer: time stands while it is moved)
+    if (state.md.running) {
+      sliding.resume = true;
+      run.command('pause');
+    }
+  }
+  const { scene, first, second, member } = sliding;
+  const line = lineBetween(scene, first, second);
+  let moved;
+  if (sliding.which === 'distance') {
+    const further = value / BOHR_ANGSTROM - line.length;
+    moved = translated(scene, member, line.unit.map((part) => part * further));
+  } else {
+    const about = Array.from(scene.positions.subarray(3 * second, 3 * second + 3));
+    moved = turnedAbout(scene, member, about, line.unit, ((value - sliding.from) * Math.PI) / 180);
+  }
+  if (!run.hold(moved)) return false;
+  sliding.value = value;
+  return true;
+}
+
+// The slider is let go: the world is told what was done, and goes on if it was going.
+function letGoOfSlider() {
+  const slid = sliding;
+  sliding = null;
+  if (!slid) return;
+  letSwayGo();
+  const ids = idsOf(state.molecule);
+  const first = ids[slid.first];
+  const second = ids[slid.second];
+  let change = null;
+  if (slid.value !== slid.from && slid.which === 'distance') {
+    change = {
+      do: {
+        action: 'place',
+        what: { fragment_of: second },
+        anchor: second,
+        at: { from: first, distance: { unit: 'A', amount: slid.value } },
+        // the person sees how near they bring it, as with a molecule carried by the pointer
+        may_bond: true,
+      },
+    };
+  }
+  if (slid.value !== slid.from && slid.which === 'twist') {
+    const line = lineBetween(slid.scene, slid.first, slid.second);
+    const origin = state.md.origin;
+    const about = [0, 1, 2].map((axis) => slid.scene.positions[3 * slid.second + axis] + origin[axis]);
+    change = {
+      do: {
+        action: 'rotate',
+        atoms: ids.filter((_, atom) => slid.member(atom)),
+        center: { unit: 'bohr', amount: about },
+        axis: line.unit,
+        angle: { unit: 'rad', amount: ((slid.value - slid.from) * Math.PI) / 180 },
+      },
+    };
+  }
+  run.letGo(change);
+  if (slid.resume && state.md) run.command('run');
+  dirty = true;
+}
+
+// ---- names and what the pointer is on
+
+// The person gives the selected piece a name of their own.
+function renameSelected(label) {
+  const molecule = shownMolecule();
+  const ids = idsOf(molecule);
+  const found = inScene(view.selection, ids, fragmentsShown().fragmentOf);
+  if (found.kind !== 'piece') return;
+  names.rename(found.places.map((place) => ids[place]), label);
+  showSelection();
+  showLevels();
+}
+
+// The pointer is on something that stands for these atoms (a row of a list, the heading of
+// a piece): they get thin rings in the scene. null: it has left.
+function pointAt(atoms) {
+  const molecule = shownMolecule();
+  const ids = molecule ? idsOf(molecule) : [];
+  const rings = [];
+  for (const id of atoms ?? []) {
+    const place = ids.indexOf(id);
+    if (place >= 0) rings.push({ place, role: 'pointed' });
+  }
+  ringsPointed = rings;
+  overlay = true;
+}
+
+// While a molecule is carried or slid: the dashed line from it to the nearest atom of the
+// others, with the distance. null when nothing is held.
+function gapOfTheCarried() {
+  const member = hands.drag?.member ?? sliding?.member;
+  if (!member || past) return null;
+  const nearest = nearestAcross(state.molecule, member);
+  if (!nearest) return null;
+  return { from: nearest.from, to: nearest.to, text: `${fmt(nearest.distance * BOHR_ANGSTROM, 2)} Å` };
+}
 
 // ---- the canvas: the page's hands, the editor's tool (canvas-input.js), the wheel
 
@@ -1936,6 +2544,12 @@ const agent = createAgent({
   lookedAt: () => momentLookedAt(),
   levelDrawn: () => (shownResult() ? view.orbital : -1),
   nameOf: (what) => nameInJournal(what),
+  followWorld: (followed) => run.follow(followed),
+  // A molecule the agent added under a name: the page calls its atoms by it. A world the
+  // agent loaded has other atoms: the names of the world before are dropped.
+  moleculeCame: (name, atoms) => names.register(name, atoms),
+  worldReplaced: () => names.clear(),
+  worldIsEmpty: () => worldIsEmpty(),
   // A note of the agent: at the moment of the film nearest to a time, or at now.
   addNote(text, time) {
     const md = state.md;
@@ -1990,7 +2604,21 @@ window.chemsim = {
   composition: () => compositionNow(),
   // the fragments the scene is in now: { fragmentOf, count }
   fragments: () => fragmentsNow(),
-  md: { run: () => run.command('run'), pause: () => run.command('pause'), step: () => run.command('step'), reset: () => { run.stop(); return recompute(); }, setSpeed: (speed) => timeControls.set('speed', speed) },
+  // reset(): the "Reset" button, the world from time zero as it was set up; anew(): the
+  // scene of the library from the start, a new world.
+  md: { run: () => run.command('run'), pause: () => run.command('pause'), step: () => run.command('step'), reset: () => startAgain(), anew: () => { run.stop(); return recompute(); }, setSpeed: (speed) => timeControls.set('speed', speed) },
+  // What the person does to the world: newWorld(key) and addToWorld(key) with a molecule
+  // of the library; whatCanBeDone(): the rows of the "Do…" list now; chooseToDo(index):
+  // takes a row; doAction(action): an action as the engine reads it, as the person's;
+  // slide(which, value, from) and letGoOfSlider(): the sliders of two selected atoms.
+  newWorld,
+  addToWorld,
+  whatCanBeDone: () => rowsToDo.map((row) => ({ text: row.text, doneTo: row.doneTo })),
+  chooseToDo,
+  doAction,
+  slide,
+  letGoOfSlider,
+  names,
   // Field values on a flat cut (size x size, bottom row first) with the geometry needed to
   // recompute them elsewhere; null if the browser cannot read float pixels. field: 'psi',
   // 'rho', or 'esp' for the electrostatic potential as the shader sums it. at: where the cut
@@ -2054,6 +2682,7 @@ window.chemsim.webmcp = {
 };
 
 await loadLibrary();
+await learnActions();
 if (params.has('experiment')) await startExperiment(params.get('experiment')); // test hook
 else await recompute();
 if (params.get('md') === 'run') run.command('run'); // test hook

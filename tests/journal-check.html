@@ -150,10 +150,10 @@ try {
   $('md-temp').value = '300';
   $('md-temp').dispatchEvent(new appWindow.Event('change', { bubbles: true }));
   await until(() => rowWith('Thermostat 300 K'), 5000);
-  $('md-reset').click();
+  chemsim.md.anew();
   await until(() => journal.entries().length === 1 && state.md?.steps === 0 && state.result, 10000);
   await sleep(300);
-  note(`"Reset" starts another world, with a journal of its own: ${rowsShown().join(' | ')}`,
+  note(`a new world has a journal of its own: ${rowsShown().join(' | ')}`,
     rowsShown().join(' | ') === 'heading: 0.0 fs | by-page: Thermal velocities 300 K | looked at: 0.0 fs · now · not started' && marksShown().length === 0);
 
   // ---- what an agent does, and what the world does

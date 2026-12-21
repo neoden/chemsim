@@ -89,6 +89,14 @@ export function createJournal() {
     rearranged += 1;
   }
 
+  // The world is back at time zero as it was set up: what is listed of time zero holds,
+  // everything after it did not happen.
+  function backToZero() {
+    entries = entries.filter((entry) => entry.step === 0);
+    changes += 1;
+    rearranged += 1;
+  }
+
   // Puts an entry after everything that happened up to its time.
   function put(entry) {
     let place = entries.length;
@@ -141,6 +149,7 @@ export function createJournal() {
 
   return {
     clear,
+    backToZero,
     addAction,
     addEvent,
     addNote,

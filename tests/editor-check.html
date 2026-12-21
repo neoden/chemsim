@@ -155,7 +155,7 @@ try {
   await until(() => !ed.active && s.molecule?.key?.startsWith('my-') && !$('edit-open').inert);
   const key = s.mol, option = [...$('mol').options].find((o) => o.value === key);
   note(`“Done” leaves the editor with the molecule in the scene and in the list: “${option?.text}” under “${option?.parentElement.label}”`,
-    !ed.active && $('edit-bar').hidden && option?.text === 'my formaldehyde' && option.parentElement.label === 'My molecules' && $('mol').value === key && !$('time-buttons').inert && !$('run-settings').inert && [...$('mol2').options].some((o) => o.value === key));
+    !ed.active && $('edit-bar').hidden && option?.text === 'my formaldehyde' && option.parentElement.label === 'My molecules' && $('mol').value === key && !$('time-buttons').inert && !$('run-settings').inert);
   note('its centre is at the origin and the cloud is drawn', Math.hypot(...[0, 1, 2].map((i) => s.molecule.positions.filter((_, q) => q % 3 === i).reduce((x, y) => x + y, 0))) < 1e-4 && d.querySelectorAll('#skeleton circle').length === 0);
 
   // ---- after a reload it is still there and behaves as any molecule
@@ -164,7 +164,7 @@ try {
   note('after a reload the molecule is in the list and opens by its key', s.mol === key && c.composition() === 'H₂CO' && Math.abs(s.result.energy - lib.energy) < 2e-5);
   c.md.run();
   note('the dynamics runs on it', await until(() => s.md?.steps >= 30 || status().classList.contains('error'), 15000) && !status().classList.contains('error'));
-  await c.md.reset();
+  await c.md.anew();
 
   // ---- editing one's own molecule: XYZ in, a rename, and deleting
   $('edit-open').click();

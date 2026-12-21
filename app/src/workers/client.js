@@ -21,10 +21,14 @@
 //                           through onRelax.
 //   relaxMolecule(molecule) takes a molecule to its minimum without showing it. Resolves with
 //                           { positions, energy, converged, steps } or { error }.
-//   call(session, method, methodArguments, glideMs)
-//                           a method of the engine, called by an agent on the world of the
-//                           page. Resolves with { reply, page? }: what the engine answered,
-//                           and what the page takes over after an action.
+//   call(session, method, methodArguments, { glideMs, by })
+//                           a method of the engine, called on the world of the page: by an
+//                           agent, or with by: 'person' by the person through the page's
+//                           controls. Resolves with { reply, page? }: what the engine
+//                           answered, and what the page takes over after an action.
+//                           glideMs: an action that moves atoms is shown as a movement that
+//                           takes this long. The method 'again' is the page's own: the
+//                           world from time zero, as it was set up.
 export function createEngineClient() {
   const runWorker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
 
@@ -81,11 +85,11 @@ export function createEngineClient() {
       });
     },
 
-    call(session, method, methodArguments = {}, glideMs = 0) {
+    call(session, method, methodArguments = {}, { glideMs = 0, by = 'agent' } = {}) {
       const id = nextNumber();
       return new Promise((resolve) => {
         calls.set(id, resolve);
-        runWorker.postMessage({ type: 'api', id, session, method, arguments: methodArguments, glideMs });
+        runWorker.postMessage({ type: 'api', id, session, method, arguments: methodArguments, glideMs, by });
       });
     },
   };

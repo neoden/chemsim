@@ -549,6 +549,12 @@ export function createLevels(box, { select }) {
       made.button.hidden = true;
       made.as = '';
     }
+    // the scale is of the levels there were
+    axis.textContent = '';
+    marksWritten = '';
+    gapBand.hidden = true;
+    noteAbove.hidden = true;
+    noteBelow.hidden = true;
   }
 
   clear();

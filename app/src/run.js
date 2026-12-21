@@ -10,6 +10,7 @@
 import { composition, idsOf } from './scene.js';
 import { firstShown } from './orbitals.js';
 import { BOHR_ANGSTROM, NUMBERS, VALENCE } from '../engine/src/units.js';
+import { inBohr, inFemtoseconds, inKelvin } from './quantities.js';
 
 // page: state, view, engine; seed (of the run's random streams, or undefined for a new one);
 // setStatus(text, error), sceneNote() (what the status line says about the scene), pretty(formula);
@@ -20,6 +21,7 @@ import { BOHR_ANGSTROM, NUMBERS, VALENCE } from '../engine/src/units.js';
 // atoms of the scene were left out or added and are numbered anew), runStopped();
 // fragments() (the fragments the scene is in now: { fragmentOf, count });
 // recompute() (the scene from the start), recomputeAt(positions) (the scene, nuclei moved);
+// startAgain() (the person's "Reset": the world from time zero, as it was set up);
 // pictureAlso() (what the pictures of the frames have beside the orbitals: what is shown).
 export function createRun(page) {
   const { state, view, engine, setStatus, sceneNote, pretty } = page;
@@ -187,6 +189,10 @@ export function createRun(page) {
       const when = f.restarted.at.time.amount.toFixed(1);
       setStatus(`At ${when} fs the calculation of the electrons had gone over to another solution: the energy was ${off} kcal/mol from what the forces say. It was started again from scratch and the run goes on, but what ran just before this may be wrong.`, true);
     }
+    // A world that is back at time zero ("Reset") is looked at from where it was looked at
+    // there: the point the view looks at has followed the run since.
+    if (f.steps === 0 && md.steps > 0 && md.originAtZero) md.origin = [...md.originAtZero];
+    if (f.steps === 0) md.originAtZero = [...md.origin];
     if (f.positions) f.positions = viewOf(f.positions, f.steps > 0);
     // What fragments the atoms of this frame are in, as the engine reads them. It is taken
     // before the atoms of the scene change, so that the two never disagree on how many
@@ -214,7 +220,7 @@ export function createRun(page) {
   const controls = {
     toggle: () => command(state.md?.running ? 'pause' : 'run'),
     step: () => command('step'),
-    reset: () => { stop(); page.recompute(); },
+    reset: () => page.startAgain(),
     set(key, v) {
       state.settings[key] = v;
       page.runChanged();
@@ -257,6 +263,72 @@ export function createRun(page) {
     },
   };
 
+  // ---- what was done to the world through the engine's own methods (workers/client.js,
+  // call): by the person with the actions of the page, or by an agent
+
+  // The page follows what an action or another world changed: the model into its settings
+  // and controls. followed: what the worker answered beside the engine's reply,
+  // { model, charge, unpaired, scene_changed }.
+  function follow({ model, charge, unpaired, scene_changed: sceneChanged }) {
+    const settings = state.settings;
+    const md = state.md;
+    const dynamics = model.dynamics;
+    const thermostat = dynamics.thermostat;
+    settings.dt = inFemtoseconds(dynamics.dt);
+    settings.thermostat = Boolean(thermostat);
+    if (thermostat) {
+      settings.temperature = inKelvin(thermostat.temperature);
+      settings.tau = inFemtoseconds(thermostat.tau);
+    }
+    const electronicTemperature = model.calculator.settings.electronic_temperature;
+    if (electronicTemperature) settings.etemp = inKelvin(electronicTemperature);
+    settings.solvent = model.calculator.settings.solvent ?? null;
+    settings.wall = Boolean(model.wall);
+    if (model.wall && md) {
+      md.wallRadius = inBohr(model.wall.radius);
+      md.wallCenter = [...inBohr(model.wall.center)];
+      md.extent = Math.max(md.extent, md.wallRadius + 1);
+    }
+    // A new set of atoms comes with its frame (applyScene), with its charge and spin.
+    if (!sceneChanged) {
+      state.unpaired = unpaired;
+      const molecule = state.molecule;
+      if (charge !== molecule.charge) {
+        state.molecule = { ...molecule, charge, electrons: molecule.electrons + molecule.charge - charge };
+      }
+    }
+    page.runChanged();
+    page.redraw();
+  }
+
+  // An action of the person, as the engine's `act` takes it in `do`. The page reads no
+  // report, so none is worked out. glideMs: an action that moves atoms is shown as a
+  // movement that takes this long. Resolves with what the engine answered: a refusal has
+  // `error`, in the engine's words. followed: what the worker told of the world after it
+  // (see follow), with `added`, the ids of the atoms the action brought.
+  async function act(action, glideMs = 0) {
+    const md = state.md;
+    if (!md) return { reply: { error: 'there is no world to act on' }, followed: null };
+    const answer = await engine.call(md.session, 'act', { do: action, report: false }, { glideMs, by: 'person' });
+    if (answer.page && state.md === md) follow(answer.page);
+    return { reply: answer.reply, followed: answer.page ?? null };
+  }
+
+  // The world from time zero again, as it was set up: with everything that was done to it
+  // before time first went (workers/worker.js, startAgain). Resolves with what the engine
+  // answered.
+  async function again() {
+    const md = state.md;
+    if (!md) return { error: 'there is no world to start again' };
+    const answer = await engine.call(md.session, 'again', {}, { by: 'person' });
+    if (answer.page && state.md === md) {
+      md.running = false;
+      md.keepAll = false;
+      follow(answer.page);
+    }
+    return answer.reply;
+  }
+
   // A molecule carried by hand. While it is held, the page moves it by itself: the scene is
   // computed with its nuclei where the hand has them (time stands meanwhile), and the world
   // of the engine is not touched. When it is let go, the engine is told once what was done
@@ -290,8 +362,9 @@ export function createRun(page) {
   }
 
   // The molecule is let go. change: what was done with it since it was taken, for the
-  // engine: { cmd: 'shift', atoms, by } or { cmd: 'turn', atoms, axis, angle }, or null if
-  // it was not moved.
+  // engine: { cmd: 'shift', atoms, by } or { cmd: 'turn', atoms, axis, angle } of a molecule
+  // carried by the pointer; { do: action } for an action of the engine that says it (a
+  // molecule placed with a slider); or null if it was not moved.
   function letGo(change) {
     const md = state.md;
     const wasHeld = held;
@@ -302,9 +375,10 @@ export function createRun(page) {
     if (wallMoved && state.settings.wall) {
       engine.md('set', { session: md.session, wall: wallSent(), byPage: true });
     }
-    engine.md(change.cmd, { session: md.session, ...change });
+    if (change.do) act(change.do);
+    else engine.md(change.cmd, { session: md.session, ...change });
     page.redraw();
   }
 
-  return { start, command, stop, hold, letGo, onFrame, controls, wallFor, wallInView };
+  return { start, command, stop, hold, letGo, act, again, follow, onFrame, controls, wallFor, wallInView };
 }

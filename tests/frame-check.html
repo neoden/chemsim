@@ -169,9 +169,8 @@ try {
     $('records-toggle').click();
     note('and unfold', !$('records-body').hidden);
 
-    const sessionBefore = state.md.session;
     $('md-reset').click();
-    await until(() => state.md && state.md.session !== sessionBefore);
+    await until(() => state.md && state.md.steps === 0 && chemsim.film.count() === 1);
     await sleep(200);
     note('"Reset" takes the frame back to before the start',
       $('time-now').textContent === '0.0 fs' && $('scene-state').textContent === 'not started: BH₃NH₃' && cursorText.hidden && $('md-chart').hidden);
@@ -236,9 +235,9 @@ try {
     note('the line of the scene does not repeat it', !page.getElementById('status').textContent.includes(state.experiment.expect));
     const moleculeList = page.getElementById('mol');
     moleculeList.value = 'h2o';
-    moleculeList.dispatchEvent(new appWindow.Event('change'));
-    await until(() => state.molecule?.key === 'h2o+oh-' && state.result);
-    note('a molecule chosen by hand leaves the experiment: the name and the text are gone',
+    page.getElementById('world-new').click();
+    await until(() => state.molecule?.key === 'h2o' && state.result);
+    note('a new world with a molecule chosen by hand leaves the experiment: the name and the text are gone',
       page.getElementById('scene-title').textContent === 'Untitled experiment' && /Untitled experiment/.test(page.getElementById('tab-experiment').textContent));
   }
 

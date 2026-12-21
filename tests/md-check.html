@@ -49,11 +49,10 @@ try {
     d.getElementById('md-step').click();
     await until(() => s.md.steps === paused + 1, 3000);
     note(`"step" advances exactly one step of ${s.settings.dt} fs`, s.md.steps === paused + 1 && Math.abs(s.md.time - t - s.settings.dt) < 1e-9);
-    const sessionBefore = s.md.session;
     d.getElementById('md-reset').click();
-    const isAnew = () => s.md && s.md.session !== sessionBefore && s.md.steps === 0 && s.md.time === 0;
-    await until(() => isAnew() && s.molecule.positions.every((v, i) => Math.abs(v - x0[i]) < 1e-12), 5000);
-    note('"reset" brings the library geometry back, in a new world that stands at zero', isAnew() && s.molecule.positions.every((v, i) => Math.abs(v - x0[i]) < 1e-12));
+    const isAtZero = () => s.md && s.md.steps === 0 && s.md.time === 0 && c.film.count() === 1;
+    await until(() => isAtZero() && s.molecule.positions.every((v, i) => Math.abs(v - x0[i]) < 1e-9), 5000);
+    note('"reset" brings the geometry of time zero back, in a world that stands at zero', isAtZero() && s.molecule.positions.every((v, i) => Math.abs(v - x0[i]) < 1e-9));
   }
   // ---- 8 atoms: steps per second, orbital continuity, cut plane following the nuclei
   // Watches every frame: the selected orbital must stay itself, with the same sign. Orbital 4

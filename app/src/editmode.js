@@ -405,7 +405,8 @@ export function createEditMode(app) {
   $('edit-done').addEventListener('click', done);
   $('edit-cancel').addEventListener('click', () => leave(null));
   $('edit-delete').addEventListener('click', remove);
-  $('edit-open').addEventListener('click', () => enter(false));
+  // (with nothing in the scene there is nothing to change: a new molecule is begun)
+  $('edit-open').addEventListener('click', () => enter(state.molecule.elements.length === 0));
   $('edit-new').addEventListener('click', () => enter(true));
   $('edit-charge').addEventListener('change', (e) => {
     const charge = Math.max(-4, Math.min(4, Math.round(+e.target.value) || 0));
