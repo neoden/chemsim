@@ -329,6 +329,8 @@ async function recompute() {
   dirty = true;
   setCut({}); // the cut stays inside the disc of the new scene
   cutPanel.refresh();
+  // The engine's world of the scene, standing at time zero (run.js).
+  if (!state.md) run.start();
   refreshMd();
   askPicturesForWhatIsShown();
   resolveReady();
@@ -430,7 +432,8 @@ function readEventsOfTheFilm() {
 // The film strip: the length of the film, the moment that is looked at, the events.
 function showFilmStrip() {
   const last = film.last();
-  if (!state.md || !last) {
+  // A film of one moment has nothing to look back at.
+  if (!state.md || film.count() < 2) {
     filmStrip.show(null);
     return;
   }
@@ -449,7 +452,8 @@ function showFilmStrip() {
 function showTopBar() {
   const md = state.md;
   let time = md ? md.time : 0;
-  let when = md ? 'now' : 'not started';
+  // A world in which time has not gone yet is not started, whatever was put where in it.
+  let when = md && md.steps > 0 ? 'now' : 'not started';
   if (past) {
     time = past.moment.time;
     when = `at ${timeText(time)}`;
@@ -477,7 +481,9 @@ function showInfo() {
     const solvent = moment.head.calculator.settings.solvent ?? null;
     info.show({ result: drawn.result, md: measured, formula: compositionShown(), unpaired: moment.head.unpaired, solvent });
   } else {
-    info.show({ result: state.result, md: state.md, formula: compositionNow(), unpaired: state.unpaired, solvent: state.settings.solvent });
+    // Until time goes the summary is of the scene: the method and its energy.
+    const hasGone = Boolean(state.md) && state.md.steps > 0;
+    info.show({ result: state.result, md: hasGone ? state.md : null, formula: compositionNow(), unpaired: state.unpaired, solvent: state.settings.solvent });
   }
 }
 
@@ -1082,10 +1088,12 @@ function render(swayAngle, exact = false) {
   shownCamera = camera;
   if (edit.active) edit.draw(camera);
   // the wall: a sphere, which is (nearly) a circle on the screen. Shown while its layer is on
-  // and there is a run for it to act in, or its setting is in sight. Before a run it stands
-  // about the centre of the scene; in a run, where it is in the world.
+  // and time goes or has gone, so that it has acted, or its setting is in sight. It stands
+  // where it is in the world; with no world, about the centre of the scene.
   {
-    const md = state.md, ringInSight = view.wallRing && (md || layout.popovers.isOpen('run-settings'));
+    const md = state.md;
+    const timeHasGone = Boolean(md) && (md.running || md.steps > 0);
+    const ringInSight = view.wallRing && (timeHasGone || layout.popovers.isOpen('run-settings'));
     const R = state.settings.wall && state.result && !edit.active && ringInSight ? (md ? md.wallRadius : run.wallFor(state.molecule.positions)) : 0;
     // Of a past moment the picture stands about the middle of its own atoms.
     const at = past?.drawn ? md.wallCenter.map((v, k) => v - past.drawn.origin[k]) : run.wallInView();

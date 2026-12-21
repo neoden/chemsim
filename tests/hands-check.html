@@ -100,6 +100,12 @@ try {
     const rigid = [4, 5, 6, 7].every((a) => [0, 1, 2].every((k) => Math.abs(p[3 * a + k] - p0[3 * a + k] - shift[k]) < 1e-9));
     const still = [0, 1, 2, 3].every((a) => [0, 1, 2].every((k) => p[3 * a + k] === p0[3 * a + k]));
     note(`dragging the N nucleus moves all of NH3 by ${(Math.hypot(...shift) * A).toFixed(2)} A and leaves BH3 where it was; the picture is recomputed`, rigid && still && Math.hypot(...shift) > 0.3);
+    // The scene has the engine's world from the start, standing at zero: the move is an
+    // action in it, and its journal has it as the person's.
+    const replay = JSON.parse(JSON.stringify(await c.journal())).scenario.replay ?? [];
+    const moves = replay.filter((entry) => JSON.stringify(entry).includes('translate'));
+    note(`before time goes the move is the person's action in the engine's world: its journal has ${moves.length} of them, at step ${s.md.steps}`,
+      s.md.steps === 0 && !s.md.running && moves.length >= 1 && JSON.stringify(moves[0]).includes('"user"'));
     const [x2, y2] = screen(N), nh = dist(p, N, 5), p1 = Float64Array.from(p), e1 = s.result.energy;
     fire('pointerdown', x2, y2, { shiftKey: true }); for (let i = 1; i <= 8; i++) fire('pointermove', x2 + 6 * i, y2, { shiftKey: true }); fire('pointerup', x2 + 48, y2, { shiftKey: true });
     await shownWhereLetGo(s, e1);

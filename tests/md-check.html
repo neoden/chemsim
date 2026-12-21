@@ -49,9 +49,11 @@ try {
     d.getElementById('md-step').click();
     await until(() => s.md.steps === paused + 1, 3000);
     note(`"step" advances exactly one step of ${s.settings.dt} fs`, s.md.steps === paused + 1 && Math.abs(s.md.time - t - s.settings.dt) < 1e-9);
+    const sessionBefore = s.md.session;
     d.getElementById('md-reset').click();
-    await until(() => !s.md && s.molecule.positions.every((v, i) => Math.abs(v - x0[i]) < 1e-12), 5000);
-    note('"reset" brings the library geometry back and ends the session', !s.md && s.molecule.positions.every((v, i) => Math.abs(v - x0[i]) < 1e-12));
+    const isAnew = () => s.md && s.md.session !== sessionBefore && s.md.steps === 0 && s.md.time === 0;
+    await until(() => isAnew() && s.molecule.positions.every((v, i) => Math.abs(v - x0[i]) < 1e-12), 5000);
+    note('"reset" brings the library geometry back, in a new world that stands at zero', isAnew() && s.molecule.positions.every((v, i) => Math.abs(v - x0[i]) < 1e-12));
   }
   // ---- 8 atoms: steps per second, orbital continuity, cut plane following the nuclei
   // Watches every frame: the selected orbital must stay itself, with the same sign. Orbital 4
@@ -150,6 +152,32 @@ try {
     box.checked = true; box.dispatchEvent(new Event('change'));
     await sleep(100);
     note(`wall back on: it stands ${((s.md.wallRadius - far()) * 0.529177).toFixed(2)} A outside the farthest nucleus, at least the usual 1.32`, s.md.wallRadius - far() > 2.5 - 1e-6 && ring() > 0);
+  }
+  // ---- the world is there from the start, standing at zero
+  {
+    const w = await openApp('mol=h2o&seed=1&speed=0&thermostat=0&temp=300'), c = w.chemsim, d = w.document, s = c.state;
+    const pictureAtStart = s.result;
+    await sleep(600);
+    note('a scene that is loaded has its world at once, at time zero, and is not started',
+      !!s.md && s.md.steps === 0 && s.md.time === 0 && !s.md.running && d.getElementById('scene-state').textContent.startsWith('not started'));
+    note('the picture of the scene is computed once: the first frame of the world brings no second one', s.result === pictureAtStart && s.frames === 1);
+    note('until time goes the wall is not drawn and the records are empty',
+      Number(d.querySelector('#wall-ring circle').getAttribute('r')) === 0 && d.getElementById('md-chart').hidden && !d.getElementById('records-empty').hidden);
+
+    // A temperature set before time goes is the temperature the run starts at: the same
+    // velocities as when the page is opened with that temperature.
+    const slider = d.getElementById('md-temp');
+    slider.value = 1500;
+    slider.dispatchEvent(new w.Event('input'));
+    d.getElementById('md-step').click();
+    await until(() => s.md.steps === 1, 5000);
+    const setAtZero = { ekin: s.md.ekin, temperature: s.md.temperature };
+    const other = await openApp('mol=h2o&seed=1&speed=0&thermostat=0&temp=1500');
+    other.document.getElementById('md-step').click();
+    await until(() => other.chemsim.state.md.steps === 1, 5000);
+    const fromTheStart = other.chemsim.state.md;
+    note(`a temperature set before time goes is the one the run starts at: after one step ${setAtZero.temperature.toFixed(0)} K, as when the page opens at 1500 K (${fromTheStart.temperature.toFixed(0)} K)`,
+      Math.abs(setAtZero.ekin - fromTheStart.ekin) < 1e-12 && setAtZero.temperature > 600);
   }
 } catch (e) { out.ok = false; out.error = String(e.stack || e); }
 await report('done.json', JSON.stringify(out, null, 1));

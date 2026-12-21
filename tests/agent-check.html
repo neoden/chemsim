@@ -83,7 +83,7 @@ try {
       && /build\(/.test(ofThePage[2].text) && /action: 'add'/.test(ofThePage[2].text) && ofThePage.every((one) => one.text.length < LIMIT));
   const noSuchTopic = json(await chemsim.help({ topic: 'nothing' }));
   note(`an unknown topic is refused with those there are: "${noSuchTopic.error}"`, /quantities/.test(noSuchTopic.error ?? '') && /page, camera, molecules$/.test(noSuchTopic.error));
-  note('the help and the reference are answered before the page has a run', !state.md);
+  note('the world of the page is there from the start, standing at zero', !!state.md && state.md.steps === 0 && !state.md.running);
 
   const names = json(await chemsim.describe({}));
   note(`describe lists the names there are: ${names.names?.queries?.length} kinds of query, ${names.names?.actions?.length} actions, ${names.names?.page?.length} functions of the page`,
@@ -116,7 +116,7 @@ try {
   const formulasAtStart = fragmentsAtStart.map((fragment) => fragment.formula);
   note(`world: atoms ${ids.join(' ')}; it keeps no groups of atoms; the fragments now are ${formulasAtStart.join(', ')}`,
     ids.includes('B1') && ids.includes('N1') && world.fragments === undefined && formulasAtStart.join(',') === 'BH3,H3N' && world.charge === 0);
-  note('asking starts a paused run in the page', !!state.md && !state.md.running);
+  note('asking leaves the world standing', !!state.md && state.md.steps === 0 && !state.md.running);
   const pageAtStart = json(await chemsim.page());
   note(`page(): ${short(pageAtStart)}`, pageAtStart.running === false && pageAtStart.pace === 'normal' && pageAtStart.ask_first === false);
 

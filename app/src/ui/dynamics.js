@@ -25,6 +25,12 @@ export function createDynamicsPanel({ state, run }) {
   for (const solvent of SOLVENTS) {
     $('md-solvent').add(new Option(solvent.label, solvent.name));
   }
+  // The plot of the energies is there once time has gone; until then a line says so.
+  function showChart(isThere) {
+    $('md-chart').hidden = !isThere;
+    $('records-empty').hidden = isThere;
+  }
+
   function refresh() {
     const st = state.settings, md = state.md;
     const isRunning = Boolean(md?.running);
@@ -32,8 +38,7 @@ export function createDynamicsPanel({ state, run }) {
     $('md-run').setAttribute('aria-label', isRunning ? 'Pause' : 'Start');
     $('md-run').setAttribute('aria-pressed', String(isRunning));
     $('md-reset').disabled = !md;
-    $('md-chart').hidden = !md;
-    $('records-empty').hidden = Boolean(md);
+    if (!md) showChart(false);
     $('chip-temperature').textContent = st.thermostat ? `${st.temperature} K` : 'no thermostat';
     $('chip-speed').textContent = st.speed > 0 ? `${st.speed} fs/s` : 'max';
     $('md-temp').value = st.temperature;
@@ -81,6 +86,10 @@ export function createDynamicsPanel({ state, run }) {
 
   return {
     refresh,
-    chart: (history, lookedAt = null) => drawEnergy($('md-chart'), history, lookedAt),
+    chart(history, lookedAt = null) {
+      const hasGone = history.t.length > 1;
+      showChart(hasGone);
+      if (hasGone) drawEnergy($('md-chart'), history, lookedAt);
+    },
   };
 }

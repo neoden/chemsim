@@ -6,7 +6,8 @@ import { HARTREE_EV } from '../../engine/src/units.js';
 import { fmt } from './format.js';
 
 // list: a <dl>. show({ result, md, formula, unpaired, solvent }): result, the orbitals (null
-// when the scene could not be computed); md, the run (null at rest); formula, what is in the
+// when the scene could not be computed); md, the run once time has gone in it (null while
+// the world stands at zero, and of a scene without a world); formula, what is in the
 // scene; solvent, the medium it is in as the engine names it (null: vacuum, which is not shown).
 export function createInfo(list) {
   function show({ result: r, md, formula, unpaired, solvent }) {

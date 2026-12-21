@@ -80,7 +80,9 @@ The potential is computed from point charges, dipoles and quadrupoles on the nuc
 
 ## Dynamics
 
-**The wall.** An invisible sphere around the centre of the scene pushes back any nucleus that leaves it (a spring of 0.1 Eh/bohr² that takes no energy away), so fragments stay in view. It is drawn as a dashed circle while a run exists or the settings of the run are open, unless the layer **Wall** is off. Its radius defaults to 1.3 Å beyond the farthest nucleus and can be changed in the settings of the run.
+**The world is there from the start.** A scene that is loaded is at once a world of the engine, standing at time zero with the thermal velocities of the thermostat's temperature. So what is done before time first goes is done in that world like everything after it, and is in its journal: a molecule carried somewhere else, a setting changed, an agent's action. Until time goes the page says "not started", the view stays where it is when a molecule is carried, the wall is fitted again to where the molecules are put, and a temperature that is set is the temperature the run starts at: the velocities are drawn again for it, from the same seed. **Reset** makes a new world of the scene as it was loaded.
+
+**The wall.** An invisible sphere around the centre of the scene pushes back any nucleus that leaves it (a spring of 0.1 Eh/bohr² that takes no energy away), so fragments stay in view. It is drawn as a dashed circle once time goes or while the settings of the run are open, unless the layer **Wall** is off. Its radius defaults to 1.3 Å beyond the farthest nucleus and can be changed in the settings of the run.
 
 With the wall off, fragments fly away. The view follows the centre of what remains, without zooming, and a fragment 10 Å from everything else is dropped from the run, carrying the charge and unpaired electrons found on it. **Reset** brings everything back.
 

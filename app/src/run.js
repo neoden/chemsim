@@ -2,7 +2,11 @@
 // from the scene, run, pause and step, the soft wall, the frames as they come and what they
 // change in the scene: a fragment that flew away taken out, the atoms an agent added or removed;
 // a molecule put somewhere else by hand; what the controls of the dynamics mean for the run.
-// The run itself is state.md, part of the world as the page has it (null while nothing runs).
+// The run itself is state.md, part of the world as the page has it. It is there from the
+// moment a scene is computed, standing at time zero: what is done to the scene before time
+// first goes (a molecule put somewhere else, a setting changed) is done in the engine's
+// world, as everything after it. It is null only while there is no scene to run: in the
+// molecule editor, or when the scene could not be computed.
 import { composition, idsOf } from './scene.js';
 import { firstShown } from './orbitals.js';
 import { BOHR_ANGSTROM, NUMBERS, VALENCE } from '../engine/src/units.js';
@@ -112,7 +116,9 @@ export function createRun(page) {
   }
 
   // The world of a run starts with the scene as it is: its coordinates are the scene's, about the
-  // centre, and that is where the view looks and the wall stands.
+  // centre, and that is where the view looks and the wall stands. The scene has just been
+  // computed and is on the screen, so the first frame of the world, which is of the same
+  // nuclei, comes without its picture: the pictures are switched on right after it.
   function start() {
     const m = state.molecule, p = m.positions, wallRadius = wallFor(p);
     state.md = {
@@ -125,17 +131,21 @@ export function createRun(page) {
       etemp: state.settings.etemp, solvent: state.settings.solvent, params: mdParams(), speed: state.settings.speed, wall: wallSent(),
       also: page.pictureAlso(),
       seed: page.seed ?? (Math.random() * 2 ** 31) | 0,
+      pictures: false,
     });
+    engine.md('set', { session: state.md.session, pictures: true });
   }
 
   // The positions of a frame as the view has them: less the point it looks at, the middle of the
   // nuclei, approached gradually so that a jump (a fragment left out, a molecule moved by hand)
   // becomes a glide. While a molecule is being dragged the point stays, so that the picture
-  // does not slide away under the cursor. The wall stays where it is in the world and is drawn
-  // where it is.
-  function viewOf(world) {
+  // does not slide away under the cursor; and until time first goes it stays too, so that
+  // molecules are put where the person puts them and the rest of the scene does not move.
+  // The wall stays where it is in the world and is drawn where it is.
+  // timeHasGone: the frame is of a world in which time has gone.
+  function viewOf(world, timeHasGone) {
     const md = state.md, n = world.length / 3, target = [0, 0, 0];
-    if (page.holding()) return Float64Array.from(world, (v, k) => v - md.origin[k % 3]);
+    if (page.holding() || !timeHasGone) return Float64Array.from(world, (v, k) => v - md.origin[k % 3]);
     for (let k = 0; k < world.length; k++) target[k % 3] += world[k] / n;
     md.origin = md.origin.map((v, k) => (Math.abs(target[k] - v) < 1e-3 ? target[k] : v + 0.08 * (target[k] - v)));
     return Float64Array.from(world, (v, k) => v - md.origin[k % 3]);
@@ -180,7 +190,7 @@ export function createRun(page) {
       const when = f.restarted.at.time.amount.toFixed(1);
       setStatus(`At ${when} fs the calculation of the electrons had gone over to another solution: the energy was ${off} kcal/mol from what the forces say. It was started again from scratch and the run goes on, but what ran just before this may be wrong.`, true);
     }
-    if (f.positions) f.positions = viewOf(f.positions);
+    if (f.positions) f.positions = viewOf(f.positions, f.steps > 0);
     // What fragments the atoms of this frame are in, as the engine reads them. It is taken
     // before the atoms of the scene change, so that the two never disagree on how many
     // atoms there are.
@@ -260,10 +270,12 @@ export function createRun(page) {
   function place(positions, change) {
     for (let k = 0; k < positions.length; k += 3) if (Math.hypot(positions[k], positions[k + 1], positions[k + 2]) > 16) return; // not out of sight
     if (!state.md) return page.recomputeAt(positions);
-    const md = state.md, R = Math.max(md.wallRadius, wallFor(positions));
+    // Until time first goes the wall is fitted to where the molecules are put, as it is to a
+    // scene that is loaded; later it only grows.
+    const md = state.md, R = md.steps === 0 ? wallFor(positions) : Math.max(md.wallRadius, wallFor(positions));
     state.molecule = { ...state.molecule, positions };
     if (R !== md.wallRadius) { md.wallRadius = R; if (state.settings.wall) engine.md('set', { session: md.session, wall: wallSent() }); }
-    md.extent = Math.max(md.extent, md.wallRadius + 1);
+    md.extent = md.steps === 0 ? md.wallRadius + 1 : Math.max(md.extent, md.wallRadius + 1);
     engine.md(change.cmd, { session: md.session, ...change });
     page.redraw();
   }

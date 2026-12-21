@@ -28,6 +28,8 @@
 //        stop (run): { for_fs }: the run stops after this much time of the world.
 //        n (step): how many steps. byAgent: an agent asked, through the page (see below).
 //   { type: 'md', cmd: 'stop', session }                   the world is let go of
+//   { type: 'md', cmd: 'init', ..., pictures? }  pictures: false, the first frame goes out
+//        without its picture: the page has just computed the scene the world starts with.
 //   { type: 'md', cmd: 'set', session, params?, etemp?, solvent?, speed?, unpaired?, wall?, pictures?, also?, frame? }
 //        also: what the pictures of the frames have beside the orbitals, { bondOrders,
 //        sharesOn, levelInFull } (engine/src/page-module.js, writtenForModule): the
@@ -640,7 +642,11 @@ async function startWorld(message) {
     sceneChanged: false,
     restarted: null,
     film: newFilm(),
-    pictures: true,
+    // false: the page has the picture of the scene the world starts with, and switches the
+    // pictures on once the first frame has gone out
+    pictures: message.pictures ?? true,
+    // the temperature the velocities were last drawn for, K
+    thermalizedAt: message.params.temperature,
     // what the pictures of the frames have beside the orbitals: what the page shows
     also: message.also ?? null,
   };
@@ -828,6 +834,20 @@ function takeSteps(count) {
 
 // ---- what the page changes in the world
 
+// The world has its thermal velocities from the moment it starts, which is when the scene
+// is loaded. A temperature set after that but before time first goes is the temperature
+// the run is to start at: the velocities are drawn again for it, from the same seed, and
+// the moment at zero on the film is written again with them.
+function thermalizeAgainAtZero(params) {
+  if (params.temperature === undefined || params.temperature === run.thermalizedAt) return;
+  const frame = must(PERSON, 'frame');
+  if (frame.at.step !== 0) return;
+  act(PERSON, { action: 'thermalize', temperature: kelvin(params.temperature), seed: run.seed });
+  run.thermalizedAt = params.temperature;
+  putOnFilm();
+  sendFilm();
+}
+
 // The settings of the dynamics, as the panel has them. Only what differs from the world is
 // written into the action.
 function applySettings(message) {
@@ -841,6 +861,7 @@ function applySettings(message) {
   const change = {};
   if (message.params) {
     const params = message.params;
+    thermalizeAgainAtZero(params);
     const dynamics = ask({ query: 'model' }).dynamics;
     if (params.dt !== undefined && params.dt !== inFemtoseconds(dynamics.dt)) {
       change.dynamics = { dt: femtoseconds(params.dt) };

@@ -169,8 +169,9 @@ try {
     $('records-toggle').click();
     note('and unfold', !$('records-body').hidden);
 
+    const sessionBefore = state.md.session;
     $('md-reset').click();
-    await until(() => !state.md);
+    await until(() => state.md && state.md.session !== sessionBefore);
     await sleep(200);
     note('"Reset" takes the frame back to before the start',
       $('time-now').textContent === '0.0 fs' && $('scene-state').textContent === 'not started: BH₃NH₃' && cursorText.hidden && $('md-chart').hidden);

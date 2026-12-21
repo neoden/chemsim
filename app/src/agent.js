@@ -11,8 +11,9 @@
 //    its minimum and writes `add` itself.
 // 3. The page's own: the pace of what is shown, the person's approval, the camera.
 //
-// The world is the run of the page: a molecule at rest is a run that is paused, started when
-// an agent first asks. What an agent does is journalled as 'ai', and the page shows it.
+// The world is the run of the page: it is there from the moment a scene is computed, and a
+// molecule at rest is that world standing at time zero (run.js). What an agent does is
+// journalled as 'ai', and the page shows it.
 import { composition } from './scene.js';
 import { fromSMILES } from './smiles.js';
 import { findCompound } from './pubchem.js';
