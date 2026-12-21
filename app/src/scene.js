@@ -2,6 +2,7 @@
 // (bohr, centred on the centroid). It keeps no record of which atom came with which
 // molecule: what fragments it is in is read from where its atoms are (fragments(), below).
 import { NUMBERS, VALENCE, COVALENT, BOHR_ANGSTROM } from '../engine/src/units.js';
+import { namesOf } from './atom-names.js';
 
 // bohr between the facing atoms of two molecules when the second is added. Measured for
 // BH3 + NH3 at 300 K: from 6 bohr they bind on their own within 0.1–3 ps, from 8 bohr they
@@ -107,6 +108,26 @@ export function fragments(scene) {
   return { fragmentOf, count };
 }
 
+// The names of the atoms of a scene: those its world has given them (a run whose atoms were
+// added or removed, a scenario an agent loaded), or else the names a world started from this
+// scene gives (atom-names.js).
+export function idsOf(scene) {
+  return scene.ids ?? namesOf(scene.elements);
+}
+
+// The bonded pairs of a scene, each as the places of its two atoms, the lower first: read
+// from where the atoms are, by the rule fragments() goes by. A run has the engine's own.
+export function bondsOf(scene) {
+  const bonds = [];
+  const atomCount = scene.elements.length;
+  for (let first = 0; first < atomCount; first += 1) {
+    for (let second = first + 1; second < atomCount; second += 1) {
+      if (areBonded(scene, first, second)) bonds.push([first, second]);
+    }
+  }
+  return bonds;
+}
+
 // A reading of fragments from the number of its fragment for every atom.
 export function readingOf(fragmentOf) {
   let count = 0;
@@ -128,7 +149,7 @@ export function marksOfTwo(reading) {
 
 // The formula of some atoms of a scene, in Hill order: carbon first, then hydrogen, then the
 // rest by the alphabet; without carbon, everything by the alphabet.
-function formulaOf(elements) {
+export function formulaOf(elements) {
   const countOf = {};
   for (const element of elements) countOf[element] = (countOf[element] || 0) + 1;
   const hasCarbon = countOf.C > 0;

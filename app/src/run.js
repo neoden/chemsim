@@ -3,7 +3,7 @@
 // change in the scene: a fragment that flew away taken out, the atoms an agent added or removed;
 // a molecule put somewhere else by hand; what the controls of the dynamics mean for the run.
 // The run itself is state.md, part of the world as the page has it (null while nothing runs).
-import { composition } from './scene.js';
+import { composition, idsOf } from './scene.js';
 import { firstShown } from './orbitals.js';
 import { BOHR_ANGSTROM, NUMBERS, VALENCE } from '../engine/src/units.js';
 
@@ -15,7 +15,8 @@ import { BOHR_ANGSTROM, NUMBERS, VALENCE } from '../engine/src/units.js';
 // showFrame(positions, result), select(orbital), info() (the summary), atomsChanged() (the
 // atoms of the scene were left out or added and are numbered anew), runStopped();
 // fragments() (the fragments the scene is in now: { fragmentOf, count });
-// recompute() (the scene from the start), recomputeAt(positions) (the scene, nuclei moved).
+// recompute() (the scene from the start), recomputeAt(positions) (the scene, nuclei moved);
+// pictureAlso() (what the pictures of the frames have beside the orbitals: what is shown).
 export function createRun(page) {
   const { state, view, engine, setStatus, sceneNote, pretty } = page;
 
@@ -81,8 +82,9 @@ export function createRun(page) {
   function applyDrop(f) {
     const m = state.molecule, md = state.md, keep = f.kept;
     const numbers = keep.map((i) => m.numbers[i]);
+    const ids = idsOf(m);
     state.molecule = {
-      ...m, elements: keep.map((i) => m.elements[i]), numbers, positions: f.positions, charge: f.charge,
+      ...m, ids: keep.map((i) => ids[i]), elements: keep.map((i) => m.elements[i]), numbers, positions: f.positions, charge: f.charge,
       electrons: numbers.reduce((e, z) => e + VALENCE[z], 0) - f.charge,
     };
     state.unpaired = f.unpaired;
@@ -99,7 +101,7 @@ export function createRun(page) {
     const sc = f.scene, m = state.molecule, md = state.md;
     const numbers = sc.elements.map((el) => NUMBERS[el]);
     state.molecule = {
-      ...m, elements: [...sc.elements], numbers, positions: f.positions, charge: sc.charge,
+      ...m, ids: [...sc.ids], elements: [...sc.elements], numbers, positions: f.positions, charge: sc.charge,
       electrons: numbers.reduce((e, z) => e + VALENCE[z], 0) - sc.charge,
     };
     state.unpaired = sc.unpaired;
@@ -121,6 +123,7 @@ export function createRun(page) {
     engine.md('init', {
       session: state.md.session, numbers: m.numbers, positions: p, charge: m.charge, unpaired: state.unpaired,
       etemp: state.settings.etemp, solvent: state.settings.solvent, params: mdParams(), speed: state.settings.speed, wall: wallSent(),
+      also: page.pictureAlso(),
       seed: page.seed ?? (Math.random() * 2 ** 31) | 0,
     });
   }
@@ -182,6 +185,7 @@ export function createRun(page) {
     // before the atoms of the scene change, so that the two never disagree on how many
     // atoms there are.
     if (f.fragmentOf) md.fragmentOf = f.fragmentOf;
+    if (f.bonds) md.bonds = f.bonds;
     if (f.kept) applyDrop(f);
     if (f.scene) applyScene(f);
     Object.assign(md, { time: f.time, steps: f.steps, epot: f.epot, ekin: f.ekin, etot: f.etot, temperature: f.temperature, rate: f.rate });

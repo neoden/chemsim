@@ -26,7 +26,7 @@ use std::time::Instant;
 
 use chemsim_relax::State;
 
-use crate::electrons::{Electrons, Failure};
+use crate::electrons::{Also, Electrons, Failure};
 use crate::molecule::Molecule;
 use crate::relaxing::{RelaxationLimits, Relaxing};
 
@@ -65,6 +65,8 @@ pub struct PictureOrder {
     pub calculator: String,
     /// Start from scratch and not from the electrons of the picture before.
     pub fresh: bool,
+    /// What to work out beside the orbitals.
+    pub also: Also,
 }
 
 /// A picture that was computed, or why it was not.
@@ -184,7 +186,12 @@ fn compute_pictures(orders: &(Mutex<PicturesWaiting>, Condvar), tell: &TellOfPic
         };
 
         let started = Instant::now();
-        let computed = electrons.numbers_of(&order.molecule, &order.calculator, order.fresh);
+        let computed = electrons.numbers_of(
+            &order.molecule,
+            &order.calculator,
+            order.fresh,
+            order.also,
+        );
         let milliseconds = started.elapsed().as_secs_f64() * 1000.0;
         // The order is no longer in hand once its picture is told of, and not before: a
         // failure while telling is a failure of this order.
@@ -385,6 +392,7 @@ mod tests {
             molecule,
             calculator: GFN2.to_string(),
             fresh: true,
+            also: Also::default(),
         }
     }
 
@@ -415,7 +423,7 @@ mod tests {
         assert_eq!((kind, number), (PictureKind::OfTheRun, 7));
 
         let here = Electrons::new()
-            .numbers_of(&ammonia_and_borane(), GFN2, true)
+            .numbers_of(&ammonia_and_borane(), GFN2, true, Also::default())
             .unwrap();
         assert_eq!(numbers.unwrap(), here);
         assert_eq!(pictures.in_hand(), None);

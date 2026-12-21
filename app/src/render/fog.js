@@ -269,7 +269,7 @@ precision highp sampler3D;
 out vec4 o;
 uniform vec2 uR;
 uniform vec3 uCam,uRt,uUp,uFw,uTgt; // uCam.z: the camera's distance; the rest: its axes, see cameraBasis; uTgt: the point it looks at
-uniform float uRb,uGhost,uBody;
+uniform float uRb,uGhost,uBody,uCloud;
 uniform int uSteps;
 uniform sampler3D uRho,uPsiA,uPsiB,uEsp;
 // uView 1: the surface coloured by the potential, full colour at +-uEspScale;
@@ -423,6 +423,8 @@ vec3 c3=ov>0.0?vec3(0.35,1.0,0.6):vec3(1.0,0.2,0.65);
 cv=c3*(0.28+0.85*max(dot(nv,L),0.0))+0.3*pow(1.0-abs(dot(nv,rd)),2.5)*c3;
 so*=1.0-0.8*m;
 }
+// without the cloud of a level (uCloud 0) only the body is left, and the nuclei
+so*=uCloud;sv*=uCloud;
 s=so+sb+sv;
 cs=so*co+sb*cb+sv*cv;
 lp=l;lb=lr;
@@ -454,7 +456,7 @@ col+=vec3(w*(0.25+0.75*Tn));
 o=vec4(pow(clamp(col,0.0,1.0),vec3(1.0/2.2)),1.0);
 }`;
 
-const UNIFORMS = ['uR', 'uCam', 'uRt', 'uUp', 'uFw', 'uTgt', 'uRb', 'uGhost', 'uBody', 'uNA', 'uNO', 'uSteps', 'uAtom', 'uShell', 'uPrim', 'uCoef', 'uOcc', 'uRho', 'uPsiA', 'uPsiB', 'uN', 'uCols', 'uPart',
+const UNIFORMS = ['uR', 'uCam', 'uRt', 'uUp', 'uFw', 'uTgt', 'uRb', 'uGhost', 'uBody', 'uCloud', 'uNA', 'uNO', 'uSteps', 'uAtom', 'uShell', 'uPrim', 'uCoef', 'uOcc', 'uRho', 'uPsiA', 'uPsiB', 'uN', 'uCols', 'uPart',
   'uPl', 'uPlMode', 'uFrags', 'uPlField', 'uPlR', 'uC', 'uE1', 'uE2', 'uHalf', 'uRaw', 'uSite', 'uPen', 'uNS', 'uNP', 'uEsp', 'uView', 'uEspScale', 'uVox', 'uVoxE'];
 const UNITS = { uAtom: 0, uShell: 1, uPrim: 2, uCoef: 3, uOcc: 8, uSite: 9, uPen: 11 }; // texture units of the data textures
 // The ray march takes at most MAX_STEPS steps and notes the light left after every STRIDE-th
@@ -867,14 +869,16 @@ export class FogRenderer {
   // view: 'orbital'; 'esp': the density surface coloured by the electrostatic potential, full
   // colour at +-espScale (Eh per unit charge); 'equi': that surface in grey and the surfaces
   // where the potential is +-espScale. The orbital and the body are drawn in 'orbital' only.
-  draw(camera, { body = true, exact = false, view = 'orbital', espScale = 0.08 } = {}) {
+  // cloud: false leaves the cloud of the orbital out of 'orbital': the body, if it is on, and
+  // the nuclei are what is drawn, and the orbital is not worked out.
+  draw(camera, { body = true, exact = false, view = 'orbital', espScale = 0.08, cloud = true } = {}) {
     const s = this.scene, gl = this.gl;
     if (!s) return;
     const esp = view !== 'orbital';
     this._fit(view);
     // any of them may find its grid unusable
     if (this.bodyGrid && (body || esp) && s.bodyStale) this._fillGrid();
-    if (this.orbGrid && !exact && !esp && s.orbStale) this._fillOrbital();
+    if (this.orbGrid && !exact && !esp && cloud && s.orbStale) this._fillOrbital();
     if (this.espGrid && esp && s.espStale) this._fillPotential();
     const fromGrid = this.orbGrid && !exact;
     const { prog, U } = this._march(fromGrid);
@@ -890,6 +894,7 @@ export class FogRenderer {
     this._bind(U);
     gl.uniform1f(U.uGhost, s.ghost);
     gl.uniform1f(U.uBody, body ? 1 : 0);
+    gl.uniform1f(U.uCloud, cloud ? 1 : 0);
     gl.uniform1i(U.uSteps, s.steps);
     gl.activeTexture(gl.TEXTURE4);
     gl.bindTexture(gl.TEXTURE_3D, this.grid.texture);

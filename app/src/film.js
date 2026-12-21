@@ -7,8 +7,9 @@
 //   { step, time (fs), epot, ekin, etot (hartree), temperature (K),
 //     positions (bohr, flat, of every atom the world has had),
 //     head: { ids, numbers, present, charge, unpaired, calculator },
-//     fragmentOf (for each atom that is present, the number of its fragment) }
-// head and fragmentOf change rarely: the moments between two changes share one object.
+//     fragmentOf (for each atom that is present, the number of its fragment),
+//     bonds (the bonded pairs, each as two places among the atoms that are present) }
+// head, fragmentOf and bonds change rarely: the moments between two changes share one object.
 //
 // The film does not look into any of this beyond `step` and `time`. It is written by the
 // run's worker (workers/worker.js, "the film") in the form it arrives in here, so that
@@ -20,12 +21,14 @@ export function createFilm() {
   // What the moments that arrive without them go on with.
   let head = null;
   let fragmentOf = null;
+  let bonds = null;
 
   function clear() {
     moments = [];
     events = [];
     head = null;
     fragmentOf = null;
+    bonds = null;
   }
 
   // Takes moments in the order they happened. One that has the step of the last moment
@@ -34,10 +37,11 @@ export function createFilm() {
     for (const moment of arrived) {
       if (moment.head) head = moment.head;
       if (moment.fragmentOf) fragmentOf = moment.fragmentOf;
+      if (moment.bonds) bonds = moment.bonds;
       while (moments.length && moments[moments.length - 1].step >= moment.step) {
         moments.pop();
       }
-      moments.push({ ...moment, head, fragmentOf });
+      moments.push({ ...moment, head, fragmentOf, bonds });
     }
   }
 

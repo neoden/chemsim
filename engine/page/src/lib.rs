@@ -45,7 +45,7 @@ use chemsim_engine::{Engine, Error};
 use chemsim_relax::State;
 use serde_json::Value;
 
-use electrons::{Electrons, Failure};
+use electrons::{Also, Electrons, Failure};
 use molecule::Molecule;
 pub use relaxing::RelaxationLimits;
 use relaxing::Relaxing;
@@ -109,13 +109,16 @@ impl Module {
     ///
     /// `calculator` is the calculator of a frame as the frame has it, JSON text:
     /// `{ "name": "GFN2-xTB", "settings": { ... } }`.
+    ///
+    /// `also`: what to work out beside the orbitals ([`electrons::Also`]).
     pub fn electronic_structure(
         &mut self,
         molecule: &Molecule,
         calculator: &str,
         fresh: bool,
+        also: Also,
     ) -> Result<Vec<f64>, Failure> {
-        self.electrons.numbers_of(molecule, calculator, fresh)
+        self.electrons.numbers_of(molecule, calculator, fresh, also)
     }
 
     // ---- 3. Relaxation
@@ -283,7 +286,7 @@ mod tests {
         };
         let calculator = frame["calculator"].to_string();
         let numbers = module
-            .electronic_structure(&molecule, &calculator, false)
+            .electronic_structure(&molecule, &calculator, false, Also::default())
             .unwrap();
         let unpacked = unpack(&numbers);
         assert_eq!(unpacked.atom_count, 8);
@@ -294,7 +297,7 @@ mod tests {
         let mut left_alone = started();
         for _ in 0..10 {
             module
-                .electronic_structure(&molecule, &calculator, false)
+                .electronic_structure(&molecule, &calculator, false, Also::default())
                 .unwrap();
             call(&mut module, "run", json!({ "for": femtoseconds(0.5) }));
             call(&mut left_alone, "run", json!({ "for": femtoseconds(0.5) }));
@@ -310,7 +313,7 @@ mod tests {
         let mut module = Module::new();
         let springs = json!({ "name": "springs", "settings": {} }).to_string();
         let failure = module
-            .electronic_structure(&ammonia_and_borane(), &springs, false)
+            .electronic_structure(&ammonia_and_borane(), &springs, false, Also::default())
             .unwrap_err();
         assert!(
             failure.message.contains("GFN2-xTB only"),
@@ -395,7 +398,7 @@ mod tests {
         for solvent in [Value::Null, json!("hexane"), json!("water")] {
             let calculator = in_solvent(solvent.clone());
             let drawn = module
-                .electronic_structure(&molecule, &calculator, true)
+                .electronic_structure(&molecule, &calculator, true, Also::default())
                 .unwrap();
             let state = module.start_relaxation(&molecule, &calculator, limits);
             assert_eq!(state, State::Going, "{solvent}");

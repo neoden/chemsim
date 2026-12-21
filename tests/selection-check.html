@@ -1,0 +1,238 @@
+<!doctype html><meta charset="utf-8"><title>selection check</title>
+<style>body{margin:0;background:#222}iframe{border:0;display:block}</style>
+<iframe id="app" width="1100" height="720"></iframe>
+<script type="module">
+// The selection: an atom, two atoms or a piece, taken in the scene or in the tree of the
+// world; what the "Selected" block and the tree say of it, now and at a past moment; the
+// layers that draw at the atoms. The bond orders come with the picture, and only while
+// something shows them.
+import { project } from '/app/src/render/fog.js';
+
+const report = (name, body) => fetch('/__report/' + name, { method: 'POST', body });
+const appFrame = document.getElementById('app');
+const out = { ok: true, checks: [] };
+
+function note(text, good) {
+  out.checks.push(`${good ? 'ok   ' : 'WRONG'} ${text}`);
+  if (!good) out.ok = false;
+}
+
+const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+
+async function until(condition, milliseconds = 30000) {
+  const startedAt = performance.now();
+  while (!condition()) {
+    if (performance.now() - startedAt > milliseconds) return false;
+    await sleep(20);
+  }
+  return true;
+}
+
+async function openApp(query) {
+  const loaded = new Promise((resolve) => appFrame.addEventListener('load', resolve, { once: true }));
+  appFrame.src = '/app/index.html?wobble=0&' + query;
+  await loaded;
+  const appWindow = appFrame.contentWindow;
+  while (!appWindow.chemsim) await sleep(20);
+  await appWindow.chemsim.ready;
+  return appWindow;
+}
+
+try {
+  const appWindow = await openApp('mol=bh3&second=nh3&seed=7');
+  const page = appWindow.document;
+  const chemsim = appWindow.chemsim;
+  const state = chemsim.state;
+  const view = chemsim.pageView;
+  const film = chemsim.film;
+  const canvas = page.getElementById('view');
+  const $ = (id) => page.getElementById(id);
+  const BORON = 0;
+  const NITROGEN = 4;
+  const ATOMS = 8;
+
+  // A click in the scene at an atom, or at a point of the canvas.
+  function clickAt(x, y, extra = {}) {
+    const box = canvas.getBoundingClientRect();
+    const at = { clientX: box.left + x, clientY: box.top + y, pointerId: 1, bubbles: true, ...extra };
+    canvas.dispatchEvent(new appWindow.PointerEvent('pointerdown', at));
+    canvas.dispatchEvent(new appWindow.PointerEvent('pointerup', at));
+  }
+  function clickAtom(place, extra = {}) {
+    const position = chemsim.shown().molecule.positions.slice(3 * place, 3 * place + 3);
+    const [x, y] = project(position, view.camera, canvas.clientWidth, canvas.clientHeight);
+    clickAt(x, y, extra);
+  }
+  const rings = () => [...page.querySelectorAll('#marks circle')].filter((ring) => ring.style.display !== 'none');
+  const lines = () => [...page.querySelectorAll('#marks line')].filter((line) => line.style.display !== 'none');
+  // What the block says, its parts with a space between them.
+  function selectedText() {
+    const parts = [];
+    const walker = page.createTreeWalker($('selected'), appWindow.NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) {
+      const part = walker.currentNode.textContent.trim();
+      if (part) parts.push(part);
+    }
+    return parts.join(' ');
+  }
+  // The rings and the lines are drawn with the next frame of the picture.
+  const drawn = () => new Promise((resolve) => appWindow.requestAnimationFrame(() => appWindow.requestAnimationFrame(resolve)));
+  const labelTexts = () => [...page.querySelectorAll('#labels span')].map((label) => label.textContent);
+  const treeRows = () => [...page.querySelectorAll('#tab-world .tree button')];
+  const rowOf = (name) => treeRows().find((row) => row.firstChild.textContent === name);
+  // The picture on the screen has the bond orders.
+  const hasOrders = () => Boolean(chemsim.shown().result?.bondOrders);
+  const orderOf = (first, second) => chemsim.shown().result.bondOrders[first * ATOMS + second];
+
+  // ---- nothing selected
+  note(`the atoms are named as the engine names them: ${labelTexts().join(' ')}`, labelTexts().join(' ') === 'B1 H1 H2 H3 N1 H4 H5 H6');
+  note('nothing is selected at first: no rings, and the block says how to select',
+    view.selection === null && rings().length === 0 && /Nothing\./.test(selectedText()));
+  note('nothing shows the bond orders, so the picture was not asked for them',
+    chemsim.pictureAlso().bondOrders === false && state.result.bondOrders === null);
+
+  // ---- in the scene
+  clickAtom(NITROGEN);
+  note('with the Look tool a click on an atom selects nothing', view.selection === null);
+  $('tool-select').click();
+  clickAtom(NITROGEN);
+  await until(hasOrders, 5000);
+  note(`with the Select tool it selects the atom: "${selectedText()}"`,
+    JSON.stringify(view.selection) === '{"atoms":["N1"]}' && rings().length === 1 && rings()[0].getAttribute('class') === 'first'
+    && /N1/.test(selectedText()) && selectedText().includes(`charge −${Math.abs(state.result.charges[NITROGEN]).toFixed(2)}`));
+  note('its bonds are listed with their orders, which the picture now brings',
+    hasOrders() && /Bonded to H4 0\.9\d · H5 0\.9\d · H6 0\.9\d/.test(selectedText()));
+
+  clickAtom(BORON, { shiftKey: true });
+  await sleep(200);
+  const pair = selectedText();
+  note(`a Shift-click takes a second atom, bonded or not: "${pair}"`,
+    JSON.stringify(view.selection) === '{"atoms":["N1","B1"]}' && rings().length === 2
+    && rings().map((ring) => ring.getAttribute('class')).join(' ') === 'first second'
+    && /N1 and B1/.test(pair) && /4\.2\d Å/.test(pair) && /In two molecules: NH₃ and BH₃ · bond order 0\.00/.test(pair));
+  clickAtom(BORON, { shiftKey: true });
+  note('a Shift-click on a selected atom lets it go', JSON.stringify(view.selection) === '{"atoms":["N1"]}');
+  // a double click: the whole piece
+  await sleep(500);
+  clickAtom(NITROGEN);
+  clickAtom(NITROGEN);
+  await drawn();
+  note('a double click on an atom selects the piece it is in', JSON.stringify(view.selection) === '{"pieceOf":"N1"}' && rings().length === 4);
+  await sleep(500);
+  clickAtom(NITROGEN);
+  note('two clicks that are not close in time are two clicks', JSON.stringify(view.selection) === '{"atoms":["N1"]}');
+  await sleep(500);
+  clickAt(30, canvas.clientHeight - 30);
+  await drawn();
+  note('a click beside the atoms selects nothing', view.selection === null && rings().length === 0);
+
+  // ---- in the tree of the world
+  $('left-toggle').click();
+  page.querySelector('[data-tab="world"]').click();
+  await until(() => treeRows().length > 0 && hasOrders(), 5000);
+  const rows = treeRows().map((row) => `${row.firstChild.textContent} ${row.lastChild.textContent}`);
+  const chargeWritten = (place) => {
+    const charge = state.result.charges[place];
+    return (charge > 0 ? '+' : '−') + Math.abs(charge).toFixed(2);
+  };
+  note(`the tree lists the pieces with their atoms and charges, then the bonds with their orders: ${rows.slice(0, 2).join(', ')}, … ${rows.slice(-2).join(', ')}`,
+    rows.length === 17 && rows[0] === 'BH₃ 4 atoms' && rows[1] === `B1 ${chargeWritten(BORON)}` && rows[5] === 'NH₃ 4 atoms'
+    && rows[6] === `N1 ${chargeWritten(NITROGEN)}` && rows[10] === 'Bonds order' && /^B1–H1 0\.9\d$/.test(rows[11]) && /^N1–H6 0\.9\d$/.test(rows[16]));
+
+  rowOf('N1').click();
+  await drawn();
+  note('a row of an atom selects the atom', JSON.stringify(view.selection) === '{"atoms":["N1"]}' && rowOf('N1').classList.contains('selected') && rings().length === 1);
+  rowOf('B1').dispatchEvent(new appWindow.MouseEvent('click', { bubbles: true, shiftKey: true }));
+  note('with Shift, a second one', JSON.stringify(view.selection) === '{"atoms":["N1","B1"]}' && rowOf('B1').classList.contains('selected'));
+  rowOf('B1–H1').click();
+  note('a row of a bond selects its two atoms', JSON.stringify(view.selection) === '{"atoms":["B1","H1"]}' && rowOf('B1–H1').classList.contains('selected')
+    && /Bonded · bond order 0\.9\d/.test(selectedText()));
+  rowOf('NH₃').click();
+  await sleep(100);
+  const piece = selectedText();
+  note(`a row of a piece selects the piece: "${piece}"`,
+    JSON.stringify(view.selection) === '{"pieceOf":"N1"}' && rings().length === 4 && rowOf('NH₃').classList.contains('selected')
+    && rowOf('H5').classList.contains('selected') && !rowOf('B1').classList.contains('selected')
+    && /NH₃/.test(piece) && /4 atoms/.test(piece) && /Charge [+−]0\.0\d/.test(piece));
+  page.querySelector('#selected button').click();
+  note('the × of the block selects nothing', view.selection === null && !rowOf('NH₃').classList.contains('selected'));
+
+  // ---- the bond orders are computed only while something shows them
+  note('while the tree is in sight the pictures are asked for the bond orders', chemsim.pictureAlso().bondOrders === true);
+  $('left-toggle').click();
+  await chemsim.md.reset();
+  await until(() => state.result);
+  note('with the tree closed and nothing selected a new picture comes without them',
+    chemsim.pictureAlso().bondOrders === false && state.result.bondOrders === null);
+
+  // ---- the run of the mock-up, with the pair selected
+  chemsim.setSelection({ atoms: ['N1', 'B1'] });
+  await until(hasOrders, 5000);
+  page.querySelector('#agent-pace [data-v="fast"]').click();
+  await chemsim.act({ do: { action: 'push', what: { fragment_of: 'N1' }, toward: { fragment_of: 'B1' }, energy: { unit: 'kcal_mol', amount: 5 } } });
+  await chemsim.run({ for: { unit: 'fs', amount: 400 } }, { wait_s: 120, speed: { unit: 'fs_per_s', amount: 0 } });
+  await until(() => state.md.time === 400 && !state.md.running && hasOrders());
+  await sleep(300);
+  const bonded = selectedText();
+  note(`after the run the block says since when the two are bonded, from the film: "${bonded}"`,
+    /1\.6\d Å/.test(bonded) && /Bonded since 199\.5 fs · bond order 0\.6\d/.test(bonded) && Math.abs(orderOf(BORON, NITROGEN) - 0.63) < 0.03);
+  $('left-toggle').click();
+  await until(() => treeRows().length > 0);
+  note(`the tree has one piece now, and the new bond among its bonds: ${treeRows()[0].textContent}, ${rowOf('B1–N1')?.textContent}`,
+    treeRows()[0].firstChild.textContent === 'BH₃NH₃' && treeRows()[0].lastChild.textContent === '8 atoms'
+    && /^B1–N10\.6\d$/.test(rowOf('B1–N1')?.textContent) && rowOf('B1–N1').classList.contains('selected'));
+
+  // ---- the same at a past moment: the numbers are those of the moment
+  chemsim.lookAt(film.nearest(30));
+  await until(() => chemsim.past()?.drawn && hasOrders(), 10000);
+  await sleep(200);
+  const before = selectedText();
+  note(`looking at ${chemsim.past().moment.time} fs, the block speaks of that moment: "${before}"`,
+    /3\.\d\d Å/.test(before) && /Not bonded yet · bond order 0\.0\d/.test(before) && rings().length === 2);
+  note('and so does the tree: two pieces, no bond between them',
+    treeRows()[0].firstChild.textContent === 'BH₃' && !rowOf('B1–N1') && rowOf('N1').lastChild.textContent === ((c) => (c > 0 ? '+' : '−') + Math.abs(c).toFixed(2))(chemsim.shown().result.charges[NITROGEN]));
+  $('past-back').click();
+  await until(() => chemsim.past() === null && hasOrders());
+
+  // ---- the layers that draw at the atoms
+  $('skeleton-on').click();
+  await sleep(100);
+  note(`"Skeleton" draws a line for every bond (${lines().length})`, lines().length === 7 && $('layers-count').textContent === '4');
+  $('skeleton-on').click();
+  await sleep(100);
+  note('and takes them away', lines().length === 0);
+  $('charges').click();
+  note(`"Atom charges" writes the charge at each atom: "${labelTexts()[NITROGEN]}"`, /^N1 −0\.\d\d$/.test(labelTexts()[NITROGEN]));
+  $('names').click();
+  note(`without the names the charge alone: "${labelTexts()[NITROGEN]}"`, /^−0\.\d\d$/.test(labelTexts()[NITROGEN]) && !$('labels').hidden);
+  $('charges').click();
+  note('without both nothing is written', $('labels').hidden);
+  $('names').click();
+
+  const withCloud = chemsim.snapshot();
+  page.querySelector('input[name="picture"][value="none"]').click();
+  await sleep(200);
+  const withoutCloud = chemsim.snapshot();
+  note('"None" leaves the cloud of the level out of the picture; the body and the nuclei stay',
+    view.mode === 'none' && withCloud !== withoutCloud && $('legend-orbital').classList.contains('no-cloud') && !$('legend-orbital').hidden);
+  await report('selection-none.png', withoutCloud);
+  page.querySelector('input[name="picture"][value="orbital"]').click();
+
+  // ---- a selected atom that is not in the world
+  chemsim.setSelection({ atoms: ['H1'] });
+  await chemsim.act({ do: { action: 'remove', what: 'H1', charge: 0 } });
+  await until(() => state.molecule.elements.length === 7 && state.result);
+  await sleep(300);
+  note(`an atom that has left the world: "${selectedText()}"`, /H1 Is not in the world at this moment\./.test(selectedText()) && rings().length === 0);
+  note(`the atoms that stay keep their names: ${labelTexts().join(' ')}`, labelTexts().join(' ') === 'B1 H2 H3 N1 H4 H5 H6');
+  chemsim.lookAt(film.nearest(30));
+  await until(() => chemsim.past()?.drawn);
+  await sleep(200);
+  note(`at a moment when it was there it is selected again: "${selectedText()}"`, /H1 charge/.test(selectedText()) && rings().length === 1);
+  await report('selection.png', chemsim.snapshot());
+} catch (error) {
+  out.ok = false;
+  out.error = String(error.stack || error);
+}
+await report('done.json', JSON.stringify(out, null, 1));
+</script>

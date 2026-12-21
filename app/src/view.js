@@ -14,16 +14,22 @@ import { ESP_FIXED_SCALE } from './esp.js';
 // The view an address asks for (see tests/README.md, "URL parameters").
 export function viewFromUrl(params, { reduceMotion = false } = {}) {
   return {
-    // what is drawn: the selected orbital; 'esp', the electrostatic potential on the density
-    // surface; 'equi', the surfaces where the potential is plus and minus equiVolts
-    mode: ['esp', 'equi'].includes(params.get('view')) ? params.get('view') : 'orbital',
+    // the picture of the electrons: 'orbital', the cloud of the selected level; 'esp', the
+    // electrostatic potential on the density surface; 'equi', the surfaces where the
+    // potential is plus and minus equiVolts; 'none', no picture of them
+    mode: ['esp', 'equi', 'none'].includes(params.get('view')) ? params.get('view') : 'orbital',
     orbital: -1, // the orbital drawn, by its number; set for every new scene
     body: params.get('body') !== '0', // the grey cloud of the total density around the orbital
     names: true, // the name of each atom at its nucleus
+    charges: false, // the charge of each atom at its nucleus
+    skeleton: false, // a line for every bond
+    // what in the world is selected (selection.js): null, { atoms: [id] }, { atoms: [id, id] }
+    // or { pieceOf: id }
+    selection: null,
     wallRing: true, // the circle of the wall of a run; whether there is a wall is the run's setting
-    // what the pointer does in the picture: 'look' turns the view, 'carry' moves the
-    // molecule whose nucleus is dragged
-    tool: params.get('tool') === 'carry' ? 'carry' : 'look',
+    // what the pointer does in the picture: 'look' turns the view, 'select' selects the atom
+    // that is clicked, 'carry' moves the molecule whose nucleus is dragged
+    tool: ['select', 'carry'].includes(params.get('tool')) ? params.get('tool') : 'look',
     wobble: params.has('wobble') ? params.get('wobble') === '1' : !reduceMotion,
     equiVolts: Math.max(0.1, Math.min(10, +params.get('ev') || 1)),
     // the colours of the potential: on the scale that is the same for every molecule

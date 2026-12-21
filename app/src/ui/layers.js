@@ -1,7 +1,7 @@
 // The panel of layers: what is drawn in the scene. One picture of the electrons (the cloud
-// of a level, the potential on the surface, the surfaces of equal potential), and what is
-// drawn on top of it, each on or off (the body, the names of the atoms, the cut, the
-// wall). The small settings of a layer stand under it. Also here: the wobble of the view,
+// of a level, the potential on the surface, the surfaces of equal potential, or none), and
+// what is drawn on top of it, each on or off (the body, the skeleton, the names and the
+// charges of the atoms, the cut, the wall). The small settings of a layer stand under it. Also here: the wobble of the view,
 // and the legend under the picture for what is drawn.
 // The cut has a module of its own (cut.js); this one only counts it.
 import { espFull } from '../view.js';
@@ -31,7 +31,9 @@ export function createLayers({ view, set, onView }) {
     }
     $('esp-range-field').hidden = !isPotential;
     $('equi-field').hidden = !isEquipotentials;
-    $('legend-orbital').hidden = isPotential || isEquipotentials;
+    // Without a picture of the electrons the legend has the body alone to explain.
+    $('legend-orbital').hidden = isPotential || isEquipotentials || (view.mode === 'none' && !view.body);
+    $('legend-orbital').classList.toggle('no-cloud', view.mode === 'none');
     $('legend-esp').hidden = !isPotential;
     $('legend-equi').hidden = !isEquipotentials;
     // The surface of the cloud is drawn in place of the body.
@@ -58,7 +60,7 @@ export function createLayers({ view, set, onView }) {
   // The number on the button of the panel: how many things are drawn on top of the
   // electrons.
   function showCount() {
-    const onTop = [view.body, view.names, view.cut.on, view.wallRing];
+    const onTop = [view.body, view.skeleton, view.names, view.charges, view.cut.on, view.wallRing];
     const count = onTop.filter((isOn) => isOn).length;
     $('layers-count').textContent = String(count);
   }
@@ -69,6 +71,8 @@ export function createLayers({ view, set, onView }) {
     showEquipotentialValue();
     $('body').checked = view.body;
     $('names').checked = view.names;
+    $('skeleton-on').checked = view.skeleton;
+    $('charges').checked = view.charges;
     $('wall-ring-on').checked = view.wallRing;
     $('wobble').checked = view.wobble;
     showCount();
@@ -88,9 +92,11 @@ export function createLayers({ view, set, onView }) {
   });
   $('body').addEventListener('change', (event) => set({ body: event.target.checked }));
   $('names').addEventListener('change', (event) => set({ names: event.target.checked }));
+  $('skeleton-on').addEventListener('change', (event) => set({ skeleton: event.target.checked }));
+  $('charges').addEventListener('change', (event) => set({ charges: event.target.checked }));
   $('wall-ring-on').addEventListener('change', (event) => set({ wallRing: event.target.checked }));
   $('wobble').addEventListener('change', (event) => set({ wobble: event.target.checked }));
 
-  onView(['mode', 'equiVolts', 'espRange', 'espScale', 'body', 'names', 'wallRing', 'wobble', 'cut'], refresh);
+  onView(['mode', 'equiVolts', 'espRange', 'espScale', 'body', 'skeleton', 'names', 'charges', 'wallRing', 'wobble', 'cut'], refresh);
   refresh();
 }

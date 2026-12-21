@@ -4,12 +4,24 @@
 
 - **The top bar.** The button of the left panel; the name of the experiment with what is in the scene under it, which opens the lists of experiments and molecules, **New** and **Find…**; start or pause, one step, reset; the time; the thermostat's temperature and the speed, a word each; **Layers**; the settings of the run; **Agent**.
 - **The film strip** under it: how long the run is, the moment that is looked at, and marks where a bond formed or broke.
-- **The left panel**, closed at first, with three tabs. **Experiment** says what a ready-made experiment is about; **World** and **Journal** are empty so far.
-- **The scene**, with the tools of the pointer at its left edge: **Look**, **Carry**, and the button of the molecule editor.
+- **The left panel**, closed at first, with three tabs. **Experiment** says what a ready-made experiment is about; **World** is the tree of what is in the world; **Journal** is empty so far.
+- **The scene**, with the tools of the pointer at its left edge: **Look**, **Select**, **Carry**, and the button of the molecule editor.
 - **The records** under the scene: the plot of the energies of a run. They fold to their heading.
-- **The right column**: the summary of the scene and the energy levels.
+- **The right column**: what is selected, the summary of the scene and the energy levels.
 
-**Layers** is what is drawn. One picture of the electrons: **Level cloud**, **Surface potential** or **Equipotentials**. On top of it, any of: **Molecule body**, **Atom names**, **Cut**, **Wall** (the circle of the wall; the wall itself is a setting of the run). The settings of a layer stand under it. The number on the button is how many things are drawn on top.
+**Layers** is what is drawn. One picture of the electrons: **Level cloud**, **Surface potential**, **Equipotentials**, or **None** (the body, if it is on, and the nuclei). On top of it, any of: **Molecule body**, **Skeleton** (a line for every bond), **Atom names** (N1, B1: the ids the engine knows the atoms by), **Atom charges**, **Cut**, **Wall** (the circle of the wall; the wall itself is a setting of the run). The settings of a layer stand under it. The number on the button is how many things are drawn on top.
+
+## The selection
+
+One thing in the world is selected at a time: an atom, two atoms (bonded or not), or a piece: the atoms that bonds join, a molecule while it holds together. Atoms are selected by their ids and a piece by one of its atoms, so the selection stays what it is along the film and when atoms come and go.
+
+- **In the scene**, with the **Select** tool: a click on an atom selects it, a Shift-click takes a second atom, a double click selects the piece the atom is in, a click beside the atoms selects nothing. A drag turns the view as with **Look**.
+- **In the World tab**: a row of an atom (with Shift, the second), a row of a bond (its two atoms), a row of a piece.
+- A ring marks each selected atom in the scene: the first in one colour, the second of two in another. The rings are not a layer.
+
+**Selected**, at the top of the right column, says what is known of it. Of an atom: its charge and what it is bonded to, with the bond orders. Of two atoms: the distance, whether they are bonded and since when (from the events of the film: "Bonded since 199.5 fs"), the bond order. Of a piece: how many atoms and its charge. An atom that is not in the world at the moment looked at is said to be so.
+
+**World** lists the pieces with their formulas, in each its atoms with their charges, and under them the bonds with their orders. What is bonded is the engine's reading (distance against covalent radii); the charges (Mulliken) and the bond orders (Mayer) come with the calculation of the picture, so they are those of the moment that is on the screen, now or in the past. The bond orders are asked of that calculation only while something shows them: the tree in sight, or selected atoms.
 
 ## The film
 

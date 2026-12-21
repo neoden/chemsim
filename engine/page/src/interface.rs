@@ -31,6 +31,7 @@ use std::sync::{Mutex, OnceLock};
 
 use chemsim_relax::State;
 
+use crate::electrons::Also;
 use crate::molecule::Molecule;
 use crate::threads::{
     Picture, PictureKind, PictureOrder, Pictures, RelaxationAt, RelaxationKind, RelaxationOrder,
@@ -219,6 +220,8 @@ pub extern "C" fn answer_ptr() -> *const u8 {
 /// `positions` are in bohr. `unpaired`: the number of unpaired electrons, negative for the
 /// lowest the electron count allows. `calculator`: the calculator of a frame as JSON text.
 /// `fresh` not zero: start from scratch and not from the electrons computed before.
+/// `also`: what to work out beside the orbitals, as the sum of the bits of
+/// [`Also`](crate::electrons::Also): 1, the bond orders.
 ///
 /// # Safety
 /// `atomic_numbers` points at `atom_count` floats, `positions` at three times as many, and
@@ -233,13 +236,14 @@ pub unsafe extern "C" fn electrons_compute(
     calculator: *const u8,
     calculator_length: usize,
     fresh: i32,
+    also: i32,
 ) -> i32 {
     let molecule = molecule_at(atomic_numbers, atom_count, positions, charge, unpaired);
     let calculator = text_at(calculator, calculator_length);
     with_loaded(|loaded| {
         let computed = loaded
             .module
-            .electronic_structure(&molecule, &calculator, fresh != 0);
+            .electronic_structure(&molecule, &calculator, fresh != 0, Also::from_bits(also));
         match computed {
             Ok(numbers) => {
                 loaded.numbers = numbers;
@@ -517,12 +521,14 @@ pub unsafe extern "C" fn picture_order(
     calculator: *const u8,
     calculator_length: usize,
     fresh: i32,
+    also: i32,
 ) -> i32 {
     let order = PictureOrder {
         number,
         molecule: molecule_at(atomic_numbers, atom_count, positions, charge, unpaired),
         calculator: text_at(calculator, calculator_length),
         fresh: fresh != 0,
+        also: Also::from_bits(also),
     };
     status_of(pictures().order(picture_kind_of(kind), order))
 }

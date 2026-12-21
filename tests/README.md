@@ -23,6 +23,7 @@ node tests/run-browser.mjs cut-check.html          # the cut: field accuracy on 
 node tests/run-browser.mjs esp-check.html          # potential: shader against CPU, colours, both scales, equipotentials
 node tests/run-browser.mjs frame-check.html        # the frame: the top bar, the film strip, the left panel and its tabs, the panels of the top bar, the layers, the tools of the scene, the records
 node tests/run-browser.mjs film-check.html         # the film: every step kept, a past moment with its own numbers, the world changes only at now, an agent's run goes on meanwhile, back to now
+node tests/run-browser.mjs selection-check.html    # the selection: an atom, two atoms, a piece, in the scene and in the tree of the world; the Selected block now and in the past; the layers at the atoms; bond orders only while shown
 node tests/run-browser.mjs md-check.html           # dynamics: start, pause, step, reset, speed, no orbital flicker, the wall
 node tests/run-browser.mjs solvent-check.html      # the solvent: chosen at rest and in a run, by a person and by an agent; the picture is in it; experiments start in vacuum
 node tests/run-browser.mjs agent-check.html        # the API for agents (window.chemsim): the engine's methods through the page, building and relaxing molecules (SMILES, PubChem played back), batches, pace, approval, the camera, loading a scenario
@@ -66,7 +67,8 @@ The page reads these, which is how the checks set it up:
 | `experiment` | experiment key |
 | `orb` | `homo`, `lumo`, or an orbital number |
 | `body`, `wobble`, `yaw`, `pitch` | view |
-| `tool` | `carry`: the Carry tool is pressed from the start (`look` without it) |
+| `tool` | `select` or `carry`: that tool is pressed from the start (`look` without it) |
+| `view` | the picture of the electrons: `esp`, `equi`, `none` (the cloud of a level without it) |
 | `canvas` | `WxH` |
 | `bodygrid=0`, `orbgrid=0` | evaluate the body / the orbital exactly at every ray step instead of from the grid |
 | `cut=1` | cut the cloud open |

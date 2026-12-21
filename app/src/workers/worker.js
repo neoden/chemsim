@@ -28,7 +28,9 @@
 //        stop (run): { for_fs }: the run stops after this much time of the world.
 //        n (step): how many steps. byAgent: an agent asked, through the page (see below).
 //   { type: 'md', cmd: 'stop', session }                   the world is let go of
-//   { type: 'md', cmd: 'set', session, params?, etemp?, solvent?, speed?, unpaired?, wall?, pictures?, frame? }
+//   { type: 'md', cmd: 'set', session, params?, etemp?, solvent?, speed?, unpaired?, wall?, pictures?, also?, frame? }
+//        also: what the pictures of the frames have beside the orbitals, { bondOrders }: the
+//        page asks for what it shows (engine/src/page-module.js, electronicStructure).
 //        pictures: false while the page looks at a past moment of its film and does not draw
 //        the world as it is now: the frames then go out without orbitals. frame: true asks
 //        for a frame of the world as it stands (with pictures: true, when the page comes back).
@@ -38,12 +40,12 @@
 //   { type: 'api', id, session, method, arguments, glideMs? }
 //        a method of the engine called by an agent in the page (window.chemsim, agent.js);
 //        answered with { type: 'api', id, reply, page? }
-//   { type: 'compute', id, numbers, positions, charge, etemp, solvent, unpaired, calculator? }
+//   { type: 'compute', id, numbers, positions, charge, etemp, solvent, unpaired, calculator?, also? }
 //        the picture of a molecule at rest: ordered from the thread of pictures, which
 //        answers the page itself. If several pile up, only the newest is computed.
 //        calculator: the one to compute it with, as a frame of the engine names it (a moment
 //        of the film is computed with the calculator of its frame); without it, the
-//        calculator of a molecule at rest, from etemp and solvent.
+//        calculator of a molecule at rest, from etemp and solvent. also: as in 'set'.
 //   { type: 'relax', cmd: 'start', number, session, numbers, positions, charge, etemp, solvent, unpaired }
 //        the editor's "Relax": ordered from the thread of relaxations as one that is shown.
 //        The editor has one: a new one takes the place of the one before.
@@ -55,7 +57,7 @@
 //   { type: 'frame', number, meta, pictured }
 // meta is the frame as the page reads it:
 //   { type: 'md-frame', session, seq, running, time (fs), steps, epot, ekin, etot (hartree),
-//     temperature (K), positions (bohr, flat), fragmentOf, rate (steps per second),
+//     temperature (K), positions (bohr, flat), fragmentOf, bonds, rate (steps per second),
 //     stopped?, reply?, kept?, charge?, unpaired?, scene?, glide?, restarted?, error?, converged? }
 // pictured: its orbitals were ordered from the thread of pictures under the frame's number,
 // and the page waits for them. While that thread computes, only the newest frame waits for
@@ -63,6 +65,7 @@
 // does not wait. A frame that was skipped is told of with
 //   { type: 'frame-not-pictured', number, shown }
 // fragmentOf: for every atom the number of the fragment the engine reads it in now.
+// bonds: the pairs of atoms the engine reads as bonded now, each as two places of the scene.
 // restarted: the engine's event `electrons-restarted`, when it happened since the last frame.
 //
 // The film out, to the page: the moments of the run, whether or not a frame was drawn of
@@ -71,10 +74,10 @@
 //   { type: 'film', session, anew, frames, events }
 // frames: the moments since the last message, in their order:
 //   { step, time (fs), epot, ekin, etot (hartree), temperature (K), positions (bohr, flat, of
-//     every atom the world has had), head?, fragmentOf? }
+//     every atom the world has had), head?, fragmentOf?, bonds? }
 // head: { ids, numbers, present, charge, unpaired, calculator } as the engine's `frame` has
-// them; fragmentOf: as in a frame, for the atoms that are present. Both are sent with the
-// first moment and with a moment at which they have changed, and hold until the next.
+// them; fragmentOf and bonds: as in a frame, for the atoms that are present. They are sent
+// with the first moment and with a moment at which they have changed, and hold until the next.
 // A moment with the step of the one before takes its place: the world was changed while
 // time stood. anew: the world is another one, and what the page has of the film is void.
 // events: what the engine's `run` reported since the last message, as it reports them.
@@ -83,6 +86,7 @@
 // scene: the atoms of the world, when an agent added or removed some.
 import { newModule } from './load-module.js';
 import { SYMBOLS } from '../../engine/src/units.js';
+import { namesOf } from '../atom-names.js';
 import { inBohr, inFemtoseconds, inKelvin, inHartree, inRadians, bohr, femtoseconds, kelvin, radians } from '../quantities.js';
 
 // The accuracy of the electrons during dynamics: 10 times tighter than axtb's default.
@@ -300,7 +304,7 @@ function toPage(meta, molecule = null) {
   postMessage({ type: 'frame', number, meta, pictured: true });
   orderedFrame = { number, meta };
   const { calculator, ...ofTheMolecule } = molecule;
-  engine.orderPicture('of_the_run', number, ofTheMolecule, calculator, FROM_SCRATCH);
+  engine.orderPicture('of_the_run', number, ofTheMolecule, calculator, FROM_SCRATCH, run.also);
 }
 
 // ---- the film
@@ -336,15 +340,18 @@ function newFilm() {
     msPerMoment: 0,
     // the fragments have to be read again: a bond formed or broke
     fragmentsOwed: true,
-    // what the page has of the head and of the fragments, as text, to tell a change by
+    // what the page has of the head, of the fragments and of the bonds, as text, to tell a
+    // change by
     headText: null,
     fragmentsText: null,
+    bondsText: null,
   };
 }
 
-// Puts the world as it stands on the film. frame, numbers, fragmentOf: the engine's frame,
-// what was measured at it and the fragments of its atoms, when the caller has read them.
-function putOnFilm(frame = must(PERSON, 'frame'), numbers = measured(frame), fragmentOf = null) {
+// Puts the world as it stands on the film. frame, numbers, bonded: the engine's frame, what
+// was measured at it, and the fragments and the bonds of its atoms ({ fragmentOf, bonds }),
+// when the caller has read them.
+function putOnFilm(frame = must(PERSON, 'frame'), numbers = measured(frame), bonded = null) {
   const film = run.film;
   const moment = {
     step: numbers.steps,
@@ -371,12 +378,19 @@ function putOnFilm(frame = must(PERSON, 'frame'), numbers = measured(frame), fra
     moment.head = head;
   }
 
-  if (fragmentOf || film.fragmentsOwed) {
-    const fragments = fragmentOf ?? fragmentOfEach(presentAtoms(frame).ids);
+  if (bonded || film.fragmentsOwed) {
+    const ids = bonded ? null : presentAtoms(frame).ids;
+    const fragments = bonded ? bonded.fragmentOf : fragmentOfEach(ids);
+    const bonds = bonded ? bonded.bonds : bondsOfEach(ids);
     const fragmentsText = fragments.join(' ');
     if (fragmentsText !== film.fragmentsText) {
       film.fragmentsText = fragmentsText;
       moment.fragmentOf = fragments;
+    }
+    const bondsText = bonds.join(' ');
+    if (bondsText !== film.bondsText) {
+      film.bondsText = bondsText;
+      moment.bonds = bonds;
     }
     film.fragmentsOwed = false;
   }
@@ -433,11 +447,7 @@ function thermostatSeed(seed, timesStarted) {
 // running number. The world keeps no record of which molecule an atom came with.
 function scenarioOf(message, noiseSeed) {
   const elements = message.numbers.map((number) => SYMBOLS[number]);
-  const countOf = {};
-  const ids = elements.map((element) => {
-    countOf[element] = (countOf[element] ?? 0) + 1;
-    return `${element}${countOf[element]}`;
-  });
+  const ids = namesOf(elements);
 
   const positions = [];
   for (let atom = 0; atom < ids.length; atom++) {
@@ -510,6 +520,19 @@ function fragmentOfEach(ids) {
   return fragmentOf;
 }
 
+// The pairs of atoms the engine reads as bonded now, each as the two places of its atoms in
+// the page's scene, the lower first.
+function bondsOfEach(ids) {
+  const placeOf = new Map();
+  ids.forEach((id, place) => placeOf.set(id, place));
+  const bonds = [];
+  for (const [first, second] of ask({ query: 'bonds' })) {
+    const places = [placeOf.get(first), placeOf.get(second)];
+    bonds.push(places[0] < places[1] ? places : [places[1], places[0]]);
+  }
+  return bonds;
+}
+
 // Which atoms there are, for the page to rebuild its picture of the scene from.
 function sceneNow() {
   const world = ask({ query: 'world' });
@@ -552,8 +575,9 @@ function sendFrame(extra = {}) {
   const atoms = presentAtoms(frame);
   const numbers = measured(frame);
   const fragmentOf = fragmentOfEach(atoms.ids);
+  const bonds = bondsOfEach(atoms.ids);
   // The moment of this frame is the last of the film: what was read for the frame serves both.
-  putOnFilm(frame, numbers, fragmentOf);
+  putOnFilm(frame, numbers, { fragmentOf, bonds });
   sendFilm();
   const meta = {
     type: 'md-frame',
@@ -563,6 +587,7 @@ function sendFrame(extra = {}) {
     ...numbers,
     positions: atoms.positions,
     fragmentOf,
+    bonds,
     rate: run.rate,
     ...extra,
   };
@@ -614,6 +639,8 @@ async function startWorld(message) {
     restarted: null,
     film: newFilm(),
     pictures: true,
+    // what the pictures of the frames have beside the orbitals: what the page shows
+    also: message.also ?? null,
   };
   must(PERSON, 'start', { scenario: scenarioOf(message, thermostatSeed(seed, 0)) });
   // The thermal velocities come from a stream of their own.
@@ -804,6 +831,7 @@ function takeSteps(count) {
 function applySettings(message) {
   if (message.speed !== undefined) run.speed = message.speed;
   if (message.pictures !== undefined) run.pictures = message.pictures;
+  if (message.also !== undefined) run.also = message.also;
   // The world as it stands, for a page that has come back to it; a run that is going sends
   // its frames anyway.
   if (message.frame && !run.running) sendFrame();
@@ -1114,7 +1142,7 @@ function moleculeAtRest(request) {
 async function orderPictureAtRest(message) {
   const module = await loadedEngine();
   const calculator = message.calculator ?? calculatorAtRest(message);
-  module.orderPicture('at_rest', message.id, moleculeAtRest(message), calculator, FROM_SCRATCH);
+  module.orderPicture('at_rest', message.id, moleculeAtRest(message), calculator, FROM_SCRATCH, message.also ?? null);
 }
 
 // The number of the editor's relaxation that was ordered last.

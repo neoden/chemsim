@@ -92,20 +92,25 @@ function createPopovers(bar, changed) {
 
 // The left panel: a button of the top bar shows and hides it; one of its tabs is in sight.
 // A tab is a button with data-tab="name"; what it shows is the element #tab-name.
-function createLeftPanel(panel, toggleButton) {
+// changed(): called after the panel was opened or closed or another tab came into sight.
+function createLeftPanel(panel, toggleButton, changed) {
   const tabs = [...panel.querySelectorAll('[data-tab]')];
+  let tabInSight = tabs.find((tab) => tab.getAttribute('aria-selected') === 'true').dataset.tab;
 
   function showTab(name) {
+    tabInSight = name;
     for (const tab of tabs) {
       const isIt = tab.dataset.tab === name;
       tab.setAttribute('aria-selected', String(isIt));
       document.getElementById(`tab-${tab.dataset.tab}`).hidden = !isIt;
     }
+    changed();
   }
 
   function setOpen(isOpen) {
     panel.hidden = !isOpen;
     toggleButton.setAttribute('aria-expanded', String(isOpen));
+    changed();
   }
 
   toggleButton.addEventListener('click', () => setOpen(panel.hidden));
@@ -119,6 +124,8 @@ function createLeftPanel(panel, toggleButton) {
       showTab(name);
       setOpen(true);
     },
+    // Whether this tab is what a person sees now.
+    shows: (name) => !panel.hidden && tabInSight === name,
   };
 }
 
@@ -132,12 +139,13 @@ function createRecords(section, body, toggleButton) {
   });
 }
 
-// popoverChanged(): a panel of the top bar has opened or closed.
-// Returns popovers (add, close, isOpen) and left (open(tab)).
-export function createFrame({ popoverChanged }) {
+// popoverChanged(): a panel of the top bar has opened or closed. leftChanged(): the left
+// panel was opened or closed, or shows another tab.
+// Returns popovers (add, close, isOpen) and left (open(tab), shows(tab)).
+export function createFrame({ popoverChanged, leftChanged }) {
   const $ = (id) => document.getElementById(id);
   const popovers = createPopovers($('top'), popoverChanged);
-  const left = createLeftPanel($('left'), $('left-toggle'));
+  const left = createLeftPanel($('left'), $('left-toggle'), leftChanged);
   createRecords($('records'), $('records-body'), $('records-toggle'));
   return { popovers, left };
 }

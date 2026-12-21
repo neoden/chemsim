@@ -245,7 +245,22 @@ export const PICTURE_KINDS = ['at_rest', 'of_the_run'];
 export const RELAXATION_KINDS = ['shown', 'hidden'];
 
 // How many numbers the header of an electronic structure has (engine/page/src/electrons.rs).
-const ELECTRONS_HEADER = 6;
+const ELECTRONS_HEADER = 7;
+
+// What a picture can be asked to have beside the orbitals, and the bit of each in the whole
+// number the module takes (Also in engine/page/src/electrons.rs). Each takes time to work
+// out: ask for what is shown.
+//   bondOrders   the bond order of each two atoms (Mayer)
+const ALSO_BITS = { bondOrders: 1 };
+
+// also: { bondOrders: true } and the like, or nothing.
+function bitsOf(also) {
+  let bits = 0;
+  for (const [name, bit] of Object.entries(ALSO_BITS)) {
+    if (also?.[name]) bits |= bit;
+  }
+  return bits;
+}
 
 // An electronic structure from the flat list of numbers the module gives. The layout is
 // described at the top of engine/page/src/electrons.rs. Functions go atom by atom and shell
@@ -256,7 +271,8 @@ const ELECTRONS_HEADER = 6;
 //   eps (orbital energies, Eh), occ (electrons per orbital, 0..2), occAlpha (spin up, 0..1),
 //   coeff (nmo x nao, orbital by orbital), nao, nmo, iterations,
 //   shells: [{ atom, l, alpha, coeff }], the radial part of a shell being
-//   sum_k coeff[k] exp(-alpha[k] r^2).
+//   sum_k coeff[k] exp(-alpha[k] r^2);
+//   bondOrders (atoms x atoms, row by row), or null when they were not asked for.
 export function unpackElectrons(numbers) {
   const energy = numbers[0];
   const atomCount = numbers[1];
@@ -264,6 +280,7 @@ export function unpackElectrons(numbers) {
   const orbitalCount = numbers[3];
   const shellCount = numbers[4];
   const iterations = numbers[5];
+  const hasBondOrders = numbers[6] === 1;
 
   let position = ELECTRONS_HEADER;
   const take = (count) => {
@@ -287,6 +304,7 @@ export function unpackElectrons(numbers) {
     const contractions = take(gaussianCount);
     shells.push({ atom, l: angularMomentum, alpha: exponents, coeff: contractions });
   }
+  const bondOrders = hasBondOrders ? take(atomCount * atomCount) : null;
 
   return {
     energy,
@@ -301,6 +319,7 @@ export function unpackElectrons(numbers) {
     nmo: orbitalCount,
     shells,
     iterations,
+    bondOrders,
   };
 }
 
@@ -479,11 +498,12 @@ export async function loadPageModule(source, { startThread = null } = {}) {
     // { ok: false, converged, error }: converged is false when it was the electrons that did
     // not settle, which a higher electronic temperature may cure.
     // fresh: start from scratch and not from the electrons computed before.
-    electronicStructure(molecule, calculator, fresh = false) {
+    // also: what to work out beside the orbitals, { bondOrders: true }; nothing unless said.
+    electronicStructure(molecule, calculator, fresh = false, also = null) {
       const status = withMolecule(molecule, calculator, (numbers, positions, charge, unpaired, calculatorText) =>
         exports.electrons_compute(
           numbers.address, numbers.length, positions.address, charge, unpaired,
-          calculatorText.address, calculatorText.length, fresh ? 1 : 0,
+          calculatorText.address, calculatorText.length, fresh ? 1 : 0, bitsOf(also),
         ));
       if (status !== STATUS_OK) {
         return { ok: false, converged: status !== STATUS_NOT_CONVERGED, error: lastError() };
@@ -530,13 +550,14 @@ export async function loadPageModule(source, { startThread = null } = {}) {
     // Orders the picture of a molecule: its electronic structure, as electronicStructure
     // gives it. kind: 'at_rest' or 'of_the_run'. An order of the same kind that has not
     // been begun is replaced, and a molecule at rest is computed before a frame of the run.
-    orderPicture(kind, number, molecule, calculator, fresh = false) {
+    // also: as for electronicStructure.
+    orderPicture(kind, number, molecule, calculator, fresh = false, also = null) {
       withThreadOf('pictures', () =>
         withMolecule(molecule, calculator, (numbers, positions, charge, unpaired, calculatorText) =>
           exports.picture_order(
             PICTURE_KINDS.indexOf(kind), number,
             numbers.address, numbers.length, positions.address, charge, unpaired,
-            calculatorText.address, calculatorText.length, fresh ? 1 : 0,
+            calculatorText.address, calculatorText.length, fresh ? 1 : 0, bitsOf(also),
           )));
     },
 

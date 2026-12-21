@@ -266,6 +266,7 @@ try {
 
     page.getElementById('wobble').click();
     await sleep(900);
+    const standingAt = JSON.stringify(view.camera);
     const swayed = chemsim.shownCamera();
     const fromStanding = turnBetween(view.camera, swayed);
     note(`the wobble has turned the picture ${fromStanding.toFixed(3)} rad away from where the view stands`, fromStanding > 0.05);
@@ -278,6 +279,23 @@ try {
     await twoFrames();
     const letGo = chemsim.shownCamera();
     note(`letting go, the wobble goes on from there (${turnBetween(held, letGo).toFixed(4)} rad)`, turnBetween(held, letGo) < SMALL);
+    note('a click, a press that does not move, leaves the view standing where it stood: clicks do not turn the scene bit by bit',
+      JSON.stringify(view.camera) === standingAt);
+    // a press that moves turns the view from where the wobble has brought it
+    await sleep(500);
+    const beforeTheTurn = chemsim.shownCamera();
+    const box = canvas.getBoundingClientRect();
+    const dragTo = (type, x) => canvas.dispatchEvent(new appWindow.PointerEvent(type, { clientX: box.left + x, clientY: box.top + 200, pointerId: 1, bubbles: true }));
+    dragTo('pointerdown', 60);
+    dragTo('pointermove', 63);
+    await twoFrames();
+    const barelyMoved = turnBetween(beforeTheTurn, chemsim.shownCamera());
+    dragTo('pointermove', 70);
+    await twoFrames();
+    const turned = turnBetween(beforeTheTurn, chemsim.shownCamera());
+    dragTo('pointerup', 70);
+    note(`a press that moves 3 px turns nothing (${barelyMoved.toFixed(4)} rad); moved further it turns the view from where the wobble had it (${turned.toFixed(3)} rad, the 7 px of the drag)`,
+      barelyMoved < SMALL && turned > 0.03 && turned < 0.09 && JSON.stringify(view.camera) !== standingAt);
     await sleep(700);
     const swayedAgain = chemsim.shownCamera();
     note(`and turns the picture again (${turnBetween(letGo, swayedAgain).toFixed(3)} rad)`, turnBetween(letGo, swayedAgain) > 0.05);

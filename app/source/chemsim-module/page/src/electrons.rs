@@ -20,6 +20,7 @@
 //! | 3 | the number of orbitals |
 //! | 4 | the number of shells |
 //! | 5 | how many iterations the electrons took |
+//! | 6 | 1 if the bond orders are there, 0 if they were not asked for |
 //!
 //! Then, one after another:
 //!
@@ -33,6 +34,10 @@
 //! | orbitals | those of them with spin up: 0 to 1 |
 //! | orbitals × functions | the coefficients, orbital by orbital |
 //! | for each shell | the atom it is on, its angular momentum (0 s, 1 p, 2 d), the number of its Gaussians, their exponents, their contractions |
+//! | atoms × atoms | if they were asked for: the bond order of each two atoms (Mayer), row by row; an atom has none with itself |
+//!
+//! What takes time to work out and is not drawn is there only when it is asked for
+//! ([`Also`]): whoever draws asks for what it shows.
 //!
 //! The multipoles of an atom are those of its share of the electrons and its nucleus, about
 //! the nucleus.
@@ -49,7 +54,30 @@ use crate::molecule::Molecule;
 use crate::settings::read_calculator;
 
 /// How many numbers the header of the list has.
-pub const HEADER: usize = 6;
+pub const HEADER: usize = 7;
+
+/// What a picture is asked to have beside the orbitals and the multipoles of the atoms.
+/// Each of these takes time to work out from the electrons once they are found, and none
+/// changes anything else: it is asked for only while it is shown.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Also {
+    /// The bond order of each two atoms (Mayer), the same the engine answers `bond_orders`
+    /// with.
+    pub bond_orders: bool,
+}
+
+impl Also {
+    /// The bit of [`Also::bond_orders`] in the whole number the flat interface takes.
+    pub const BOND_ORDERS: i32 = 1;
+
+    /// From the whole number the flat interface takes: the sum of the bits of what is
+    /// asked for.
+    pub fn from_bits(bits: i32) -> Also {
+        Also {
+            bond_orders: bits & Also::BOND_ORDERS != 0,
+        }
+    }
+}
 
 /// A calculation that gave no electronic structure.
 #[derive(Clone, Debug, PartialEq)]
@@ -91,12 +119,14 @@ impl Electrons {
     /// The electronic structure of a molecule where its atoms are, with the orbitals.
     ///
     /// `fresh`: start from scratch and not from the electrons computed before, so that the
-    /// answer does not depend on what was computed before.
+    /// answer does not depend on what was computed before. `also`: what to work out beside
+    /// the orbitals.
     pub fn compute(
         &mut self,
         molecule: &Molecule,
         settings: &AxtbSettings,
         fresh: bool,
+        also: Also,
     ) -> Result<SinglePoint, Failure> {
         let calculator = self.calculator_for(molecule, settings)?;
         if fresh {
@@ -107,6 +137,7 @@ impl Electrons {
         // settle, axtb itself makes one more attempt from scratch.
         let want = Want {
             orbitals: true,
+            bond_orders: also.bond_orders,
             ..Want::ENERGY
         };
         let found = calculator.singlepoint(&molecule.positions, &want);
@@ -133,13 +164,14 @@ impl Electrons {
         molecule: &Molecule,
         calculator: &str,
         fresh: bool,
+        also: Also,
     ) -> Result<Vec<f64>, Failure> {
         let not_computed = |message: String| Failure {
             message,
             converged: true,
         };
         let settings = read_calculator(calculator).map_err(not_computed)?;
-        let found = self.compute(molecule, &settings, fresh)?;
+        let found = self.compute(molecule, &settings, fresh, also)?;
         as_numbers(&found).map_err(not_computed)
     }
 
@@ -244,6 +276,12 @@ pub fn as_numbers(found: &SinglePoint) -> Result<Vec<f64>, String> {
         }
     }
     numbers[4] = shell_count as f64;
+
+    // The bond orders are there when the calculation was asked for them.
+    if let Some(bond_orders) = &electronic.bond_orders {
+        numbers[6] = 1.0;
+        numbers.extend(bond_orders);
+    }
     Ok(numbers)
 }
 
@@ -371,10 +409,43 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_bond_orders_come_when_they_are_asked_for() {
+        let molecule = ammonia_and_borane();
+        let atom_count = molecule.atomic_numbers.len();
+        let mut electrons = Electrons::new();
+        let asked = Also { bond_orders: true };
+        let without = as_numbers(
+            &electrons
+                .compute(&molecule, &settings(), true, Also::default())
+                .unwrap(),
+        )
+        .unwrap();
+        let with = as_numbers(&electrons.compute(&molecule, &settings(), true, asked).unwrap())
+            .unwrap();
+
+        assert_eq!(without[6], 0.0);
+        assert_eq!(with[6], 1.0);
+        assert_eq!(with.len(), without.len() + atom_count * atom_count);
+        // Asking for them changes nothing else.
+        assert_eq!(with[..6], without[..6]);
+        assert_eq!(with[HEADER..without.len()], without[HEADER..]);
+
+        let orders = &with[without.len()..];
+        let order = |first: usize, second: usize| orders[first * atom_count + second];
+        // The nitrogen (atom 0) holds its three hydrogens, and not the boron 3.2 A away.
+        for hydrogen in 1..4 {
+            assert!(order(0, hydrogen) > 0.8, "N-H: {}", order(0, hydrogen));
+            assert_eq!(order(0, hydrogen), order(hydrogen, 0));
+        }
+        assert!(order(0, 4) < 0.1, "N-B apart: {}", order(0, 4));
+        assert_eq!(order(0, 0), 0.0);
+    }
+
+    #[test]
     fn the_numbers_have_the_orbitals_and_the_functions_they_are_built_of() {
         let mut electrons = Electrons::new();
         let found = electrons
-            .compute(&ammonia_and_borane(), &settings(), false)
+            .compute(&ammonia_and_borane(), &settings(), false, Also::default())
             .unwrap();
         let numbers = as_numbers(&found).unwrap();
         let unpacked = unpack(&numbers);
@@ -419,7 +490,7 @@ pub(crate) mod tests {
             unpaired: None,
         };
         let found = Electrons::new()
-            .compute(&nitrogen, &settings(), false)
+            .compute(&nitrogen, &settings(), false, Also::default())
             .unwrap();
         let unpacked = unpack(&as_numbers(&found).unwrap());
         assert_eq!(unpacked.function_count, 8);
@@ -451,7 +522,7 @@ pub(crate) mod tests {
             unpaired: Some(2),
         };
         let found = Electrons::new()
-            .compute(&oxygen, &settings(), false)
+            .compute(&oxygen, &settings(), false, Also::default())
             .unwrap();
         let unpacked = unpack(&as_numbers(&found).unwrap());
         let both: f64 = unpacked.occupations.iter().sum();
@@ -465,7 +536,7 @@ pub(crate) mod tests {
         let mut impossible = ammonia_and_borane();
         impossible.unpaired = Some(1);
         let failure = Electrons::new()
-            .compute(&impossible, &settings(), false)
+            .compute(&impossible, &settings(), false, Also::default())
             .unwrap_err();
         assert!(failure.converged, "it is not the iterations that failed");
         assert!(!failure.message.is_empty());
@@ -475,9 +546,9 @@ pub(crate) mod tests {
     fn frames_of_one_molecule_are_computed_one_from_another_and_a_fresh_one_from_scratch() {
         let mut electrons = Electrons::new();
         let molecule = ammonia_and_borane();
-        let first = electrons.compute(&molecule, &settings(), false).unwrap();
-        let second = electrons.compute(&molecule, &settings(), false).unwrap();
-        let fresh = electrons.compute(&molecule, &settings(), true).unwrap();
+        let first = electrons.compute(&molecule, &settings(), false, Also::default()).unwrap();
+        let second = electrons.compute(&molecule, &settings(), false, Also::default()).unwrap();
+        let fresh = electrons.compute(&molecule, &settings(), true, Also::default()).unwrap();
         let started_from = |found: &SinglePoint| found.scf().unwrap().start;
         assert_eq!(started_from(&first), started_from(&fresh));
         assert_eq!(started_from(&second), "previous");
@@ -504,9 +575,9 @@ pub(crate) mod tests {
             unpaired: None,
         };
         let mut electrons = Electrons::new();
-        let in_vacuum = electrons.compute(&ammonium, &settings(), true).unwrap();
+        let in_vacuum = electrons.compute(&ammonium, &settings(), true, Also::default()).unwrap();
         let in_water = electrons
-            .compute(&ammonium, &settings_in("water"), true)
+            .compute(&ammonium, &settings_in("water"), true, Also::default())
             .unwrap();
         assert!(in_water.energy < in_vacuum.energy - 0.1);
         let highest_occupied = 3;
@@ -526,7 +597,7 @@ pub(crate) mod tests {
         // forth, never from scratch: each answer is the one a new calculator gives.
         let molecule = ammonia_and_borane();
         let alone = |settings: &AxtbSettings| {
-            let found = Electrons::new().compute(&molecule, settings, true);
+            let found = Electrons::new().compute(&molecule, settings, true, Also::default());
             found.unwrap().energy
         };
         let in_vacuum = alone(&settings());
@@ -544,7 +615,7 @@ pub(crate) mod tests {
             (settings_in("water"), in_water),
         ];
         for (settings, expected) in asked {
-            let found = electrons.compute(&molecule, &settings, false).unwrap();
+            let found = electrons.compute(&molecule, &settings, false, Also::default()).unwrap();
             assert!(
                 (found.energy - expected).abs() < 1e-8,
                 "{:?}: {} Eh, alone {expected} Eh",
@@ -563,10 +634,10 @@ pub(crate) mod tests {
             ..settings()
         };
         let mut electrons = Electrons::new();
-        let cold = electrons.compute(&molecule, &settings(), false).unwrap();
+        let cold = electrons.compute(&molecule, &settings(), false, Also::default()).unwrap();
         let cold_energy = cold.energy;
-        let hot_energy = electrons.compute(&molecule, &hot, false).unwrap().energy;
-        let alone = Electrons::new().compute(&molecule, &hot, true).unwrap().energy;
+        let hot_energy = electrons.compute(&molecule, &hot, false, Also::default()).unwrap().energy;
+        let alone = Electrons::new().compute(&molecule, &hot, true, Also::default()).unwrap().energy;
         assert!((hot_energy - cold_energy).abs() > 1e-6);
         assert!((hot_energy - alone).abs() < 1e-8);
     }

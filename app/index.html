@@ -82,10 +82,13 @@
       <input type="range" id="equi-value" min="0" max="100" step="1" aria-label="Potential on the drawn surfaces">
       <output id="equi-out" for="equi-value"></output>
     </label>
+    <label class="check" title="No picture of the electrons: the lightest. The nuclei are drawn always, and the body if it is on."><input type="radio" name="picture" value="none">None</label>
 
     <span class="heading second">On top · any of</span>
     <label class="check" title="The grey cloud of all the valence electrons"><input type="checkbox" id="body" checked>Molecule body</label>
-    <label class="check" title="The symbol of the element at each nucleus"><input type="checkbox" id="names" checked>Atom names</label>
+    <label class="check" title="A line for every bond the engine reads between two atoms"><input type="checkbox" id="skeleton-on">Skeleton</label>
+    <label class="check" title="The name of each atom at its nucleus: N1, B1 and so on, as the engine names them"><input type="checkbox" id="names" checked>Atom names</label>
+    <label class="check" title="The charge of each atom at its nucleus, in charges of an electron"><input type="checkbox" id="charges">Atom charges</label>
     <div id="cut-panel">
       <label class="check" title="Cut away the near half of the cloud to see inside it. The cut always faces you and turns with the view; on its face the field is drawn as a colour map with contour lines."><input type="checkbox" id="cut-on">Cut</label>
       <div id="cut-controls" hidden>
@@ -153,9 +156,7 @@
       <button type="button" role="tab" data-tab="journal" aria-selected="false" aria-controls="tab-journal">Journal</button>
     </div>
     <div class="tab-pane" id="tab-experiment" role="tabpanel"></div>
-    <div class="tab-pane" id="tab-world" role="tabpanel" hidden>
-      <p class="note">The atoms and the bonds of the world will be listed here.</p>
-    </div>
+    <div class="tab-pane" id="tab-world" role="tabpanel" hidden></div>
     <div class="tab-pane" id="tab-journal" role="tabpanel" hidden>
       <p class="note">Everything that happens in the world will be listed here, with its time.</p>
     </div>
@@ -166,9 +167,11 @@
       <canvas id="view" aria-label="The molecule's electron cloud. Drag with the mouse to rotate; the wheel zooms."></canvas>
       <div id="labels" aria-hidden="true"></div>
       <svg id="wall-ring" aria-hidden="true"><circle r="0"/></svg>
+      <svg id="marks" aria-hidden="true"></svg>
       <svg id="skeleton" aria-hidden="true"></svg>
       <div class="tools" id="tools" role="group" aria-label="What the pointer does in the picture">
         <button type="button" id="tool-look" class="icon-button" data-tool="look" aria-pressed="true" aria-label="Look: turn and zoom the view" title="Look: turn and zoom the view"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13 8 A5 5 0 1 1 10.5 3.7"></path><path d="M10.2 1.6 L10.6 3.9 L8.3 4.3"></path></svg></button>
+        <button type="button" id="tool-select" class="icon-button" data-tool="select" aria-pressed="false" aria-label="Select atoms" title="Select: click an atom, Shift-click a second one, double-click an atom for its whole molecule; a click beside the atoms selects nothing. A drag turns the view."><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 2.5 L4 12 L6.6 9.6 L8.4 13.5 L10 12.8 L8.2 9 L11.8 9 Z"></path></svg></button>
         <button type="button" id="tool-carry" class="icon-button" data-tool="carry" aria-pressed="false" aria-label="Carry a molecule" title="Carry: drag a nucleus to move the molecule it is in, with Shift to turn it. Time stops while you hold it."><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2 L8 14 M2 8 L14 8 M8 2 L6.3 3.7 M8 2 L9.7 3.7 M8 14 L6.3 12.3 M8 14 L9.7 12.3 M2 8 L3.7 6.3 M2 8 L3.7 9.7 M14 8 L12.3 6.3 M14 8 L12.3 9.7"></path></svg></button>
         <button type="button" id="edit-open" class="icon-button" aria-label="Edit the molecule atom by atom" title="Edit: change what is in the scene now, atom by atom, and keep the result as a molecule of your own"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 13 L3.6 10.4 L10.6 3.4 L12.6 5.4 L5.6 12.4 Z"></path></svg></button>
       </div>
@@ -207,12 +210,12 @@
         <div class="buttons"></div>
       </div>
       <div class="legend" id="legend-orbital">
-        <span><i style="background:#3885ff"></i>phase +</span>
-        <span><i style="background:#ff801f"></i>phase −</span>
+        <span class="of-the-cloud"><i style="background:#3885ff"></i>phase +</span>
+        <span class="of-the-cloud"><i style="background:#ff801f"></i>phase −</span>
         <span><i style="background:#8e949f"></i>body: total valence density</span>
-        <span>empty orbitals are paler</span>
-        <span class="two-only" hidden><i style="background:#59ff99"></i>molecules overlap in phase</span>
-        <span class="two-only" hidden><i style="background:#ff33a6"></i>out of phase</span>
+        <span class="of-the-cloud">empty orbitals are paler</span>
+        <span class="two-only of-the-cloud" hidden><i style="background:#59ff99"></i>molecules overlap in phase</span>
+        <span class="two-only of-the-cloud" hidden><i style="background:#ff33a6"></i>out of phase</span>
       </div>
       <div class="legend" id="legend-equi" hidden>
         <span><i style="background:#db2b26"></i>potential <b id="equi-neg"></b>: draws a positive charge in</span>
@@ -245,6 +248,7 @@
   </div>
 
   <aside class="right" id="right">
+    <section id="selected" aria-label="Selected"></section>
     <dl id="info"></dl>
     <h2>Energy levels</h2>
     <div id="levels"></div>

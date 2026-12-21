@@ -2,7 +2,8 @@ import { registerTools } from './agent-webmcp.js';
 import { createEngineClient } from './workers/client.js';
 import { FogRenderer, project, cameraBasis, turnCamera } from './render/fog.js';
 import * as P from './plane.js';
-import { buildScene, translated, rotated, fragments, readingOf, marksOfTwo, composition } from './scene.js';
+import { buildScene, translated, rotated, fragments, readingOf, marksOfTwo, composition, bondsOf, idsOf, formulaOf } from './scene.js';
+import { afterClickOnAtom, inScene } from './selection.js';
 import { createEditMode, savedMolecules } from './editmode.js';
 import { createView, viewFromUrl, espFull } from './view.js';
 import { EXPERIMENTS } from './experiments.js';
@@ -21,7 +22,10 @@ import { createFilmStrip } from './ui/film-strip.js';
 import { inFemtoseconds } from './quantities.js';
 import { createTools } from './ui/tools.js';
 import { createExperimentTab } from './ui/experiment.js';
-import { timeText } from './ui/format.js';
+import { createSelected } from './ui/selected.js';
+import { createWorldTree } from './ui/world.js';
+import { createSceneMarks } from './ui/scene-marks.js';
+import { timeText, fmt } from './ui/format.js';
 import { createCutPanel } from './ui/cut.js';
 import { createDynamicsPanel } from './ui/dynamics.js';
 
@@ -180,6 +184,23 @@ function fragmentsShown() {
   return fragmentsNow();
 }
 
+// The bonded pairs of the world as it is now, each as two places of the scene. In a run the
+// engine says, with the frame that is on the screen. With no run the page reads them from
+// where the atoms are (bondsOf in scene.js), once for a scene.
+let bondsReadFor = { molecule: null, bonds: [] };
+function bondsNow() {
+  const scene = state.molecule;
+  const md = state.md;
+  if (md?.bonds && md.fragmentOf?.length === scene.elements.length) return md.bonds;
+  if (bondsReadFor.molecule !== scene) bondsReadFor = { molecule: scene, bonds: bondsOf(scene) };
+  return bondsReadFor.bonds;
+}
+// The bonds of what is on the screen.
+function bondsShown() {
+  if (past?.drawn) return past.drawn.moment.bonds;
+  return bondsNow();
+}
+
 // The legend of the colours an orbital has where its parts on two fragments overlap: shown
 // while the scene is in two fragments.
 function showLegendOfTwo(reading) {
@@ -198,6 +219,37 @@ const sceneNote = () => {
 };
 const failure = (res) => (res.converged === false ? `The electronic problem did not converge: ${res.error}` : `Calculation error: ${res.error}`);
 
+// ---- what a picture is asked to have beside the orbitals: what is shown of it now
+// The bond orders are shown in the tree of the world, and of selected atoms. Nothing is
+// worked out for a panel that is closed.
+function pictureAlso() {
+  const showsBondOrders = layout.left.shows('world') || Boolean(view.selection?.atoms);
+  return { bondOrders: showsBondOrders };
+}
+
+// What was asked for last, as text, to tell a change by.
+let alsoAsked = '';
+
+// Called when what is shown may have changed (a tab, the selection). The frames of a run
+// are asked for the new set from now on; and if what is on the screen lacks something that
+// is shown now, its picture is computed again.
+function askPicturesForWhatIsShown() {
+  const also = pictureAlso();
+  const asText = JSON.stringify(also);
+  if (asText === alsoAsked) return;
+  alsoAsked = asText;
+  if (edit.active) return;
+  const md = state.md;
+  const lacksBondOrders = also.bondOrders && shownResult() && !shownResult().bondOrders;
+  if (md) engine.md('set', { session: md.session, also, frame: lacksBondOrders && !md.running && !past });
+  if (!lacksBondOrders) return;
+  if (past) {
+    lookAt(past.number, true);
+  } else if (!md) {
+    recomputeMoved(state.molecule.positions);
+  }
+}
+
 // builds the scene from the library and shows it: new molecule(s), view reset
 async function recompute() {
   const scene = buildScene(library.find((m) => m.key === state.mol), library.find((m) => m.key === state.second));
@@ -205,7 +257,7 @@ async function recompute() {
   if (freshScene || scene.key !== state.molecule?.key) state.unpaired = state.experiment?.unpaired ?? scene.unpaired;
   freshScene = false;
   setStatus('Calculating…');
-  const res = await engine.compute({ numbers: scene.numbers, positions: scene.positions, charge: scene.charge, etemp: state.settings.etemp, solvent: state.settings.solvent, unpaired: state.unpaired });
+  const res = await engine.compute({ numbers: scene.numbers, positions: scene.positions, charge: scene.charge, etemp: state.settings.etemp, solvent: state.settings.solvent, unpaired: state.unpaired, also: pictureAlso() });
   if (!res) return; // superseded by a newer request
   if (!res.ok) { setStatus(failure(res), true); return; }
   fixSigns(res);
@@ -225,7 +277,11 @@ async function recompute() {
   const orbital = want === 'lumo' && lumo >= 0 ? lumo : want && !/^(homo|lumo)$/.test(want) ? Math.min(res.nmo - 1, Math.max(0, +want)) : firstShown(res);
   renderer.select(orbital); // the renderer has a new scene: it is told the orbital even if its number stays
   setView({ orbital });
-  if (scene.key !== lastMolKey) { lastMolKey = scene.key; state.settings.wallRadius = null; } // a wall set by hand was for the other scene
+  if (scene.key !== lastMolKey) {
+    lastMolKey = scene.key;
+    state.settings.wallRadius = null; // a wall set by hand was for the other scene
+    setView({ selection: null }); // and what was selected was an atom of the other scene
+  }
   showLegendOfTwo(reading);
   buildLabels();
   levels.build(state.result);
@@ -277,8 +333,7 @@ function drawShown(before, isJump = false) {
   const md = state.md;
   const reading = fragmentsShown();
   showLegendOfTwo(reading);
-  const namesShown = [...labels.children].map((label) => label.textContent).join(' ');
-  if (namesShown !== molecule.elements.join(' ')) buildLabels();
+  writeLabels();
   renderer.setScene(Float32Array.from(molecule.positions), res, {
     fragments: marksOfTwo(reading), planeRadius: md ? md.planeRadius : renderer.scene.planeRadius, extent: md?.extent,
   });
@@ -295,7 +350,7 @@ async function recomputeMoved(positions) {
   state.molecule = { ...state.molecule, positions };
   dirty = true;
   const m = state.molecule;
-  const res = await engine.compute({ numbers: m.numbers, positions, charge: m.charge, etemp: state.settings.etemp, solvent: state.settings.solvent, unpaired: state.unpaired });
+  const res = await engine.compute({ numbers: m.numbers, positions, charge: m.charge, etemp: state.settings.etemp, solvent: state.settings.solvent, unpaired: state.unpaired, also: pictureAlso() });
   if (!res) return;
   if (!res.ok) { setStatus(failure(res), true); return; }
   if (statusEl.classList.contains('error')) setStatus(sceneNote());
@@ -381,7 +436,155 @@ const buildInfo = () => {
     info.show({ result: state.result, md: state.md, formula: compositionNow(), unpaired: state.unpaired, solvent: state.settings.solvent });
   }
   showTopBar();
+  showSelection();
 };
+
+// ---- what is selected (selection.js), and the tree of the world
+
+// The rings drawn around the selected atoms: [{ place, role }] (ui/scene-marks.js). Worked
+// out when the selection or the scene changes, drawn with every frame.
+let ringsShown = [];
+
+// When the bond between two atoms last formed and last broke, up to a time, by the events
+// of the film: { formedAt, brokeAt }, each fs or null.
+function historyOfBond(first, second, upTo) {
+  let formedAt = null;
+  let brokeAt = null;
+  for (const event of film.events()) {
+    const formed = event.type === 'bond-formed';
+    if (!formed && event.type !== 'bond-broken') continue;
+    const time = inFemtoseconds(event.at.time);
+    if (time > upTo) break;
+    if (!event.atoms.includes(first) || !event.atoms.includes(second)) continue;
+    if (formed) formedAt = time;
+    else brokeAt = time;
+  }
+  return { formedAt, brokeAt };
+}
+
+// What is on the screen, as the panels of the selection read it.
+function sceneAsRead() {
+  const molecule = shownMolecule();
+  const res = shownResult();
+  const atomCount = molecule.elements.length;
+  const reading = fragmentsShown();
+  return {
+    molecule,
+    ids: idsOf(molecule),
+    reading,
+    bonds: bondsShown(),
+    chargeOf: (place) => (res?.charges ? res.charges[place] : null),
+    orderOf: (first, second) => (res?.bondOrders ? res.bondOrders[first * atomCount + second] : null),
+    // the name of the piece a place is in: its formula
+    pieceOf: (place) => pretty(formulaOf(molecule.elements.filter((_, other) => reading.fragmentOf[other] === reading.fragmentOf[place]))),
+  };
+}
+
+// What is selected, for the "Selected" block (ui/selected.js).
+function describeSelected(scene, found) {
+  const { molecule, ids, bonds } = scene;
+  if (found.kind === 'none') return { kind: 'none' };
+  if (found.kind === 'missing') return { kind: 'missing', names: found.missing };
+  if (found.kind === 'piece') {
+    let charge = 0;
+    for (const place of found.places) {
+      const ofAtom = scene.chargeOf(place);
+      charge = ofAtom === null || charge === null ? null : charge + ofAtom;
+    }
+    return { kind: 'piece', name: scene.pieceOf(found.places[0]), atomCount: found.places.length, charge };
+  }
+  if (found.kind === 'atom') {
+    const place = found.places[0];
+    const bondedTo = [];
+    for (const [first, second] of bonds) {
+      if (first !== place && second !== place) continue;
+      const other = first === place ? second : first;
+      bondedTo.push({ name: ids[other], order: scene.orderOf(place, other) });
+    }
+    return { kind: 'atom', name: ids[place], charge: scene.chargeOf(place), bondedTo };
+  }
+  const [first, second] = found.places;
+  const p = molecule.positions;
+  const distance = Math.hypot(p[3 * first] - p[3 * second], p[3 * first + 1] - p[3 * second + 1], p[3 * first + 2] - p[3 * second + 2]) * BOHR_ANGSTROM;
+  const bonded = bonds.some((bond) => bond.includes(first) && bond.includes(second));
+  const md = state.md;
+  const lookedAt = past ? past.moment.time : (md ? md.time : 0);
+  const history = historyOfBond(ids[first], ids[second], lookedAt);
+  const sameFragment = scene.reading.fragmentOf[first] === scene.reading.fragmentOf[second];
+  return {
+    kind: 'pair',
+    names: [ids[first], ids[second]],
+    distance,
+    bond: {
+      bonded,
+      since: bonded ? history.formedAt : null,
+      brokeAt: bonded ? null : history.brokeAt,
+      order: scene.orderOf(first, second),
+      started: Boolean(md && md.time > 0),
+      pieces: sameFragment ? [scene.pieceOf(first)] : [scene.pieceOf(first), scene.pieceOf(second)],
+    },
+  };
+}
+
+// The tree of the world, for the "World" tab (ui/world.js).
+function describeWorld(scene, found) {
+  const { ids, reading, bonds } = scene;
+  const pieces = [];
+  for (let fragment = 0; fragment < reading.count; fragment += 1) {
+    const atoms = [];
+    ids.forEach((id, place) => {
+      if (reading.fragmentOf[place] === fragment) atoms.push({ id, charge: scene.chargeOf(place) });
+    });
+    if (atoms.length) pieces.push({ name: scene.pieceOf(ids.indexOf(atoms[0].id)), atoms });
+  }
+  return {
+    pieces,
+    bonds: bonds.map(([first, second]) => ({ ids: [ids[first], ids[second]], order: scene.orderOf(first, second) })),
+    selected: {
+      atoms: found.places.map((place) => ids[place]),
+      pieceOf: view.selection?.pieceOf ?? null,
+      isPair: found.kind === 'pair',
+    },
+  };
+}
+
+// Shows what is selected, wherever it is shown: the rings in the scene, the "Selected"
+// block, the tree of the world if it is in sight. Called when the selection or what is on
+// the screen changes.
+function showSelection() {
+  if (edit.active || !shownResult()) {
+    ringsShown = [];
+    selectedBlock.show({ kind: 'none' });
+    worldTree.show(null);
+    return;
+  }
+  const scene = sceneAsRead();
+  const found = inScene(view.selection, scene.ids, scene.reading.fragmentOf);
+  ringsShown = found.places.map((place, index) => ({ place, role: found.kind === 'pair' && index === 1 ? 'second' : 'first' }));
+  selectedBlock.show(describeSelected(scene, found));
+  // The tree is made only while it is in sight.
+  if (layout.left.shows('world')) worldTree.show(describeWorld(scene, found));
+  dirty = true;
+}
+
+// A click in the tree or in the scene: what it selects.
+function selectAtom(id, withShift) {
+  setView({ selection: afterClickOnAtom(view.selection, id, withShift) });
+}
+function selectPiece(id) {
+  // a click on the piece that is selected takes the selection away
+  const reading = fragmentsShown();
+  const ids = idsOf(shownMolecule());
+  const selectedNow = view.selection?.pieceOf;
+  const isTheSame = selectedNow !== undefined && reading.fragmentOf[ids.indexOf(selectedNow)] === reading.fragmentOf[ids.indexOf(id)];
+  setView({ selection: isTheSame ? null : { pieceOf: id } });
+}
+function selectPair(first, second) {
+  const atoms = view.selection?.atoms ?? [];
+  const isTheSame = atoms.length === 2 && atoms.includes(first) && atoms.includes(second);
+  setView({ selection: isTheSame ? null : { atoms: [first, second] } });
+}
+
 
 // ---- looking back along the film
 
@@ -445,6 +648,7 @@ function sceneOfMoment(moment) {
   const valenceElectrons = numbers.reduce((sum, number) => sum + VALENCE[number], 0);
   const molecule = {
     ...state.molecule,
+    ids: places.map((atom) => head.ids[atom]),
     elements: numbers.map((number) => SYMBOLS[number]),
     numbers,
     positions,
@@ -470,7 +674,9 @@ function beginLookingBack() {
 }
 
 // Looks at the moment of the film with this number. The last moment is now.
-async function lookAt(number) {
+// again: compute the moment that is looked at once more (something is shown of it now that
+// its picture was not asked for).
+async function lookAt(number, again = false) {
   const last = film.count() - 1;
   if (!state.md || last < 1) return;
   if (number >= last) {
@@ -478,7 +684,7 @@ async function lookAt(number) {
     return;
   }
   const wanted = Math.max(0, number);
-  if (past?.number === wanted) return;
+  if (past?.number === wanted && !again) return;
   if (!past) beginLookingBack();
   const moment = film.moment(wanted);
   past.number = wanted;
@@ -496,6 +702,7 @@ async function lookAt(number) {
     charge: molecule.charge,
     unpaired: molecule.unpaired,
     calculator: moment.head.calculator,
+    also: pictureAlso(),
   });
   // A newer moment was asked for meanwhile, or the page has come back to now.
   if (!res || past?.moment !== moment) return;
@@ -576,7 +783,8 @@ const framing = () => renderer.scene[{ esp: 'espDistance', equi: 'equiDistance' 
 // potential is on the screen, or (rescale) for a new scene, which also sets the scale of the
 // colours. The scale then stays while the nuclei of the scene move.
 function refreshPotential(rescale = false) {
-  if (!shownResult() || (!rescale && view.mode === 'orbital')) return;
+  const drawsPotential = view.mode === 'esp' || view.mode === 'equi';
+  if (!shownResult() || (!rescale && !drawsPotential)) return;
   const m = shownMolecule(), sites = chargeSites(m.numbers, m.positions, shownResult());
   if (rescale) setView({ espScale: potentialScale(m.numbers, m.positions, sites) });
   renderer.setPotential(sites);
@@ -601,22 +809,54 @@ function setCut(patch) {
   if (c.on !== was.on || c.depth !== was.depth || c.field !== was.field) setView({ cut: c });
 }
 
-function buildLabels() {
-  labels.textContent = '';
-  for (const el of shownMolecule().elements) {
-    const s = document.createElement('span');
-    s.textContent = el;
-    labels.appendChild(s);
-  }
+// A charge as it is written at an atom and in the panels: with its sign.
+function chargeText(charge) {
+  const written = fmt(charge, 2);
+  return charge > 0 ? `+${written}` : written;
 }
 
+// What is written at each atom of what is on the screen: its name, its charge, both, or
+// nothing, by the layers "Atom names" and "Atom charges".
+function writeLabels() {
+  const ids = idsOf(shownMolecule());
+  const charges = view.charges ? shownResult()?.charges : null;
+  labels.hidden = !view.names && !view.charges;
+  while (labels.children.length > ids.length) {
+    labels.lastChild.remove();
+  }
+  while (labels.children.length < ids.length) {
+    labels.append(document.createElement('span'));
+  }
+  ids.forEach((id, place) => {
+    const parts = [];
+    if (view.names) parts.push(id);
+    if (charges) parts.push(chargeText(charges[place]));
+    setText(labels.children[place], parts.join(' '));
+  });
+}
+
+// (the labels of a scene whose atoms have changed)
+const buildLabels = () => writeLabels();
+
+// Puts what is drawn at the atoms where they are on the screen: the labels, the rings of
+// what is selected, the lines of the skeleton.
 function placeLabels(camera) {
   const w = canvas.clientWidth, h = canvas.clientHeight, p = shownMolecule().positions;
   const ox = canvas.offsetLeft, oy = canvas.offsetTop;
-  for (let k = 0; k < labels.children.length; k++) {
+  const points = [];
+  for (let k = 0; 3 * k < p.length; k++) {
     const [x, y] = project(p.subarray(3 * k, 3 * k + 3), camera, w, h);
-    labels.children[k].style.transform = `translate(${(ox + x + 7).toFixed(1)}px,${(oy + y - 19).toFixed(1)}px)`;
+    points.push([ox + x, oy + y]);
   }
+  for (let k = 0; k < labels.children.length && k < points.length; k++) {
+    labels.children[k].style.transform = `translate(${(points[k][0] + 7).toFixed(1)}px,${(points[k][1] - 19).toFixed(1)}px)`;
+  }
+  // The editor draws its own skeleton, and nothing is selected in it.
+  if (edit.active) {
+    sceneMarks.draw({ at: (place) => points[place], rings: [], bonds: null });
+    return;
+  }
+  sceneMarks.draw({ at: (place) => points[place], rings: ringsShown, bonds: view.skeleton ? bondsShown() : null });
 }
 
 function resize() {
@@ -626,15 +866,34 @@ function resize() {
 
 // ---- the wobble: the picture sways slowly about the upright axis of the view, so that its
 // depth is seen. The sway is counted from the moment it began, so it begins from where the
-// view stands. When it stops (the view is taken by hand, the editor opens, the wobble is
-// switched off) the view stays where the sway has brought it: nothing jumps back.
+// view stands. Nothing jumps when it is interrupted:
+//  - while the pointer is held in the picture, the sway stands still where it is, and goes
+//    on from there when the pointer is let go. A click changes nothing in the view.
+//  - when the view itself is turned by hand, when the editor opens, when the wobble is
+//    switched off, the sway ends and the view stays where the sway has brought it.
 const SWAY_WIDEST = 0.22; // radians to either side
 const SWAY_PER_MILLISECOND = 0.0008; // radians of the phase of the sway
 // beganAt: the time of the page's clock at which the sway began, null while there is none;
-// angle: how far it has turned the picture in the last frame, radians.
-const sway = { beganAt: null, angle: 0 };
+// angle: how far it has turned the picture in the last frame, radians; heldSince: the time
+// since which it stands still under a held pointer, null while it goes.
+const sway = { beganAt: null, angle: 0, heldSince: null };
 
+// The picture is redrawn frame after frame while the sway goes.
 const swayAllowed = () => view.wobble && !hands.drag && !edit.active;
+
+// The pointer is held in the picture: the sway stands still.
+function holdSway() {
+  if (sway.beganAt !== null && sway.heldSince === null) {
+    sway.heldSince = performance.now();
+  }
+}
+
+// The pointer is let go: the sway goes on from where it stood.
+function letSwayGo() {
+  if (sway.heldSince === null) return;
+  sway.beganAt += performance.now() - sway.heldSince;
+  sway.heldSince = null;
+}
 
 // Ends the sway, leaving the view as the last frame showed it.
 function stopSway() {
@@ -642,16 +901,19 @@ function stopSway() {
   Object.assign(view.camera, turnCamera(view.camera, sway.angle, 0));
   sway.beganAt = null;
   sway.angle = 0;
+  sway.heldSince = null;
 }
 
-// How far the sway turns the picture at this time of the page's clock, radians. Begins the
-// sway when it is allowed and ends it when it is not.
+// How far the sway turns the picture at this time of the page's clock, radians.
 function swayAt(time) {
-  if (!swayAllowed()) {
+  if (!view.wobble || edit.active) {
     stopSway();
     return 0;
   }
+  if (sway.heldSince !== null) return sway.angle;
   if (sway.beganAt === null) {
+    // It does not begin under a pointer that is turning the view.
+    if (hands.drag) return 0;
     sway.beganAt = time;
   }
   sway.angle = SWAY_WIDEST * Math.sin((time - sway.beganAt) * SWAY_PER_MILLISECOND);
@@ -664,7 +926,10 @@ function swayAt(time) {
 function render(swayAngle, exact = false) {
   const camera = swayAngle ? turnCamera(view.camera, swayAngle, 0) : { ...view.camera };
   renderer.setPlane(view.cut.on && !edit.active ? cutPlane(camera) : null);
-  if (shownResult() && !(edit.active && !edit.cloud)) renderer.draw(camera, { body: view.body, exact, view: view.mode, espScale: view.mode === 'equi' ? view.equiVolts / HARTREE_EV : espFull(view) }); else renderer.clear();
+  // Without a picture of the electrons ("None") the renderer leaves the cloud of the level out.
+  const picture = view.mode === 'none' ? 'orbital' : view.mode;
+  const espScale = view.mode === 'equi' ? view.equiVolts / HARTREE_EV : espFull(view);
+  if (shownResult() && !(edit.active && !edit.cloud)) renderer.draw(camera, { body: view.body, exact, view: picture, espScale, cloud: view.mode !== 'none' }); else renderer.clear();
   placeLabels(camera);
   shownCamera = camera;
   if (edit.active) edit.draw(camera);
@@ -720,7 +985,8 @@ function frame(ts) {
 // ---- what follows a change of the view
 onView(['orbital'], () => renderer.select(view.orbital));
 onView(['mode'], () => refreshPotential());
-onView(['names'], () => { labels.hidden = !view.names; });
+onView(['names', 'charges'], () => writeLabels());
+onView(['selection'], () => { showSelection(); askPicturesForWhatIsShown(); });
 onView(null, () => { dirty = true; });
 
 // ---- controls
@@ -784,6 +1050,7 @@ const run = createRun({
   },
   recompute: () => recompute(),
   recomputeAt: (positions) => recomputeMoved(positions),
+  pictureAlso: () => pictureAlso(),
 });
 engine.onFrame = (f) => run.onFrame(f);
 engine.onFilm = (message) => takeFilm(message);
@@ -800,7 +1067,11 @@ const refreshMd = () => {
 // ---- the frame (ui/frame.js, ui/film.js) and the panels (ui/)
 // A panel of the top bar has opened or closed: the circle of the wall is drawn while the
 // settings of the run are in sight.
-const layout = createFrame({ popoverChanged: () => { dirty = true; } });
+const layout = createFrame({
+  popoverChanged: () => { dirty = true; },
+  // The tree of the world is made when it comes into sight, and its numbers are asked for.
+  leftChanged: () => { showSelection(); askPicturesForWhatIsShown(); },
+});
 layout.popovers.add('scene', $('scene-open'), $('scene-popover'));
 layout.popovers.add('layers', $('layers-open'), $('layers-popover'));
 layout.popovers.add('run-settings', $('run-settings-open'), $('run-settings'), [$('chip-temperature'), $('chip-speed')]);
@@ -816,6 +1087,9 @@ $('film-start').addEventListener('click', () => lookAt(0));
 $('film-back').addEventListener('click', () => lookBy(-1));
 $('past-back').addEventListener('click', () => backToNow());
 const experimentTab = createExperimentTab($('tab-experiment'));
+const selectedBlock = createSelected($('selected'), { clear: () => setView({ selection: null }) });
+const worldTree = createWorldTree($('tab-world'), { atom: selectAtom, piece: selectPiece, pair: selectPair });
+const sceneMarks = createSceneMarks($('marks'));
 const tools = createTools($('tools'), { view, set: setView, onView });
 const info = createInfo($('info'));
 const levels = createLevels($('levels'), { view, onView, select: selectOrbital });
@@ -857,7 +1131,7 @@ async function showEdited(scene, { follow } = {}) {
   state.molecule = scene;
   buildLabels();
   dirty = true;
-  const res = await engine.compute({ numbers: scene.numbers, positions: scene.positions, charge: scene.charge, etemp: state.settings.etemp, solvent: state.settings.solvent, unpaired: state.unpaired });
+  const res = await engine.compute({ numbers: scene.numbers, positions: scene.positions, charge: scene.charge, etemp: state.settings.etemp, solvent: state.settings.solvent, unpaired: state.unpaired, also: pictureAlso() });
   if (!res || seq !== shows) return false; // a newer state is on its way
   if (!res.ok) {
     state.result = null;
@@ -970,11 +1244,18 @@ const edit = createEditMode({
 
 // dragging by (dx, dy) pixels turns the view about the axes of the screen, without end
 function turnView(dx, dy) {
+  stopSway(); // the view is turned from where the wobble has brought it
   Object.assign(view.camera, turnCamera(view.camera, -dx * 0.008, -dy * 0.008));
   agent.personTook();
   dirty = true;
 }
 
+// A press that has moved less than this, px, before the button is let go is a click.
+const CLICK_MOVES_UNDER = 4;
+// Two clicks on one atom within this time, ms, are a double click.
+const DOUBLE_CLICK_WITHIN = 400;
+// The last click with the Select tool: the atom it was on (null: beside the atoms), and when.
+let lastClick = { id: null, at: 0 };
 const membersOf = (member) => state.molecule.elements.map((_, k) => k).filter(member);
 const nucleusAt = (x, y) => (state.result ? atomAt(canvas, shownCamera, state.molecule.positions, x, y, 18) : -1);
 
@@ -984,7 +1265,7 @@ const nucleusAt = (x, y) => (state.result ? atomAt(canvas, shownCamera, state.mo
 const hands = {
   drag: null,
   down(e) {
-    stopSway(); // what is taken hold of is the picture as it is drawn
+    holdSway(); // the picture stands still under the pointer
     const [x, y] = local(canvas, e), drag = hands.drag = { x: e.clientX, y: e.clientY, moved: 0, mode: 'view' };
     const k = view.tool === 'carry' && !past ? nucleusAt(x, y) : -1;
     // what is moved by hand is the fragment the nucleus is in right now; with a single
@@ -1019,17 +1300,37 @@ const hands = {
       run.place(translated(state.molecule, drag.member, by), { cmd: 'shift', atoms: membersOf(drag.member), by });
     } else if (drag.mode === 'turn') {
       run.place(rotated(state.molecule, drag.member, cam.up, dx * 0.01, cam.rt, dy * 0.01), { cmd: 'turn', atoms: membersOf(drag.member), turns: [[cam.up, dx * 0.01], [cam.rt, dy * 0.01]] });
-    } else turnView(dx, dy);
+    } else if (drag.moved >= CLICK_MOVES_UNDER) {
+      // (a press that has barely moved is a click, not a turn of the view)
+      turnView(dx, dy);
+    }
   },
-  up() {
+  up(e) {
+    // With the Select tool a press that did not move is a click: on an atom it selects the
+    // atom (with Shift, as the second of two), beside the atoms it selects nothing. A second
+    // click on the same atom soon after the first selects the piece the atom is in.
+    const drag = hands.drag;
+    if (drag && view.tool === 'select' && drag.moved < CLICK_MOVES_UNDER && e?.type === 'pointerup') {
+      const [x, y] = local(canvas, e);
+      const place = shownResult() ? atomAt(canvas, shownCamera, shownMolecule().positions, x, y, 18) : -1;
+      const id = place < 0 ? null : idsOf(shownMolecule())[place];
+      const now = performance.now();
+      // (a click with Shift takes or lets go a second atom, and is no half of a double click)
+      const isSecondOfTwo = id !== null && !e.shiftKey && id === lastClick.id && now - lastClick.at < DOUBLE_CLICK_WITHIN;
+      lastClick = { id: e.shiftKey ? null : id, at: now };
+      if (id === null) setView({ selection: null });
+      else if (isSecondOfTwo) setView({ selection: { pieceOf: id } });
+      else selectAtom(id, e.shiftKey);
+    }
     if (hands.drag?.resume && state.md) run.command('run');
+    letSwayGo();
     hands.drag = null;
     canvas.style.cursor = '';
     dirty = true;
   },
   // the atoms were numbered anew (a fragment left the scene, an agent changed it): let go, and
   // the run is not started again
-  drop() { hands.drag = null; },
+  drop() { letSwayGo(); hands.drag = null; },
 };
 
 // the wheel: zoom; with Ctrl among the surfaces of equal potential, their value; with Shift
@@ -1079,6 +1380,10 @@ window.chemsim = {
   past: () => past,
   lookAt,
   backToNow,
+  // What the pictures are asked to have beside the orbitals now: { bondOrders }.
+  pictureAlso: () => pictureAlso(),
+  // Selects in the world, as a click would: null, { atoms: [id] }, { atoms: [id, id] }, { pieceOf: id }.
+  setSelection: (selection) => setView({ selection }),
   // What is on the screen: the world as it is now, or the moment that is looked at.
   shown: () => ({ molecule: shownMolecule(), result: shownResult() }),
   renderer,
