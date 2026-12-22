@@ -343,8 +343,15 @@ fn print_boundary(boundary: &Boundary) {
         println!("{time:>8} fs  {what}");
     }
     for entry in &boundary.applied {
-        let what = entry.action.to_json();
-        println!("{time:>8} fs  {}: {what}", entry.by);
+        // What was asked for says it shortest; a journal without it has what it came to.
+        match &entry.asked {
+            Some(asked) => println!("{time:>8} fs  {}: {asked}", entry.by),
+            None => {
+                for action in &entry.actions {
+                    println!("{time:>8} fs  {}: {}", entry.by, action.to_json());
+                }
+            }
+        }
     }
     for error in &boundary.errors {
         println!("{time:>8} fs  error: {error}");

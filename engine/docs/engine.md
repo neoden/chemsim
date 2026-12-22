@@ -52,7 +52,10 @@ whoever drives it to look and act.
 **Interpretation versus resolution.** Selectors ("the H bonded to N1"), axes ("the lone pair
 of `N1`") and conditions rely on how the engine reads the world. Every action is first
 resolved into a form with explicit atoms and numbers, the world changes only by applying that
-form, and the journal keeps it. A journal therefore replays without interpretation.
+form, and the journal keeps it. A journal therefore replays without interpretation. Beside
+that form an entry of the journal has the action as it was asked for (a push with an energy,
+where the resolved form has a velocity for every atom): it says what was meant, a replay
+carries it on and never reads it.
 
 **Nothing hidden.** Every number that changes a result is in the scenario, and every amount
 is written with its unit. When the engine interprets, it names its rule.

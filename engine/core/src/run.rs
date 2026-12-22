@@ -2,12 +2,13 @@
 //!
 //! The run keeps two records that must not be confused. The **events** are what the engine
 //! noticed: a bond formed, the composition changed, an event somebody named happened. The
-//! **journal** is what was done to the world, by whom, resolved. Neither is part of the
-//! world.
+//! **journal** is what was done to the world, by whom: what was asked for, and what it came
+//! to, resolved. Neither is part of the world.
 
 use std::collections::BTreeMap;
 
 use serde::Serialize;
+use serde_json::Value;
 
 use crate::action::ResolvedAction;
 use crate::model::Model;
@@ -168,10 +169,15 @@ pub const EVENT: Definition = Definition {
 pub const JOURNAL_ENTRY: &[Field] = &[
     Field::required("at", Moment::KIND, "the boundary it was done at"),
     Field::required("by", Kind::Text, "who did it"),
+    Field::optional(
+        "asked",
+        Kind::Anything,
+        "the action as it was asked for, as it was written: a push with an energy, where          `do` has the velocity of every atom. It tells what was meant; it is not done again",
+    ),
     Field::required(
         "do",
-        Kind::Defined(&crate::action::ACTION),
-        "the action, resolved: with explicit atoms and amounts",
+        Kind::List(&Kind::Defined(&crate::action::ACTION)),
+        "what it came to: resolved actions, with explicit atoms and amounts, in their order",
     ),
 ];
 
@@ -221,14 +227,21 @@ pub enum EventKind {
     },
 }
 
-/// One thing done to the world.
+/// One thing done to the world: what was asked for, and what it came to.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct JournalEntry {
     pub at: Moment,
     /// Who did it: `scenario`, `user`, `ai`, or a client's name.
     pub by: String,
+    /// The action as it was asked for, as it was written. It tells what was meant (a push
+    /// with an energy) and is never done again: a replay does `actions`. `None` where
+    /// nothing says: the building of a world by its scenario, and the entries of a replayed
+    /// journal that does not have it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub asked: Option<Value>,
+    /// What it came to: the resolved actions that changed the world, in their order.
     #[serde(rename = "do")]
-    pub action: ResolvedAction,
+    pub actions: Vec<ResolvedAction>,
 }
 
 /// What happened at one boundary between two steps.
@@ -279,7 +292,8 @@ impl Run {
             .map(|resolved| JournalEntry {
                 at: started_at,
                 by: "scenario".into(),
-                action: resolved.clone(),
+                asked: None,
+                actions: vec![resolved.clone()],
             })
             .collect();
         Run {

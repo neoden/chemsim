@@ -29,7 +29,7 @@ try {
 
   const registered = await appWindow.chemsim.webmcp.registered;
   note(`the page found WebMCP in this browser (${registered.registeredWith}) and registered ${registered.tools.length} tools, ${registered.failed.length} refused`,
-    registered.registeredWith !== null && registered.tools.length === 25 && registered.failed.length === 0);
+    registered.registeredWith !== null && registered.tools.length === 26 && registered.failed.length === 0);
 
   if (registered.registeredWith === 'document.modelContext') {
     // What the browser itself holds, and calling a tool through it, as its agent would.
@@ -37,7 +37,7 @@ try {
     const held = await context.getTools();
     const names = held.map((tool) => tool.name);
     note(`the browser holds them: ${names.join(', ')}`,
-      names.length === 25 && ['query', 'act', 'run', 'describe', 'help', 'look', 'build'].every((name) => names.includes(name)));
+      names.length === 26 && ['query', 'act', 'run', 'describe', 'help', 'look', 'build'].every((name) => names.includes(name)));
     const run = held.find((tool) => tool.name === 'run');
     note(`with their descriptions and schemas: run takes ${JSON.stringify(run.inputSchema?.required ?? JSON.parse(run.inputSchema).required)}`,
       /Lets the run go on/.test(run.description) && /pace the person can watch/.test(run.description));

@@ -150,7 +150,7 @@ try {
     const inTheEngine = await distanceOf('B1', 'N1');
     const replay = JSON.parse(JSON.stringify(await chemsim.journal())).scenario.replay ?? [];
     const placings = journalSaid().filter((text) => text.startsWith('Placed'));
-    note(`let go, it is one action for the engine (${replay.length - replayBefore} more in its journal, "${replay.at(-1)?.do.action}" by "${replay.at(-1)?.by}") and one row: ${placings.join(' | ')}; the engine has the atoms ${inTheEngine.toFixed(4)} Å apart`,
+    note(`let go, it is one action for the engine (${replay.length - replayBefore} more in its journal, "${replay.at(-1)?.do[0].action}" by "${replay.at(-1)?.by}") and one row: ${placings.join(' | ')}; the engine has the atoms ${inTheEngine.toFixed(4)} Å apart`,
       replay.length - replayBefore >= 1 && replay.at(-1).by === 'user' && placings.length === 1 && Math.abs(inTheEngine - 3.2) < 1e-6
       && page.querySelector('#marks text.gap').style.display === 'none');
 

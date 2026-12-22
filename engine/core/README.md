@@ -356,6 +356,11 @@ temperature, say).
   with the charge the world gives them, not as a neutral pair.
 - **A replayed run keeps its authors.** Every entry of a journal says who did it (`by`), and
   replaying the journal writes the same authors again.
+- **An entry of a journal is one thing done: what was asked for and what it came to.**
+  `asked` is the action as `act` was given it, as it was written; `do` is the list of
+  resolved actions it came to. A replay does `do` and carries `asked` on without reading it,
+  so a journal still replays without interpretation. The building of a world by the `setup`
+  of its scenario is written resolved, without `asked`: the scenario has it as it was written.
 - **A saved world keeps the number of its step,** so a world that is loaded goes on counting.
 - **`shake` takes `molecules`, a list, and each item is one molecule.** The field is not
   `what`, because everywhere else a list of selectors is all their atoms together. An item

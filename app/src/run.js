@@ -17,12 +17,14 @@ import { inBohr, inFemtoseconds, inKelvin } from './quantities.js';
 // planeRadius() (the radius of the drawn region of the scene at rest), holding() (a molecule is
 // being moved by hand: the view keeps still); what the run tells the page: redraw(),
 // runChanged() (the run or its settings changed: their panel), chart() (the plot of the energies),
-// showFrame(positions, result), select(orbital), info() (the summary), atomsChanged() (the
-// atoms of the scene were left out or added and are numbered anew), runStopped();
+// showFrame(positions, result), select(orbital), info() (the summary), atomsChanged(isAnotherWorld)
+// (the atoms of the scene were left out or added and are numbered anew; isAnotherWorld: they
+// are those of a world that a scenario described), runStopped();
 // fragments() (the fragments the scene is in now: { fragmentOf, count });
 // recompute() (the scene from the start), recomputeAt(positions) (the scene, nuclei moved);
 // startAgain() (the person's "Reset": the world from time zero, as it was set up);
-// pictureAlso() (what the pictures of the frames have beside the orbitals: what is shown).
+// pictureAlso() (what the pictures of the frames have beside the orbitals: what is shown);
+// replayChanged() (how much of a journal the world replays is still ahead has changed).
 export function createRun(page) {
   const { state, view, engine, setStatus, sceneNote, pretty } = page;
 
@@ -111,7 +113,7 @@ export function createRun(page) {
     };
     state.unpaired = sc.unpaired;
     state.result = null; // the orbitals of another set of atoms are new ones
-    page.atomsChanged();
+    page.atomsChanged(Boolean(f.another));
     md.extent = Math.max(md.extent, 1.3 * (farthest(f.positions) + 1));
   }
 
@@ -201,9 +203,13 @@ export function createRun(page) {
     if (f.bonds) md.bonds = f.bonds;
     if (f.kept) applyDrop(f);
     if (f.scene) applyScene(f);
+    // What a journal that the world replays did on the way: the settings follow it.
+    if (f.world) follow(f.world);
     Object.assign(md, { time: f.time, steps: f.steps, epot: f.epot, ekin: f.ekin, etot: f.etot, temperature: f.temperature, rate: f.rate });
+    takeReplay(f);
     page.chart();
-    if (!state.settings.wall) followFragments(f);
+    // While a journal is replayed, what leaves the world leaves it by the journal.
+    if (!state.settings.wall && !md.replay) followFragments(f);
     // While a molecule is held the page has its nuclei where the hand put them: a frame of
     // the world, which does not know of it yet, does not put them back.
     if (f.result?.coeff && !held) { f.result.ms = 0; page.showFrame(f.positions, f.result); }
@@ -213,6 +219,22 @@ export function createRun(page) {
     if (changed) page.runChanged();
     state.frames++;
     page.redraw();
+  }
+
+  // What is still ahead of a journal that the world replays (a saved experiment that was
+  // opened): md.replay is { ahead, endsAt, ended }, or null when nothing is. ahead: how many
+  // of its actions are still to be done; endsAt: the time, fs, at which the run it tells of
+  // ends, or null once the world is past it; ended: the run has just come to that end.
+  function takeReplay(f) {
+    const md = state.md;
+    const before = md.replay;
+    const ahead = f.replayAhead ?? 0;
+    const endsAt = f.replayEndsAt ?? null;
+    const isReplaying = ahead > 0 || endsAt !== null;
+    const ended = Boolean(before) && !isReplaying;
+    md.replay = isReplaying ? { ahead, endsAt } : null;
+    const changed = (before?.ahead ?? 0) !== ahead || (before?.endsAt ?? null) !== endsAt;
+    if (changed) page.replayChanged(ended);
   }
 
   // What the controls of the dynamics do to the run (the panel is ui/dynamics.js)
@@ -324,8 +346,38 @@ export function createRun(page) {
     if (answer.page && state.md === md) {
       md.running = false;
       md.keepAll = false;
+      // (what a journal still had ahead is not part of how the world was set up)
+      md.replay = null;
       follow(answer.page);
     }
+    return answer.reply;
+  }
+
+  // Another world in the place of this one: the one a scenario describes (a saved
+  // experiment). Resolves with what the engine answered; a scenario that is refused leaves
+  // the world as it was.
+  async function open(scenario) {
+    const md = state.md;
+    if (!md) return { error: 'there is no world to put it in the place of' };
+    const answer = await engine.call(md.session, 'start', { scenario }, { by: 'person' });
+    if (answer.page && state.md === md) {
+      md.running = false;
+      md.keepAll = false;
+      md.replay = null;
+      // The new world is looked at about its own middle.
+      md.origin = [0, 0, 0];
+      md.originAtZero = null;
+      follow(answer.page);
+    }
+    return answer.reply;
+  }
+
+  // The journal of the world as a scenario of the engine, with what the world still has to
+  // replay (workers/worker.js, wholeJournal): { scenario }, or a refusal with `error`.
+  async function wholeJournal() {
+    const md = state.md;
+    if (!md) return { error: 'there is no world to save' };
+    const answer = await engine.call(md.session, 'whole_journal', {}, { by: 'person' });
     return answer.reply;
   }
 
@@ -380,5 +432,5 @@ export function createRun(page) {
     page.redraw();
   }
 
-  return { start, command, stop, hold, letGo, act, again, follow, onFrame, controls, wallFor, wallInView };
+  return { start, command, stop, hold, letGo, act, again, open, wholeJournal, follow, onFrame, controls, wallFor, wallInView };
 }

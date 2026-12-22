@@ -129,6 +129,16 @@ export function createJournal() {
     return put({ id: lastId, kind: 'action', time, step, by, repeats, actions, text: say(actions) });
   }
 
+  // The rows of what was done at a step are said again: the page calls the atoms they name
+  // by other names than when they were listed. say(actions): the words of a row.
+  function sayAgain(step, say) {
+    for (const entry of entries) {
+      if (entry.kind !== 'action' || entry.step !== step) continue;
+      entry.text = say(entry.actions);
+    }
+    changes += 1;
+  }
+
   function addEvent({ time, step, text }) {
     lastId += 1;
     return put({ id: lastId, kind: 'event', time, step, text });
@@ -151,6 +161,7 @@ export function createJournal() {
     clear,
     backToZero,
     addAction,
+    sayAgain,
     addEvent,
     addNote,
     removeNote,

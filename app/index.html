@@ -9,13 +9,14 @@
 <body>
 <header class="top" id="top">
   <button type="button" id="left-toggle" class="icon-button" aria-expanded="false" aria-controls="left" aria-label="Show or hide the left panel: experiment, world, journal" title="Experiment, world, journal"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="12" height="10" rx="1.5"></rect><line x1="6" y1="3" x2="6" y2="13"></line></svg></button>
-  <button type="button" id="scene-open" class="title-button" aria-expanded="false" aria-controls="scene-popover" title="Choose an experiment or molecules">
+  <button type="button" id="scene-open" class="title-button" aria-expanded="false" aria-controls="scene-popover" title="Saved experiments and molecules">
     <span class="title-words">
       <span id="scene-title">Untitled experiment</span>
       <span id="scene-state"></span>
     </span>
     <svg aria-hidden="true" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6 L8 10 L12 6"></path></svg>
   </button>
+  <button type="button" id="save-open" class="word-button" aria-expanded="false" aria-controls="save-popover" title="Save this world as an experiment: how it was set up, everything done in it at its time, the notes">Save</button>
 
   <div class="time-buttons" id="time-buttons" role="group" aria-label="Time">
     <button type="button" id="film-start" class="icon-button" aria-label="To the start of the film" title="To the start of the film" disabled><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="4" x2="4" y2="12"></line><path d="M12 4 L6.5 8 L12 12 Z"></path></svg></button>
@@ -54,11 +55,29 @@
     </div>
   </div>
 
-  <div class="popover" id="scene-popover" role="group" aria-label="Experiment and molecules" hidden>
-    <fieldset id="scene-fields">
-    <label class="field" title="Ready-made experiments: two molecules, the settings they need and a hint on what to do"><span>Experiment</span>
-      <select id="experiment"></select>
+  <div class="popover" id="save-popover" role="group" aria-label="Save the experiment" hidden>
+    <label class="field"><span>Name</span>
+      <input type="text" id="save-name" maxlength="80" aria-label="The name of the experiment">
     </label>
+    <div class="row">
+      <button type="button" id="save-keep" title="Keep the world under this name (Enter)">Save</button>
+      <button type="button" id="save-as-new" title="Keep it beside the saved experiment this world came from, which stays as it is" hidden>Save as new</button>
+    </div>
+    <p class="note" id="save-said"></p>
+  </div>
+
+  <div class="popover" id="scene-popover" role="group" aria-label="Saved experiments and molecules" hidden>
+    <fieldset id="scene-fields">
+    <label class="field" title="The experiments saved in this browser, by you and by the agent"><span>Saved</span>
+      <select id="saved"></select>
+    </label>
+    <div class="row">
+      <button type="button" id="saved-open" title="Open it: the world as it was set up, at time zero, with everything that was done later ahead. The world there is now is dropped.">Open</button>
+      <button type="button" id="saved-export" title="Write it to a file, JSON: a scenario the engine runs without the page">Export</button>
+      <button type="button" id="saved-delete" title="Take it out of this browser">Delete</button>
+      <button type="button" id="saved-import" title="Take in an experiment from a file, JSON: one that was exported, or any scenario of the engine">Import…</button>
+    </div>
+    <input type="file" id="saved-file" accept=".json,application/json" hidden>
     <label class="field"><span>Molecule</span>
       <select id="mol"></select>
     </label>

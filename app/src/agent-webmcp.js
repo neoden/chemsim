@@ -134,6 +134,18 @@ const PAGE_TOOLS = [
       return api.note(text, options);
     },
   },
+  {
+    name: 'save',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'what the experiment is called in the list of saved' },
+      },
+      required: ['name'],
+      additionalProperties: false,
+    },
+    call: (api, input) => api.save(input.name),
+  },
   { name: 'view', inputSchema: NO_ARGUMENTS, call: (api) => api.view() },
   { name: 'release', inputSchema: NO_ARGUMENTS, call: (api) => api.release() },
 ];

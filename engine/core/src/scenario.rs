@@ -61,8 +61,8 @@ pub enum WrittenBeginning {
     Setup(Vec<Action>),
 }
 
-/// One entry of a journal that is replayed: a resolved action, when it was done, counted
-/// from the start of the run, and by whom.
+/// One entry of a journal that is replayed: what one action came to, when it was done,
+/// counted from the start of the run, and by whom.
 ///
 /// Only a journal has actions at times. It is exact: its actions name their atoms and
 /// their amounts, and were resolved in the very world the replay passes through. Whoever
@@ -71,8 +71,10 @@ pub enum WrittenBeginning {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ReplayStep {
     pub at_fs: f64,
-    /// Always a resolved action.
-    pub action: Action,
+    /// What is done: always resolved actions.
+    pub actions: Vec<Action>,
+    /// The action these came from, as it was asked for. It is carried, and not read.
+    pub asked: Option<Value>,
     pub by: String,
 }
 
@@ -183,7 +185,8 @@ impl Scenario {
         Field::optional(
             "replay",
             Kind::List(&Kind::Object(REPLAY_ENTRY)),
-            "a journal to do again, as `journal` writes it: resolved actions at their times",
+            "a journal to do again, as `journal` writes it: what was done at its times, \
+             resolved, each with the action it was asked for as",
         ),
         Field::optional(
             "studies",
@@ -296,10 +299,17 @@ pub const REPLAY_ENTRY: &[Field] = &[
     ),
     Field::required(
         "do",
-        Kind::Defined(&ACTION),
-        "the resolved action that was applied",
+        Kind::List(&Kind::Defined(&ACTION)),
+        "what is done: the resolved actions that were applied, in their order",
     ),
     Field::required("by", Kind::Text, "who did it"),
+    Field::optional(
+        "asked",
+        Kind::Anything,
+        "the action these came from, as it was asked for (a push with an energy, where `do` \
+         has the velocity of every atom). It tells what was meant; the replay does `do` and \
+         never reads it",
+    ),
 ];
 
 /// Reads the journal a scenario replays: resolved actions, in the order of their times.
@@ -310,20 +320,30 @@ fn replay_from_json(written: &Value) -> Result<Vec<ReplayStep>> {
     let mut steps: Vec<ReplayStep> = Vec::new();
     for (number, item) in list.iter().enumerate() {
         let place = format!("replay[{number}]");
-        let in_place = |error: Error| error.in_context(&place).as_scenario_error();
         let object = item
             .as_object()
-            .ok_or_else(|| Error::scenario(format!("{place}: an entry is {{ at, do, by }}")))?;
+            .ok_or_else(|| {
+                Error::scenario(format!("{place}: an entry is {{ at, do, by, asked }}"))
+            })?;
         let fields = Fields::of_map(object, &place, REPLAY_ENTRY)
             .map_err(|error| error.as_scenario_error())?;
         let at: Duration = fields
             .required("at")
             .map_err(|error| error.as_scenario_error())?;
-        let written_action: Value = fields
-            .required_with("do", |written, _| Ok(written.clone()))
+        let written_actions: Vec<Value> = fields
+            .required_with("do", |written, _| {
+                written.as_array().cloned().ok_or_else(|| {
+                    Error::scenario(format!(
+                        "{place}.do is a list of resolved actions: what one action came to"
+                    ))
+                })
+            })
             .map_err(|error| error.as_scenario_error())?;
         let by: String = fields
             .required("by")
+            .map_err(|error| error.as_scenario_error())?;
+        let asked: Option<Value> = fields
+            .optional_with("asked", |written, _| Ok(written.clone()))
             .map_err(|error| error.as_scenario_error())?;
 
         let at_fs = at.in_femtoseconds();
@@ -337,19 +357,33 @@ fn replay_from_json(written: &Value) -> Result<Vec<ReplayStep>> {
                  things were done"
             )));
         }
-        let action = Action::from_json(&written_action).map_err(in_place)?;
-        // What is interpreted against the world (a selector, a named molecule) is not for a
-        // journal: it would be read again, in a world nobody has looked at.
-        let is_resolved = matches!(action, Action::Resolved(_) | Action::Set(_));
-        if !is_resolved {
-            return Err(Error::scenario(format!(
-                "{place}.do: a journal has resolved actions ({}), not \"{}\". To act in the \
-                 middle of a run, pause it with an event and act on what is there",
-                crate::action::RESOLVED_NAMES.join(", "),
-                action.name()
-            )));
+        let mut actions = Vec::new();
+        for (part, written_action) in written_actions.iter().enumerate() {
+            let action = Action::from_json(written_action).map_err(|error| {
+                error
+                    .in_context(&format!("{place}.do[{part}]"))
+                    .as_scenario_error()
+            })?;
+            // What is interpreted against the world (a selector, a named molecule) is not
+            // for a journal: it would be read again, in a world nobody has looked at.
+            let is_resolved = matches!(action, Action::Resolved(_) | Action::Set(_));
+            if !is_resolved {
+                return Err(Error::scenario(format!(
+                    "{place}.do[{part}]: a journal has resolved actions ({}), not \"{}\". \
+                     To act in the middle of a run, pause it with an event and act on what \
+                     is there",
+                    crate::action::RESOLVED_NAMES.join(", "),
+                    action.name()
+                )));
+            }
+            actions.push(action);
         }
-        steps.push(ReplayStep { at_fs, action, by });
+        steps.push(ReplayStep {
+            at_fs,
+            actions,
+            asked,
+            by,
+        });
     }
     Ok(steps)
 }
@@ -374,7 +408,7 @@ pub struct WrittenScenario {
     /// What a run of it looks for. A journal has one: where the run it tells of stood.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub events: Vec<WrittenEvent>,
-    /// For a journal: what was done, resolved, at its times.
+    /// For a journal: what was done at its times, as it was asked for and resolved.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub replay: Vec<WrittenStep>,
     pub meta: WrittenMeta,
@@ -393,12 +427,15 @@ pub struct WrittenElapsed {
     pub elapsed: Duration,
 }
 
-/// Something done at a time, counted from the start of the run, and by whom.
+/// Something done at a time, counted from the start of the run, and by whom: what was
+/// asked for, if the journal has it, and what it came to.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct WrittenStep {
     pub at: Duration,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub asked: Option<Value>,
     #[serde(rename = "do")]
-    pub action: ResolvedAction,
+    pub actions: Vec<ResolvedAction>,
     pub by: String,
 }
 
@@ -562,22 +599,38 @@ pub(crate) mod tests {
         let translate = json!({
             "action": "translate", "atoms": ["H1"], "by": { "unit": "bohr", "amount": [0, 0, 1] }
         });
+        let push = json!({
+            "action": "push", "what": { "fragment_of": "H1" }, "toward": "H3",
+            "energy": { "unit": "kcal_mol", "amount": 3 }
+        });
         let scenario = read(&with_replay(json!([
-            { "at": fs(1), "do": translate, "by": "ai" },
-            { "at": fs(1), "do": { "action": "set", "thermostat": null }, "by": "user" }
+            { "at": fs(1), "do": [translate, translate], "by": "ai", "asked": push },
+            { "at": fs(1), "do": [{ "action": "set", "thermostat": null }], "by": "user" }
         ])))
         .unwrap();
         assert_eq!(scenario.replay.len(), 2);
         assert_eq!(scenario.replay[1].by, "user");
+        // One entry is what one action came to, with the action as it was asked for. That
+        // one is carried as it is written: nothing reads it against the world.
+        assert_eq!(scenario.replay[0].actions.len(), 2);
+        assert_eq!(scenario.replay[0].asked, Some(push));
+        assert_eq!(scenario.replay[1].asked, None);
 
         // What would be read against the world again is not for a journal.
         let interpreted = refusal(&with_replay(json!([{
             "at": fs(1), "by": "ai",
-            "do": { "action": "remove", "what": { "fragment_of": "H1" }, "charge": 0 }
+            "do": [{ "action": "remove", "what": { "fragment_of": "H1" }, "charge": 0 }]
         }])));
         assert!(
-            interpreted.starts_with("replay[0].do: a journal has resolved actions"),
+            interpreted.starts_with("replay[0].do[0]: a journal has resolved actions"),
             "{interpreted}"
+        );
+        let not_a_list = refusal(&with_replay(json!([
+            { "at": fs(1), "do": translate, "by": "ai" }
+        ])));
+        assert!(
+            not_a_list.starts_with("replay[0].do is a list of resolved actions"),
+            "{not_a_list}"
         );
         assert!(
             interpreted.contains("pause it with an event"),
@@ -585,14 +638,14 @@ pub(crate) mod tests {
         );
 
         let out_of_order = refusal(&with_replay(json!([
-            { "at": fs(2), "do": translate, "by": "ai" },
-            { "at": fs(1), "do": translate, "by": "ai" }
+            { "at": fs(2), "do": [translate], "by": "ai" },
+            { "at": fs(1), "do": [translate], "by": "ai" }
         ])));
         assert!(
             out_of_order.starts_with("replay[1].at is earlier than the entry before it"),
             "{out_of_order}"
         );
-        let nobody = refusal(&with_replay(json!([{ "at": fs(2), "do": translate }])));
+        let nobody = refusal(&with_replay(json!([{ "at": fs(2), "do": [translate] }])));
         assert!(nobody.contains("replay[0].by"), "{nobody}");
     }
 
@@ -632,8 +685,11 @@ pub(crate) mod tests {
             }],
             replay: vec![WrittenStep {
                 at: Duration::femtoseconds(2.0),
-                action: ResolvedAction::from_json(&json!({ "action": "set", "thermostat": null }))
-                    .unwrap(),
+                asked: None,
+                actions: vec![ResolvedAction::from_json(
+                    &json!({ "action": "set", "thermostat": null }),
+                )
+                .unwrap()],
                 by: "ai".into(),
             }],
             meta: WrittenMeta::default(),
@@ -642,7 +698,7 @@ pub(crate) mod tests {
         assert!(written.get("world").is_none());
         assert_eq!(
             written["replay"][0],
-            json!({ "at": fs(2.0), "do": { "action": "set", "thermostat": null }, "by": "ai" })
+            json!({ "at": fs(2.0), "do": [{ "action": "set", "thermostat": null }], "by": "ai" })
         );
         assert_eq!(
             written["events"][0],

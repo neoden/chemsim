@@ -32,16 +32,17 @@ node tests/run-browser.mjs film-check.html         # the film: every step kept, 
 node tests/run-browser.mjs selection-check.html    # the selection: an atom, two atoms, a piece, in the scene and in the tree of the world; the Selected block now and in the past; the layers at the atoms; bond orders only while shown
 node tests/run-browser.mjs levels-check.html       # the diagram of levels: heights, colours by the selection, the shape of a line by the pair, the block of the level drawn against the engine's own answer, a run, a past moment, many levels, zoom
 node tests/run-browser.mjs journal-check.html      # the journal and the notes: what was done as it was asked for, with its author; the marks of the strip; folding; a row looks at its moment; a note remembers the screen and brings it back
+node tests/run-browser.mjs save-check.html         # saved experiments: saving, opening, the run done again to the same end with its actions and notes at their times, Start again and Reset, a copy, the file out and in, a scenario of the engine
+node tests/save-headless.mjs                       # after save-check: the saved file run by the engine without the page (engine/target/release/chemsim) comes to the same end
 node tests/run-browser.mjs actions-check.html     # what the person does to the world: the list "Do…", the card of an action, the sliders of two atoms, face to face, a molecule added, a new world, reset to time zero as it was set up, the names of the pieces
 node tests/run-browser.mjs md-check.html           # dynamics: start, pause, step, reset, speed, no orbital flicker, the wall
-node tests/run-browser.mjs solvent-check.html      # the solvent: chosen at rest and in a run, by a person and by an agent; the picture is in it; experiments start in vacuum
+node tests/run-browser.mjs solvent-check.html      # the solvent: chosen at rest and in a run, by a person and by an agent; the picture is in it
 node tests/run-browser.mjs agent-check.html        # the API for agents (window.chemsim): the engine's methods through the page, building and relaxing molecules (SMILES, PubChem played back), batches, pace, approval, the camera, loading a scenario
 node tests/run-browser.mjs webmcp-check.html --enable-features=WebMCP   # the page's tools as a browser with WebMCP holds them, and calls through the browser
 node tests/run-browser.mjs hands-check.html        # second molecule: moving, rotating, clock stops while held, BH3 + NH3 adduct
 node tests/run-browser.mjs editor-check.html       # editor by mouse: build, undo, relax; the mode outside time with the world behind it; keep, reload, delete; new world, add to world; coming apart on relaxing; SMILES, PubChem
 node tests/run-browser.mjs large-check.html        # large molecules: build, draw, relax, run, cost per step
 node tests/run-browser.mjs library-check.html      # every library molecule opens and runs
-node tests/run-browser.mjs experiments-check.html  # every experiment loads; hands-free ones give the promised products
 node tests/run-browser.mjs speed-check.html        # frame time per molecule
 node tests/run-browser.mjs site-check.html         # the built dist/: works from a subfolder, no external requests, licences in place
 node tests/run-browser.mjs ../not-isolated/tests/isolation-check.html   # served without the two headers, the page says why it does not compute

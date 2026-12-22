@@ -129,5 +129,28 @@ export function createNames({ formulaSaid }) {
     return known.get(keyOf(atoms))?.label ?? '';
   }
 
-  return { clear, register, cameAs, rename, of, labelOf, changes: () => changes };
+  // Everything that is remembered, as plain data to be kept with a saved experiment:
+  // [{ atoms, name, label, shelfKey }].
+  function written() {
+    const all = [];
+    for (const [key, entry] of known) {
+      all.push({ atoms: key.split(' '), name: entry.name, label: entry.label, shelfKey: entry.shelfKey });
+    }
+    return all;
+  }
+
+  // Remembers what `written` gave, in the place of everything remembered now. What is not
+  // such a list is taken as nothing.
+  function read(all) {
+    known = new Map();
+    changes += 1;
+    if (!Array.isArray(all)) return;
+    for (const one of all) {
+      if (!Array.isArray(one?.atoms)) continue;
+      const text = (value) => (typeof value === 'string' && value ? value : null);
+      known.set(keyOf(one.atoms), { name: text(one.name), label: text(one.label), shelfKey: text(one.shelfKey) });
+    }
+  }
+
+  return { clear, register, cameAs, rename, of, labelOf, written, read, changes: () => changes };
 }

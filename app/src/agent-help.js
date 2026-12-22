@@ -40,6 +40,8 @@ select('N1'), select(['N1', 'B1']), select({ fragment_of: 'N1' }), select(null):
 
 note('what is to be seen here'): words pinned to a moment of the film, now unless { at: a time }. It keeps what is on the screen, so select and look first, then note. A press on it brings that view back, long after your words are gone.
 
+save('a name'): keeps the world, with all that was done in it and the notes, in the person's list of saved experiments, marked as yours.
+
 None of this is an action on the world or is asked about.`,
   },
   {
@@ -99,6 +101,14 @@ export const PAGE_DESCRIPTIONS = {
     written: 'note(text, { at? }): at is the time of the moment, { unit: "fs", amount }; not written: now',
     example: "await chemsim.note('The lone pair of nitrogen reaches into boron here.')",
     answers: '{ noted: true, at }: the time of the moment it is pinned to',
+  },
+  save: {
+    about: 'Keeps the world as a saved experiment of the page: how it was set up, everything done in it at its time '
+      + '(as the engine\'s `journal` has it) and the notes. It stands in the person\'s list of saved, marked as the '
+      + 'agent\'s. It is no action on the world. Each call keeps a new experiment.',
+    written: 'save(name): what the experiment is called in the list',
+    example: "await chemsim.save('Why ammonia sticks to borane')",
+    answers: '{ saved: true, name }',
   },
   pause: {
     about: 'Stops the clock of the world.',

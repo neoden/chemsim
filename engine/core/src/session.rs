@@ -348,10 +348,9 @@ pub struct Intervention {
     pub report: Option<Report>,
 }
 
-/// An action that was applied: what it came to, and what was written down about it.
+/// An action that was applied: what it came to, and what the engine noticed of it.
 struct Applied {
     outcome: Outcome,
-    entries: Vec<JournalEntry>,
     events: Vec<Event>,
 }
 
@@ -756,17 +755,21 @@ impl Session {
         )
     }
 
-    /// Applies an action at this boundary. What it resolved to goes into the journal under
-    /// `by`. An action that fails changes nothing.
+    /// Applies an action at this boundary. It goes into the journal under `by`: what it
+    /// resolved to, and `asked`, the action as it was written by whoever asked for it
+    /// (`None` if there is no such text). An action that fails changes nothing.
     pub fn intervene(
         &mut self,
         action: &Action,
+        asked: Option<&Value>,
         by: &str,
         want_report: bool,
     ) -> Result<Intervention> {
-        let applied = self.apply(action, by, want_report)?;
+        let at = self.world.moment();
+        let applied = self.apply(action, want_report)?;
+        self.write_down(at, by, asked.cloned(), applied.outcome.resolved.clone());
         Ok(Intervention {
-            at: self.world.moment(),
+            at,
             resolved: applied.outcome.resolved,
             events: applied.events,
             report: applied.outcome.report,
@@ -857,7 +860,8 @@ impl Session {
             .map(|entry| WrittenStep {
                 // Times in a journal are counted from the start of the run.
                 at: Duration::femtoseconds(entry.at.time_fs - run.started_at.time_fs),
-                action: entry.action.clone(),
+                asked: entry.asked.clone(),
+                actions: entry.actions.clone(),
                 by: entry.by.clone(),
             })
             .collect();
@@ -880,7 +884,9 @@ impl Session {
             }],
             replay,
             meta: WrittenMeta {
-                about: Some("a journal: the actions applied, resolved, at their times"),
+                about: Some(
+                    "a journal: what was done at its times, as it was asked for and resolved",
+                ),
                 parameters: Some(run.beginning.parameters.clone()),
                 check: Record {
                     engine_build: self.build_name.clone(),
@@ -940,17 +946,10 @@ impl Session {
         Ok(events)
     }
 
-    /// Applies an action: a live one, or one of a journal that is replayed. What it
-    /// resolved to is written into the journal, and the bonds it made or broke into the
-    /// events.
-    fn apply(&mut self, action: &Action, by: &str, want_report: bool) -> Result<Applied> {
-        let at = self.world.moment();
-        let entry = |action: ResolvedAction| JournalEntry {
-            at,
-            by: by.to_string(),
-            action,
-        };
-
+    /// Applies an action: a live one, or one of a journal that is replayed. The bonds it
+    /// made or broke go into the events. It is written into the journal by whoever calls
+    /// (see [`Session::write_down`]).
+    fn apply(&mut self, action: &Action, want_report: bool) -> Result<Applied> {
         let bonds_before = self.world.bonds().clone();
         let composition_before = composition_of(&self.world, &bonds_before);
         let outcome = perform(&mut self.world, &mut self.calculators, action, want_report)?;
@@ -963,12 +962,6 @@ impl Session {
             self.calculation = None;
         }
 
-        let entries: Vec<JournalEntry> = outcome
-            .resolved
-            .iter()
-            .map(|resolved| entry(resolved.clone()))
-            .collect();
-        self.run.journal.extend(entries.iter().cloned());
         let mut events = events_of_change(&self.world, &bonds_before, &composition_before);
         // A molecule comes with its bonds. They did not form in this world, and are no news.
         let brought: Vec<&String> = outcome
@@ -986,11 +979,30 @@ impl Session {
             _ => true,
         });
         self.run.events.extend(events.iter().cloned());
-        Ok(Applied {
-            outcome,
-            entries,
-            events,
-        })
+        Ok(Applied { outcome, events })
+    }
+
+    /// Writes one thing done into the journal: the action as it was asked for, and what it
+    /// came to. An action that came to nothing did nothing to the world, and is not
+    /// written. Returns the entry.
+    fn write_down(
+        &mut self,
+        at: Moment,
+        by: &str,
+        asked: Option<Value>,
+        actions: Vec<ResolvedAction>,
+    ) -> Option<JournalEntry> {
+        if actions.is_empty() {
+            return None;
+        }
+        let entry = JournalEntry {
+            at,
+            by: by.to_string(),
+            asked,
+            actions,
+        };
+        self.run.journal.push(entry.clone());
+        Some(entry)
     }
 
     /// What happens at the boundary the world stands at, after the step that led to it:
@@ -1039,11 +1051,19 @@ impl Session {
             }
             self.replayed += 1;
             let step = self.replay[number].clone();
-            let applied = self
-                .apply(&step.action, &step.by, false)
-                .map_err(|error| error.in_context(&format!("replay[{number}].do")))?;
-            boundary.applied.extend(applied.entries);
-            boundary.events.extend(applied.events);
+            let at = self.world.moment();
+            // What the entry has in `do` is done, in its order. What was asked for is
+            // carried into the journal of this run, and not read.
+            let mut resolved = Vec::new();
+            for (part, action) in step.actions.iter().enumerate() {
+                let applied = self.apply(action, false).map_err(|error| {
+                    error.in_context(&format!("replay[{number}].do[{part}]"))
+                })?;
+                resolved.extend(applied.outcome.resolved);
+                boundary.events.extend(applied.events);
+            }
+            let entry = self.write_down(at, &step.by, step.asked, resolved);
+            boundary.applied.extend(entry);
         }
         Ok(())
     }
@@ -1393,7 +1413,7 @@ pub(crate) mod tests {
         // The settings it names change, and the two calculators are made with them.
         let more =
             action(json!({ "action": "set", "calculator": { "settings": { "patience": 7 } } }));
-        let done = session.intervene(&more, "ai", false).unwrap();
+        let done = session.intervene(&more, None, "ai", false).unwrap();
         assert_eq!(patience(&session), json!(7));
         assert_eq!(made_so_far(), 4);
         assert_eq!(
@@ -1427,7 +1447,7 @@ pub(crate) mod tests {
                 "action": "set", "calculator": change, "thermostat": { "temperature": kelvin(900) }
             });
             let refused = match Action::from_json(&written) {
-                Ok(action) => session.intervene(&action, "ai", false).unwrap_err(),
+                Ok(action) => session.intervene(&action, None, "ai", false).unwrap_err(),
                 Err(refused_when_read) => refused_when_read,
             };
             assert_eq!(refused.message, message);
@@ -1442,7 +1462,7 @@ pub(crate) mod tests {
             "action": "set", "calculator": { "settings": { "patience": 9 } },
             "dynamics": { "dt": fs(-1) }
         }));
-        assert!(session.intervene(&bad_step, "ai", false).is_err());
+        assert!(session.intervene(&bad_step, None, "ai", false).is_err());
         assert_eq!(patience(&session), json!(7));
 
         // The run goes on, and its journal replays it with the same change at the same time.
@@ -1632,7 +1652,7 @@ pub(crate) mod tests {
         // Paused, the world is asked about and acted on as at any boundary.
         assert!(gap(&mut session) > 0.0);
         session
-            .intervene(&push_left_at_right(), "ai", false)
+            .intervene(&push_left_at_right(), None, "ai", false)
             .unwrap();
         assert_eq!(
             session.state(),
@@ -1820,7 +1840,7 @@ pub(crate) mod tests {
         let mut scenario = two_hydrogens_and_one_that_left();
         scenario["replay"] = json!([{
             "at": fs(1), "by": "ai",
-            "do": { "action": "translate", "atoms": ["H5"], "by": { "unit": "bohr", "amount": [0, 0, 1] } }
+            "do": [{ "action": "translate", "atoms": ["H5"], "by": { "unit": "bohr", "amount": [0, 0, 1] } }]
         }]);
         let mut session = start(&scenario);
         let boundaries = run_until_it_stops(&mut session);
@@ -1832,7 +1852,7 @@ pub(crate) mod tests {
         };
         assert_eq!(
             failure,
-            "replay[0].do: translate: atom H5 has left the world"
+            "replay[0].do[0]: translate: atom H5 has left the world"
         );
         assert_eq!(&last.errors[0], failure);
         assert!(
@@ -1850,7 +1870,7 @@ pub(crate) mod tests {
         let nothing_there =
             json!({ "action": "remove", "what": { "bonded_to": ["H1", "H2"] }, "charge": 0 });
         let refused = session
-            .intervene(&action(nothing_there), "ai", false)
+            .intervene(&action(nothing_there), None, "ai", false)
             .unwrap_err();
         assert_eq!(refused.consequence, crate::error::Consequence::NotNow);
         assert_eq!(session.state(), &RunState::Ready);
@@ -1873,7 +1893,7 @@ pub(crate) mod tests {
             "molecule": { "charge": 0, "elements": ["H", "H"],
             "positions": angstrom([[0.0, 0.0, 0.0], [0.74, 0.0, 0.0]]) }
         }));
-        session.intervene(&third, "ai", false).unwrap();
+        session.intervene(&third, None, "ai", false).unwrap();
         let events = [
             json!({ "name": "far", "pause": false, "when": far }),
             json!({ "name": "not near", "pause": false, "when": { "not": near } }),
@@ -1891,7 +1911,7 @@ pub(crate) mod tests {
         }
         // The molecule the events ask about leaves before they are first looked at.
         let leave = action(json!({ "action": "remove", "what": ["H5", "H6"], "charge": 0 }));
-        session.intervene(&leave, "ai", false).unwrap();
+        session.intervene(&leave, None, "ai", false).unwrap();
         run_until_it_stops(&mut session);
 
         assert_eq!(session.state(), &paused_on(&["time is up"]));
@@ -1973,7 +1993,7 @@ pub(crate) mod tests {
     fn a_live_action_goes_into_the_journal_under_its_author() {
         let mut session = start(&two_hydrogens());
         let done = session
-            .intervene(&push_left_at_right(), "ai", true)
+            .intervene(&push_left_at_right(), None, "ai", true)
             .unwrap();
         assert_eq!(done.resolved[0].name(), "set_state");
         assert_eq!(session.run().journal().last().unwrap().by, "ai");
@@ -1981,7 +2001,7 @@ pub(crate) mod tests {
         let at_nobody = action(
             json!({ "action": "push", "what": ["H1", "H2"], "toward": "nobody", "energy": kcal_mol(3) }),
         );
-        assert!(session.intervene(&at_nobody, "ai", true).is_err());
+        assert!(session.intervene(&at_nobody, None, "ai", true).is_err());
         assert_eq!(
             session.run().journal().len(),
             4,
@@ -2044,7 +2064,7 @@ pub(crate) mod tests {
 
         // A molecule comes with its bonds: they did not form here, and are not events. That
         // there is one fragment more is.
-        let added = loaded.intervene(&read, "ai", false).unwrap();
+        let added = loaded.intervene(&read, None, "ai", false).unwrap();
         let kinds: Vec<Value> = added
             .events
             .iter()
@@ -2064,7 +2084,7 @@ pub(crate) mod tests {
             "molecule": { "charge": 0, "elements": ["H"],
             "positions": angstrom([[0, 0, 0]]) }
         }));
-        let added = session.intervene(&far, "ai", false).unwrap();
+        let added = session.intervene(&far, None, "ai", false).unwrap();
         assert_eq!(
             serde_json::to_value(&added.events).unwrap(),
             json!([{
@@ -2078,7 +2098,7 @@ pub(crate) mod tests {
             "action": "place", "what": "H5", "may_bond": true,
             "at": { "from": "H1", "distance": angstrom(0.8), "along": { "from": "H2", "to": "H1" } }
         }));
-        let placed = session.intervene(&close, "ai", false).unwrap();
+        let placed = session.intervene(&close, None, "ai", false).unwrap();
         let kinds: Vec<&EventKind> = placed.events.iter().map(|event| &event.kind).collect();
         let bond_formed = EventKind::BondFormed {
             atoms: ["H1".to_string(), "H5".to_string()],
@@ -2121,7 +2141,7 @@ pub(crate) mod tests {
         let mut later = start(&saved);
         run_until_it_stops(&mut later);
         assert_eq!(later.state(), &paused_on(&["early"]));
-        later.intervene(&push_left_at_right(), "ai", false).unwrap();
+        later.intervene(&push_left_at_right(), None, "ai", false).unwrap();
         later.resume();
         run_until_it_stops(&mut later);
 
@@ -2172,7 +2192,7 @@ pub(crate) mod tests {
             json!({ "action": "set", "thermostat": { "temperature": kelvin(350) } }),
         ];
         for written in actions {
-            session.intervene(&action(written), "ai", false).unwrap();
+            session.intervene(&action(written), None, "ai", false).unwrap();
         }
         session.next_boundary().unwrap();
 
@@ -2185,7 +2205,8 @@ pub(crate) mod tests {
             .as_array()
             .unwrap()
             .iter()
-            .map(|entry| entry["do"]["action"].as_str().unwrap())
+            .flat_map(|entry| entry["do"].as_array().unwrap())
+            .map(|resolved| resolved["action"].as_str().unwrap())
             .collect();
         assert_eq!(
             ops,
@@ -2211,12 +2232,12 @@ pub(crate) mod tests {
         while let Some(boundary) = session.next_boundary() {
             if boundary.at.time_fs == 5.0 {
                 session
-                    .intervene(&push_left_at_right(), "ai", false)
+                    .intervene(&push_left_at_right(), None, "ai", false)
                     .unwrap();
                 let warmer = action(
                     json!({ "action": "set", "thermostat": { "temperature": kelvin(500) } }),
                 );
-                session.intervene(&warmer, "user", false).unwrap();
+                session.intervene(&warmer, None, "user", false).unwrap();
             }
         }
         let authors = |session: &Session| -> Vec<String> {
@@ -2248,11 +2269,11 @@ pub(crate) mod tests {
         // An action before the first step is replayed before the first step.
         let warmer =
             action(json!({ "action": "set", "thermostat": { "temperature": kelvin(500) } }));
-        session.intervene(&warmer, "user", false).unwrap();
+        session.intervene(&warmer, None, "user", false).unwrap();
         while let Some(boundary) = session.next_boundary() {
             if boundary.at.time_fs == 15.0 {
                 session
-                    .intervene(&push_left_at_right(), "ai", false)
+                    .intervene(&push_left_at_right(), None, "ai", false)
                     .unwrap();
             }
         }
@@ -2270,6 +2291,62 @@ pub(crate) mod tests {
         assert_eq!(replay.world().time_fs(), session.world().time_fs());
         assert_eq!(replay.world().positions(), session.world().positions());
         assert_eq!(replay.world().velocities(), session.world().velocities());
+    }
+
+    #[test]
+    fn the_journal_keeps_what_was_asked_for_beside_what_it_came_to() {
+        let mut scenario = two_hydrogens();
+        scenario["events"] = json!([time_is_up(10)]);
+        let mut session = start(&scenario);
+        let asked = json!({
+            "action": "push", "what": ["H1", "H2"], "toward": ["H3", "H4"], "energy": kcal_mol(3)
+        });
+        session
+            .intervene(&action(asked.clone()), Some(&asked), "user", false)
+            .unwrap();
+        let shaken = json!({
+            "action": "shake", "molecules": [{ "fragment_of": "H1" }, { "fragment_of": "H3" }],
+            "temperature": kelvin(300), "duration": fs(5), "seed": 1
+        });
+        let done = session
+            .intervene(&action(shaken.clone()), Some(&shaken), "ai", false)
+            .unwrap();
+        run_until_it_stops(&mut session);
+
+        let journal = session.journal().to_json();
+        let entries = journal["replay"].as_array().unwrap();
+        assert_eq!(entries.len(), 2, "one entry for each thing done");
+        assert_eq!(entries[0]["asked"], asked);
+        assert_eq!(entries[0]["do"][0]["action"], json!("set_state"));
+        assert_eq!(entries[1]["asked"], shaken);
+        assert_eq!(entries[1]["do"].as_array().unwrap().len(), done.resolved.len());
+
+        // The replay does what the entries came to, to the bit, and reads nothing of what
+        // was asked for: a name the world never had does not stop it.
+        let mut with_other_words = journal.clone();
+        with_other_words["replay"][0]["asked"] = json!({ "action": "push", "what": "nobody" });
+        let mut replay = start(&with_other_words);
+        assert_eq!(replay.boundary_at_start().applied.len(), 2);
+        run_until_it_stops(&mut replay);
+        assert_eq!(replay.world().positions(), session.world().positions());
+        assert_eq!(replay.world().velocities(), session.world().velocities());
+        // What was asked for is carried into the journal of the replay as it is written.
+        let again = replay.journal().to_json();
+        assert_eq!(again["replay"][0]["asked"]["what"], json!("nobody"));
+        assert_eq!(again["replay"][1], journal["replay"][1]);
+
+        // An entry whose action came to several is done in their order, as one thing done.
+        let up = json!({
+            "action": "translate", "atoms": ["H1", "H2"], "by": { "unit": "bohr", "amount": [0, 0, 1] }
+        });
+        let mut twice = two_hydrogens();
+        twice["replay"] = json!([{ "at": fs(0), "by": "ai", "do": [up, up] }]);
+        let moved = start(&twice);
+        let applied = &moved.boundary_at_start().applied;
+        assert_eq!(applied.len(), 1);
+        assert_eq!(applied[0].actions.len(), 2);
+        let height = |session: &Session| session.world().positions()[0][2];
+        assert!((height(&moved) - height(&start(&two_hydrogens())) - 2.0).abs() < 1e-12);
     }
 
     #[test]
@@ -2526,7 +2603,7 @@ pub(crate) mod tests {
         let moved = action(json!({
             "action": "place", "what": ["H3", "H4"], "at": angstrom([0, 4, 0])
         }));
-        session.intervene(&moved, "ai", false).unwrap();
+        session.intervene(&moved, None, "ai", false).unwrap();
         session.next_boundary().unwrap();
         session.next_boundary().unwrap();
         assert_eq!(
@@ -2539,7 +2616,7 @@ pub(crate) mod tests {
         let warmed = action(json!({
             "action": "thermalize", "temperature": kelvin(300), "seed": 7
         }));
-        session.intervene(&warmed, "ai", false).unwrap();
+        session.intervene(&warmed, None, "ai", false).unwrap();
         session.next_boundary().unwrap();
         assert_eq!(noted_so_far()[7..], [false], "one step, from the one before");
     }
@@ -2622,7 +2699,7 @@ pub(crate) mod tests {
             "molecule": { "charge": 0, "elements": ["H", "H"],
             "positions": angstrom([[0.0, 0.0, 0.0], [0.74, 0.0, 0.0]]) }
         }));
-        let added = loaded.intervene(&again, "ai", false).unwrap();
+        let added = loaded.intervene(&again, None, "ai", false).unwrap();
         let report = serde_json::to_value(&added.report).unwrap();
         assert_eq!(
             report["atoms"],
@@ -2652,13 +2729,13 @@ pub(crate) mod tests {
         // Velocities change how the atoms move, not what acts on them.
         let faster =
             action(json!({ "action": "thermalize", "temperature": kelvin(500), "seed": 2 }));
-        session.intervene(&faster, "ai", false).unwrap();
+        session.intervene(&faster, None, "ai", false).unwrap();
         assert!(session.potential_energy().is_some());
 
         let moved = action(json!({
             "action": "place", "what": ["H3", "H4"], "at": { "from": ["H1", "H2"], "distance": angstrom(4) }
         }));
-        session.intervene(&moved, "ai", false).unwrap();
+        session.intervene(&moved, None, "ai", false).unwrap();
         assert!(
             session.potential_energy().is_none(),
             "it was for the world as it was"

@@ -222,22 +222,16 @@ try {
     note(`with "Carry" the same drag moves ammonia by ${(Math.hypot(...shift) * 0.529177).toFixed(2)} A, leaves borane where it was and the view as it was`,
       Math.hypot(...shift) > 0.3 && boraneStayed && view.camera.yaw === yawBeforeCarrying);
 
-    // ---- a ready-made experiment: its text is in the left panel
-    const experimentList = page.getElementById('experiment');
-    experimentList.value = 'neutral';
-    experimentList.dispatchEvent(new appWindow.Event('change'));
-    await until(() => state.experiment?.key === 'neutral' && state.molecule?.key === 'h3o++oh-' && state.result);
-    const about = page.getElementById('tab-experiment').textContent;
-    note(`choosing an experiment opens the left panel on what it is about, and the top bar takes its name: "${page.getElementById('scene-title').textContent}"`,
-      !page.getElementById('left').hidden && !page.getElementById('tab-experiment').hidden
-      && about.includes(state.experiment.title) && about.includes(state.experiment.todo) && about.includes(state.experiment.expect)
-      && page.getElementById('scene-title').textContent === state.experiment.title);
-    note('the line of the scene does not repeat it', !page.getElementById('status').textContent.includes(state.experiment.expect));
+    // ---- a world put together by hand has no name, and the panel under the title has
+    // the saved experiments and the molecules, and no list of ready-made experiments
+    note(`the panel under the title has no list of ready-made experiments: "${[...page.querySelectorAll('#scene-fields .field > span')].map((span) => span.textContent).join(', ')}"`,
+      page.getElementById('experiment') === null
+      && [...page.querySelectorAll('#scene-fields .field > span')].map((span) => span.textContent).join(', ') === 'Saved, Molecule');
     const moleculeList = page.getElementById('mol');
     moleculeList.value = 'h2o';
     page.getElementById('world-new').click();
     await until(() => state.molecule?.key === 'h2o' && state.result);
-    note('a new world with a molecule chosen by hand leaves the experiment: the name and the text are gone',
+    note('a new world with a molecule chosen by hand is an untitled experiment, in the top bar and in the Experiment tab',
       page.getElementById('scene-title').textContent === 'Untitled experiment' && /Untitled experiment/.test(page.getElementById('tab-experiment').textContent));
   }
 

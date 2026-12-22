@@ -7,8 +7,8 @@ import { afterClickOnAtom, inScene } from './selection.js';
 import { createEditMode } from './editmode.js';
 import { withBonds } from './editor.js';
 import { savedMolecules } from './shelf.js';
+import { savedExperiments, keepExperiment, removeExperiment, newExperimentId, pagePartOf, withPagePart, aboutExperiment, fileNameOf, fileTextOf, scenarioOfFile } from './saved.js';
 import { createView, viewFromUrl, espFull } from './view.js';
-import { EXPERIMENTS } from './experiments.js';
 import { fixSigns, frontier, firstShown, overlapMatrix, followOrbitals, shareOfLevel } from './orbitals.js';
 import { chargeSites, potentialScale } from './esp.js';
 import { BOHR_ANGSTROM, HARTREE_EV, NUMBERS, VALENCE, SYMBOLS } from '../engine/src/units.js';
@@ -33,6 +33,7 @@ import { createJournalList } from './ui/journal.js';
 import { inFemtoseconds } from './quantities.js';
 import { createTools } from './ui/tools.js';
 import { createExperimentTab } from './ui/experiment.js';
+import { createSavedList } from './ui/saved-list.js';
 import { createSelected } from './ui/selected.js';
 import { createDoList } from './ui/do-list.js';
 import { createActionCard } from './ui/action-card.js';
@@ -50,8 +51,8 @@ const setStatus = (text, error = false) => { statusEl.textContent = text; status
 const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 
 const state = {
-  // The molecules of the library the world was begun with, by their keys: one, or the two
-  // of a ready-made experiment (second: '' for none). What was added to the world since is
+  // The molecules of the library the world was begun with, by their keys: one, or two when
+  // the address names a second (second: '' for none). What was added to the world since is
   // in the world, not here.
   mol: params.get('mol') || 'h2o',
   second: params.get('second') || '',
@@ -59,7 +60,9 @@ const state = {
   // from the editor, or one taken off the shelf since. null: the keys above say.
   offShelf: null,
   unpaired: 0, // number of unpaired electrons in the scene (set from the scene, changeable in the settings)
-  experiment: null, // the chosen entry of EXPERIMENTS, until the molecules are changed by hand
+  // The saved experiment the world was opened from, or was last saved as: { id, name }; null
+  // for a world that is neither (saved.js).
+  saved: null,
   result: null,
   molecule: null, // the scene: see scene.js
   // dynamics: settings, and the running session (null while the molecule is static)
@@ -85,7 +88,6 @@ const state = {
 const { view, set: setView, on: onView } = createView(viewFromUrl(params, { reduceMotion }));
 let shownCamera = view.camera; // the camera of the last drawn frame, wobble included
 
-let freshScene = false; // set when an experiment is chosen: its spin setting applies even if the molecules stay the same
 let renderer, library, dirty = true, overlay = false, last = 0, slow = 0, lastMolKey = null;
 // The cloud is drawn from the orbital grid while the picture changes. Once it has stood still
 // for STILL_MS it is drawn once more, exactly: `refined` says that this has been done.
@@ -141,14 +143,6 @@ async function loadLibrary() {
     if (m.custom) continue;
     const key = composition({ elements: m.elements, positions: m.bohr });
     if (!key.includes(' ')) FORMULAS[key] ??= m.name.split(',')[0].replace(/[⁺⁻]/g, '');
-  }
-  const list = $('experiment');
-  list.add(new Option('— custom —', ''));
-  const groups = new Map();
-  for (const e of EXPERIMENTS) {
-    if (!library.some((m) => m.key === e.first) || (e.second && !library.some((m) => m.key === e.second))) continue;
-    if (!groups.has(e.group)) { const g = document.createElement('optgroup'); g.label = e.group; groups.set(e.group, g); list.append(g); }
-    groups.get(e.group).append(new Option(e.title, e.key));
   }
 }
 
@@ -273,12 +267,26 @@ function showLegendOfTwo(reading) {
 }
 
 const SEVERAL_HINT = 'More than one molecule: select an atom in each (click one, Shift-click the other) to set how far apart and how turned they are, and “Do…” for what else can be done. Or carry a molecule with the Carry tool.';
-// What the line of the scene says when nothing else is to be said. What a ready-made
-// experiment is about is in the "Experiment" tab of the left panel.
+// What the line of the scene says when nothing else is to be said.
 const EMPTY_HINT = 'The world is empty. Press its name at the top left, choose a molecule and “Add to world”.';
 // Whether the world of the page has no atom in it: everything was taken out.
 const worldIsEmpty = () => Boolean(state.md) && state.molecule.elements.length === 0;
+// What is still ahead of a saved run that the world does again, in a sentence; '' if
+// nothing is (run.js, takeReplay).
+function replayNote() {
+  const replay = state.md?.replay;
+  if (!replay) return '';
+  const parts = [];
+  if (replay.ahead) parts.push(`${replay.ahead} ${replay.ahead === 1 ? 'action' : 'actions'} ahead`);
+  if (replay.endsAt !== null) parts.push(`ends at ${timeText(replay.endsAt)}`);
+  return `Saved run: ${parts.join(', ')}. What was done in it is done again at its time as the world goes on.`;
+}
+
 const sceneNote = () => {
+  // What "Reset" said of what it left out holds until time goes.
+  const md = state.md;
+  if (md?.saidOfReset && md.steps === 0) return md.saidOfReset;
+  if (replayNote()) return replayNote();
   if (worldIsEmpty()) return EMPTY_HINT;
   if (fragmentsNow().count < 2) return state.molecule.note || '';
   return SEVERAL_HINT;
@@ -363,9 +371,8 @@ function moleculesToBeginWith() {
 async function recompute() {
   const [first, second] = moleculesToBeginWith();
   const scene = buildScene(first, second);
-  // a new scene starts with its own number of unpaired electrons; an experiment may ask for another
-  if (freshScene || scene.key !== state.molecule?.key) state.unpaired = state.experiment?.unpaired ?? scene.unpaired;
-  freshScene = false;
+  // a new scene starts with its own number of unpaired electrons
+  if (scene.key !== state.molecule?.key) state.unpaired = scene.unpaired;
   setStatus('Calculating…');
   // The level the scene will be drawn with, as the address asks: by its number, or the
   // lowest empty one, or the highest with electrons.
@@ -410,6 +417,8 @@ async function recompute() {
   if (!state.md) {
     run.start();
     nameTheMoleculesOfTheScene();
+    // (the top bar has what needs a world: "Save")
+    showTopBar();
   }
   refreshMd();
   askPicturesForWhatIsShown();
@@ -683,7 +692,7 @@ function showTopBar() {
     setText($('scene-title'), 'Molecule editor');
     setText($('scene-state'), `outside time: ${compositionShown()}`);
   } else {
-    setText($('scene-title'), state.experiment?.title ?? 'Untitled experiment');
+    setText($('scene-title'), state.saved?.name ?? 'Untitled experiment');
     setText($('scene-state'), `${when}: ${compositionShown()}`);
   }
   setText($('time-now'), timeText(time));
@@ -691,6 +700,7 @@ function showTopBar() {
   const canGoBack = film.count() > 1 && (!past || past.number > 0);
   $('film-start').disabled = !canGoBack;
   $('film-back').disabled = !canGoBack;
+  $('save-open').disabled = !md;
   showFilmStrip();
   showJournal();
   showNoteControls();
@@ -1256,6 +1266,8 @@ function takeFilm(message) {
     if (message.again) backToZeroInTheJournal();
     else forgetTheJournal();
     forgetThePast();
+    // (the notes of a saved run that waited for their moments were of the world before)
+    notesAhead = [];
   }
   // (the last moment may be taken the place of: it is looked into again)
   const momentsBefore = film.count();
@@ -1265,6 +1277,7 @@ function takeFilm(message) {
   findWhatToPlot(momentsBefore - 1 - gone);
   film.addEvents(message.events);
   takeIntoJournal(message.done, message.events);
+  pinNotesTheWorldHasComeTo();
   // What was done while time stands comes without a frame: the strip and the journal show it.
   if (message.done.length) showTopBar();
   if (past) past.worldMoved = true;
@@ -1384,6 +1397,46 @@ function showNoteControls() {
     setText($('note-at'), `Pinned to ${timeText(momentLookedAt().time)}. Keeps selection, level, layers and view.`);
   }
   letGoOfNoteElsewhere();
+}
+
+// The notes of a saved experiment that was opened, whose moments the world has not come
+// to yet: each is pinned when the world gets to its time, as it was pinned in the run that
+// was saved. As the journal has notes: { time, step, by, text, view }.
+let notesAhead = [];
+
+function pinNotesTheWorldHasComeTo() {
+  if (!notesAhead.length) return;
+  const last = film.last();
+  if (!last) return;
+  const hasCome = (note) => note.time <= last.time + 1e-6;
+  const due = notesAhead.filter(hasCome);
+  if (!due.length) return;
+  notesAhead = notesAhead.filter((note) => !hasCome(note));
+  for (const note of due) {
+    journal.addNote(note);
+  }
+  showTopBar();
+}
+
+// The notes of the world as they are kept with a saved experiment: those that are pinned,
+// and those of the saved run that still wait for their moments.
+function notesWritten() {
+  const pinned = journal.entries().filter((entry) => entry.kind === 'note');
+  const written = pinned.map((note) => ({ time: note.time, step: note.step, by: note.by, text: note.text, view: note.view }));
+  return [...written, ...notesAhead];
+}
+
+// The notes a saved experiment has, in the order of their times. What is no note is left out.
+function notesRead(written) {
+  if (!Array.isArray(written)) return [];
+  const isNote = (one) => (
+    Boolean(one) && typeof one.text === 'string' && Number.isFinite(one.time) && Number.isFinite(one.step)
+    && Boolean(one.view) && typeof one.view === 'object' && Boolean(one.view.camera) && Boolean(one.view.cut)
+  );
+  const notes = written.filter(isNote).map((one) => ({
+    time: one.time, step: one.step, by: one.by === AGENT ? AGENT : PERSON, text: one.text, view: one.view,
+  }));
+  return notes.sort((first, second) => first.time - second.time);
 }
 
 // Another world: its journal is another one, and the notes were of the world before.
@@ -1658,13 +1711,6 @@ onView(['selection'], () => {
 onView(null, () => { dirty = true; });
 
 // ---- controls
-const leaveExperiment = () => {
-  // settings an experiment asked for do not outlive it
-  if (state.experiment) Object.assign(state.settings, { etemp: 300, temperature: 300, solvent: null });
-  state.experiment = null;
-  $('experiment').value = '';
-  experimentTab.show(null);
-};
 // The list of molecules only chooses one: "New world" and "Add to world" bring it in
 // (newWorld and addToWorld, below).
 $('world-new').addEventListener('click', () => {
@@ -1675,27 +1721,6 @@ $('world-add').addEventListener('click', () => {
   layout.popovers.close();
   addToWorld($('mol').value);
 });
-// an experiment sets the molecules and everything the run needs
-function startExperiment(key) {
-  const e = EXPERIMENTS.find((x) => x.key === key);
-  state.experiment = e ?? null;
-  $('experiment').value = e ? key : '';
-  experimentTab.show(state.experiment);
-  if (!e) { setStatus(sceneNote()); showTopBar(); return; }
-  // what the experiment is about comes into sight with it
-  layout.left.open('experiment');
-  // an experiment that is done by hand starts with the tool for it
-  setView({ tool: e.pull ? 'carry' : 'look' });
-  state.mol = e.first; state.second = e.second || '';
-  state.offShelf = null;
-  $('mol').value = state.mol;
-  Object.assign(state.settings, { temperature: e.temperature ?? 300, etemp: e.etemp ?? 300, solvent: e.solvent ?? null, speed: e.speed ?? 60, thermostat: true });
-  freshScene = true; // the scene's (or the experiment's) number of unpaired electrons is taken afresh
-  params.delete('orb');
-  run.stop();
-  return recompute();
-}
-$('experiment').addEventListener('change', (e) => startExperiment(e.target.value));
 $('about-open').addEventListener('click', () => $('about').showModal());
 
 // ---- the run (run.js)
@@ -1711,12 +1736,15 @@ const run = createRun({
   select: (m) => selectOrbital(m),
   info: () => buildInfo(),
   fragments: () => fragmentsNow(),
-  atomsChanged() {
+  atomsChanged(isAnotherWorld = false) {
     agent.atomsRenumbered();
     hands.drop();
     sliding = null;
     // what the pictures were asked to have named the atoms there were
     alsoAsked = '';
+    // What a scenario did to its world at the start was listed before the atoms of that
+    // world were here: its rows name them now.
+    if (isAnotherWorld) journal.sayAgain(0, (actions) => rowSaid(actions, nameInJournal));
     // (while the editor has the screen, nothing of the world is written on it)
     if (edited) return;
     // the line of the scene speaks of what is in it now
@@ -1726,7 +1754,18 @@ const run = createRun({
     buildLabels();
     showLegendOfTwo(fragmentsNow());
   },
+  // How much of a saved run is still ahead has changed. ended: the world has come to the
+  // end of it.
+  replayChanged(ended) {
+    if (edited) return;
+    if (ended) setStatus('The saved run ends here. “Start” lets the world go on from it.');
+    else if (!statusEl.classList.contains('error')) setStatus(sceneNote());
+  },
   runStopped() {
+    // The world that begins is no saved experiment.
+    state.saved = null;
+    notesAhead = [];
+    showExperimentTab();
     // The film was of the run that is over, and so was the journal.
     film.clear();
     plotted = { from: 0, atoms: null, head: null };
@@ -1821,6 +1860,29 @@ const journalList = createJournalList($('tab-journal'), {
   removeNote: (id) => removeNote(id),
 });
 const experimentTab = createExperimentTab($('tab-experiment'));
+const savedList = createSavedList({
+  open(id) {
+    layout.popovers.close();
+    openSaved(id);
+  },
+  file: (id) => fileOfSaved(id),
+  remove: (id) => removeSaved(id),
+  taken: (text, fileName) => importSaved(text, fileName),
+});
+showSaved();
+layout.popovers.add('save', $('save-open'), $('save-popover'));
+$('save-open').addEventListener('click', () => {
+  if (!layout.popovers.isOpen('save')) return;
+  showSaveControls();
+  $('save-name').select();
+});
+$('save-keep').addEventListener('click', () => saveWritten(false));
+$('save-as-new').addEventListener('click', () => saveWritten(true));
+$('save-name').addEventListener('keydown', (event) => {
+  if (event.key !== 'Enter') return;
+  event.preventDefault();
+  saveWritten(false);
+});
 const selectedBlock = createSelected($('selected'), {
   clear: () => setView({ selection: null }),
   slide: (which, value, from) => slide(which, value, from),
@@ -2449,7 +2511,6 @@ function newWorldOf(molecule) {
   state.offShelf = isListed ? null : molecule;
   state.second = '';
   params.delete('orb');
-  leaveExperiment();
   run.stop();
   return recompute();
 }
@@ -2509,6 +2570,8 @@ async function startAgain() {
     await recompute();
     return;
   }
+  // What a saved run that the world was doing again still had ahead.
+  const leftOut = state.md.replay?.ahead ?? 0;
   const reply = await run.again();
   if (reply.error) {
     run.stop();
@@ -2519,8 +2582,162 @@ async function startAgain() {
   // the scene again.
   agent.wake(null);
   agent.releaseCamera(true);
+  state.md.saidOfReset = null;
+  if (leftOut) {
+    const actions = leftOut === 1 ? 'The action' : `The ${leftOut} actions`;
+    const wayBack = state.saved ? ' “Start again” in the Experiment tab brings the saved run back.' : '';
+    state.md.saidOfReset = `Back at time zero, as the world was set up. ${actions} the saved run still had ahead ${leftOut === 1 ? 'is' : 'are'} left out.${wayBack}`;
+  }
   setStatus(sceneNote());
   showTopBar();
+}
+
+// ---- saved experiments (saved.js): the world kept with everything that was done in it,
+// and opened again
+// What is kept is the journal of the engine, a scenario it runs again without the page,
+// with the page's own in it: the name, the notes, what the pieces are called. Opening one
+// puts its world in the place of the one there is, at time zero as it was set up; what was
+// done in it later is ahead, and is done at its time as the world goes on (run.js,
+// takeReplay).
+
+const SAVE_KEEPS = 'Keeps how the world was set up, every action at its time and the notes. In this browser: “Export” in the list under the title writes a file.';
+
+// The tab of the left panel that says what the world is an experiment of.
+function showExperimentTab() {
+  const saved = state.saved ? savedExperiments().find((one) => one.id === state.saved.id) : null;
+  if (saved) {
+    experimentTab.showSaved(aboutExperiment(saved.scenario), () => openSaved(saved.id));
+  } else {
+    experimentTab.showNone();
+  }
+}
+
+// The list of saved experiments in the panel under the title. chosen: the id of the one
+// to stand chosen in it, or null to leave the choice as it is.
+function showSaved(chosen = null) {
+  const all = savedExperiments().map((one) => {
+    const about = aboutExperiment(one.scenario);
+    // (what the agent saved is marked)
+    return { id: one.id, text: about.by === AGENT ? `${about.name} · agent` : about.name };
+  });
+  savedList.show(all, chosen);
+}
+
+// Saves the world as an experiment under a name. It takes the place of the saved
+// experiment the world came from, unless asNew. by: who saves, as the journal tells authors
+// apart. Answers { id }, or { error } with words for the person.
+async function saveExperiment(name, { asNew = false, by = PERSON } = {}) {
+  if (!state.md || edit.active) return { error: 'There is no world to save.' };
+  const reply = await run.wholeJournal();
+  if (reply.error) return reply;
+  const id = state.saved && !asNew ? state.saved.id : newExperimentId();
+  const part = {
+    name: name.trim() || 'Unnamed experiment',
+    by,
+    saved: new Date().toISOString(),
+    notes: notesWritten(),
+    names: names.written(),
+  };
+  const scenario = withPagePart(reply.scenario, part);
+  if (!keepExperiment({ id, scenario })) return { error: 'The browser did not let it be stored.' };
+  state.saved = { id, name: part.name };
+  showSaved(id);
+  showExperimentTab();
+  showTopBar();
+  return { id };
+}
+
+// Opens a scenario of the engine: its world takes the place of the one there is. saved:
+// { id, name } if it is one of the saved experiments, else null. Answers what the engine
+// answered; a scenario that is refused leaves the world as it was.
+async function openScenario(scenario, saved = null) {
+  if (past || edit.active) return { error: NOW_ONLY };
+  if (!state.md) return { error: 'There is no world to put it in the place of.' };
+  actionCard.close();
+  const reply = await run.open(scenario);
+  if (reply.error) {
+    setStatus(reply.error, true);
+    return reply;
+  }
+  const part = pagePartOf(scenario);
+  names.read(part.names);
+  notesAhead = notesRead(part.notes);
+  state.saved = saved;
+  state.md.saidOfReset = null;
+  // What was selected was an atom of the world before, and so was a wall set by hand.
+  state.settings.wallRadius = null;
+  setView({ selection: null });
+  fitWhenShown = true;
+  // An agent that waited for a run of the world before waits no more.
+  agent.wake(null);
+  agent.releaseCamera(true);
+  pinNotesTheWorldHasComeTo();
+  setStatus(sceneNote());
+  showExperimentTab();
+  showTopBar();
+  return reply;
+}
+
+// Opens a saved experiment by its id.
+function openSaved(id) {
+  const saved = savedExperiments().find((one) => one.id === id);
+  if (!saved) return { error: 'There is no such saved experiment.' };
+  const name = aboutExperiment(saved.scenario).name;
+  return openScenario(saved.scenario, { id, name });
+}
+
+// The file of a saved experiment: { name, text }, or null if there is none with this id.
+function fileOfSaved(id) {
+  const saved = savedExperiments().find((one) => one.id === id);
+  if (!saved) return null;
+  const name = aboutExperiment(saved.scenario).name;
+  return { name: fileNameOf(name), text: fileTextOf(saved.scenario) };
+}
+
+function removeSaved(id) {
+  removeExperiment(id);
+  // The world that came from it stays, and is no saved experiment any more.
+  if (state.saved?.id === id) state.saved = null;
+  showSaved();
+  showExperimentTab();
+  showTopBar();
+}
+
+// A file came in: the scenario in it joins the saved experiments. Answers { id }, or
+// { error } with words for the person.
+function importSaved(text, fileName = '') {
+  let scenario = null;
+  try {
+    scenario = scenarioOfFile(text, fileName);
+  } catch (error) {
+    setStatus(error.message, true);
+    return { error: error.message };
+  }
+  const id = newExperimentId();
+  if (!keepExperiment({ id, scenario })) {
+    setStatus('The browser did not let it be stored.', true);
+    return { error: 'The browser did not let it be stored.' };
+  }
+  showSaved(id);
+  setStatus(`“${aboutExperiment(scenario).name}” is in the list of saved: “Open” loads it.`);
+  return { id };
+}
+
+// What the "Save" panel offers: the name the world has, or what it consists of.
+function showSaveControls() {
+  $('save-name').value = state.saved?.name ?? compositionNow();
+  $('save-as-new').hidden = !state.saved;
+  setText($('save-said'), SAVE_KEEPS);
+}
+
+async function saveWritten(asNew) {
+  const reply = await saveExperiment($('save-name').value, { asNew });
+  if (reply.error) {
+    setText($('save-said'), reply.error);
+    return;
+  }
+  layout.popovers.close();
+  setStatus(`Saved as “${state.saved.name}”. It is in the list under the title.`);
 }
 
 // ---- the two sliders of two selected atoms that are in two molecules: "Distance" and
@@ -2836,7 +3053,14 @@ const agent = createAgent({
   // A molecule the agent added under a name: the page calls its atoms by it. A world the
   // agent loaded has other atoms: the names of the world before are dropped.
   moleculeCame: (name, atoms) => names.register(name, atoms),
-  worldReplaced: () => names.clear(),
+  // The agent keeps the world as a saved experiment, beside those there are.
+  saveExperiment: (name) => saveExperiment(name, { asNew: true, by: AGENT }),
+  worldReplaced: () => {
+    names.clear();
+    state.saved = null;
+    showExperimentTab();
+    showTopBar();
+  },
   worldIsEmpty: () => worldIsEmpty(),
   // A note of the agent: at the moment of the film nearest to a time, or at now.
   addNote(text, time) {
@@ -2894,7 +3118,6 @@ window.chemsim = {
   // Feeds a frame of the dynamics by hand (checks of the error path). `frame` itself is the
   // engine's method, as an agent calls it.
   feedFrame: (frame) => engine.onFrame(frame),
-  startExperiment,
   edit,
   composition: () => compositionNow(),
   // the fragments the scene is in now: { fragmentOf, count }
@@ -2908,6 +3131,17 @@ window.chemsim = {
   // slide(which, value, from) and letGoOfSlider(): the sliders of two selected atoms.
   newWorld,
   addToWorld,
+  // Saved experiments (saved.js): saveExperiment(name, { asNew, by }) keeps the world,
+  // openSaved(id) opens one, openScenario(scenario) any scenario of the engine;
+  // fileOfSaved(id): its file, { name, text }; importSaved(text, fileName): a file comes
+  // in; removeSaved(id); savedExperiments(): what is kept, [{ id, scenario }].
+  saveExperiment,
+  openSaved,
+  openScenario,
+  fileOfSaved,
+  importSaved,
+  removeSaved,
+  savedExperiments,
   whatCanBeDone: () => rowsToDo.map((row) => ({ text: row.text, doneTo: row.doneTo })),
   chooseToDo,
   doAction,
@@ -2978,8 +3212,7 @@ window.chemsim.webmcp = {
 
 await loadLibrary();
 await learnActions();
-if (params.has('experiment')) await startExperiment(params.get('experiment')); // test hook
-else await recompute();
+await recompute();
 if (params.get('md') === 'run') run.command('run'); // test hook
 // test hook: ?edit=1 opens the editor on the molecule of the scene, ?edit=new on a new one
 if (params.get('edit') === 'new') edit.enter();

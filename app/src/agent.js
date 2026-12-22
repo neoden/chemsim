@@ -346,6 +346,20 @@ export function createAgent(page) {
     return { noted: true, at: { unit: 'fs', amount: pinned.time } };
   }
 
+  // The world kept as a saved experiment of the page, marked as the agent's. It is no
+  // action on the world. An agent never saves over an experiment that is there: each call
+  // keeps a new one.
+  async function save(name) {
+    const run = await agentRun();
+    if (run.error) return run;
+    const isName = typeof name === 'string' && name.trim().length > 0;
+    if (!isName) return refusal('save: takes the name of the experiment, a text that is not empty', 'mistake');
+    agentSeen();
+    const kept = await page.saveExperiment(name.trim());
+    if (kept.error) return refusal(`save: ${kept.error}`, 'not_now');
+    return { saved: true, name: name.trim() };
+  }
+
   // ---- the methods of the engine, in the page
 
   // A run that paused on an event: the caption says on which, and at a watching pace the
@@ -738,6 +752,7 @@ export function createAgent(page) {
     page: async () => pageNow(),
     select: (what) => select(what),
     note: (text, options) => note(text, options),
+    save: (name) => save(name),
     molecules: () => libraryList(),
     build: (spec) => buildMolecule(spec),
     relax: (molecule, options) => relaxed(molecule, options),
@@ -982,6 +997,8 @@ export function createAgent(page) {
     // What the person looks at: the selection, notes at moments of the film, the camera.
     select: (what) => select(what),
     note: (text, options) => note(text, options),
+    // The world kept as a saved experiment of the page.
+    save: (name) => save(name),
     look: (wanted) => REQUESTS.look(wanted),
     view: () => REQUESTS.view(),
     release: () => REQUESTS.release(),

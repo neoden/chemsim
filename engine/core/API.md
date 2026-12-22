@@ -203,10 +203,11 @@ Answers where the world stands now, what was noticed on the way, and why the run
 | `at` | required | [moment](#moment) | where it stands now |
 | `steps` | required | whole number, not negative | how many steps were taken |
 | `events` | required | list of: [event](#event) | everything the engine noticed on the way, in order |
-| `applied` |  | list of: `{ at, by, do }` | what a replayed journal did on the way |
+| `applied` |  | list of: `{ at, by, asked?, do }` | what a replayed journal did on the way |
 | `applied.at` | required | [moment](#moment) | the boundary it was done at |
 | `applied.by` | required | text | who did it |
-| `applied.do` | required | [action](#action) | the action, resolved: with explicit atoms and amounts |
+| `applied.asked` |  | as described | the action as it was asked for, as it was written: a push with an energy, where `do` has the velocity of every atom. It tells what was meant; it is not done again |
+| `applied.do` | required | list of: [action](#action) | what it came to: resolved actions, with explicit atoms and amounts, in their order |
 | `errors` |  | list of: text | what could not be told on the way |
 | `state` | required | `"ready"` or `"paused"` or `"stalled"` or `"failed"` | ready: nothing stops the run, and `run` lets it go on. paused: events that pause the run happened; `resume`, then `run`. stalled: the calculator failed on a step; `set` a setting of the calculator, `retry`, then `run`. failed: the run cannot go on |
 | `on` |  | list of: text | with paused: the names of the events the run paused on |
@@ -288,7 +289,7 @@ Answers the events looked for now:
 
 #### `journal`
 
-The run so far as a scenario that replays it to the bit: what it began with and every action applied since, resolved, at its time and with its author.
+The run so far as a scenario that replays it to the bit: what it began with and everything done since, at its time and with its author, as it was asked for (`asked`) and resolved (`do`).
 
 It takes no arguments.
 
@@ -1354,10 +1355,11 @@ The document a world is started from.
 | `events.name` | required | text | what the event is called. No two events of a run have one name |
 | `events.when` | required | [condition](#condition) | the condition it happens on |
 | `events.pause` | required | `true` or `false` | whether the run pauses when the event happens. Always written: there is no default |
-| `replay` |  | list of: `{ at, do, by }` | a journal to do again, as `journal` writes it: resolved actions at their times |
+| `replay` |  | list of: `{ at, do, by, asked? }` | a journal to do again, as `journal` writes it: what was done at its times, resolved, each with the action it was asked for as |
 | `replay.at` | required | a time (`fs`, `ps`) | when it was done, counted from the start of the run |
-| `replay.do` | required | [action](#action) | the resolved action that was applied |
+| `replay.do` | required | list of: [action](#action) | what is done: the resolved actions that were applied, in their order |
 | `replay.by` | required | text | who did it |
+| `replay.asked` |  | as described | the action these came from, as it was asked for (a push with an energy, where `do` has the velocity of every atom). It tells what was meant; the replay does `do` and never reads it |
 | `studies` |  | as described | sets of runs to compare; the engine runs one scenario at a time and does not read them |
 | `meta` |  | as described | notes; `meta.check` records the energy of the world, to be compared at the start |
 
@@ -1397,8 +1399,9 @@ The document a world is started from.
 | Field | | Takes | Meaning |
 |---|---|---|---|
 | `at` | required | a time (`fs`, `ps`) | when it was done, counted from the start of the run |
-| `do` | required | [action](#action) | the resolved action that was applied |
+| `do` | required | list of: [action](#action) | what is done: the resolved actions that were applied, in their order |
 | `by` | required | text | who did it |
+| `asked` |  | as described | the action these came from, as it was asked for (a push with an energy, where `do` has the velocity of every atom). It tells what was meant; the replay does `do` and never reads it |
 
 ## Calculators
 

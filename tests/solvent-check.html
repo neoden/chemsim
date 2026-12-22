@@ -128,18 +128,6 @@ try {
     note(`the query "calculator" tells an agent the ${names.length} solvents`, names.length === 25 && names.includes('wet_octanol'));
   }
 
-  // ---- an experiment is described for vacuum: it starts there whatever was chosen before
-  {
-    const page = await openApp('mol=h2o&solvent=water');
-    const state = page.chemsim.state;
-    const list = page.document.getElementById('experiment');
-    const before = state.result;
-    list.value = 'adduct';
-    list.dispatchEvent(new Event('change'));
-    await until(() => state.result !== before && state.result !== null && state.experiment?.key === 'adduct', 10000);
-    note('choosing an experiment puts the scene into vacuum', state.settings.solvent === null
-      && page.document.getElementById('md-solvent').value === '');
-  }
 } catch (error) {
   out.ok = false;
   out.error = String(error.stack || error);

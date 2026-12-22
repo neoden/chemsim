@@ -318,6 +318,23 @@ button[aria-selected="true"],
   resize: vertical;
 }
 
+#save-popover input[type="text"] {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  padding: 0 8px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  color: var(--text);
+  font: inherit;
+}
+
+#save-popover .note {
+  margin: 0;
+  font-size: 12px;
+}
+
 #note-popover .row > .note {
   flex: 1 1 0;
   margin: 0;
@@ -1756,6 +1773,7 @@ body.editing .records,
 body.editing #time-buttons,
 body.editing #time-now,
 body.editing #note-write,
+body.editing #save-open,
 body.editing #chip-temperature,
 body.editing #chip-speed,
 body.editing #run-settings-open,

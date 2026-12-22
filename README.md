@@ -9,7 +9,7 @@ A chemistry simulator in the browser, at the level of electrons and nuclei. Mole
 - Electrostatic potential on the molecular surface, and equipotential surfaces.
 - Born–Oppenheimer dynamics with a thermostat; molecules can be dragged and rotated during a run.
 - A molecule editor, SMILES input and output, and import from PubChem.
-- A library of molecules and ready-made experiments.
+- A library of molecules; a world can be saved as an experiment with everything done in it, opened and run again, and written to a file the engine runs without the page.
 
 Everything runs on the client; the page has no server side. See [docs/features.md](docs/features.md) for how each feature works and what its limits are.
 
@@ -47,7 +47,7 @@ To add a molecule to the library, add a line to the `molecules` list in `tools/b
 
 ## Status
 
-The viewer, cutting plane, dynamics, interaction and editor are done. The page runs on the Rust engine (see [engine/docs/engine.md](engine/docs/engine.md)); the same engine serves agents over MCP (`chemsim mcp`, see [engine/core/README.md](engine/core/README.md)). The spring for pulling a single nucleus was removed in the move to the engine; the experiments that relied on it still mention it in their hints and need rewriting.
+The viewer, cutting plane, dynamics, interaction and editor are done. The page runs on the Rust engine (see [engine/docs/engine.md](engine/docs/engine.md)); the same engine serves agents over MCP (`chemsim mcp`, see [engine/core/README.md](engine/core/README.md)). The page has no ready-made experiments: the ones it had were taken out, to be written anew.
 
 ## Licence
 

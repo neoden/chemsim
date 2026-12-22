@@ -207,7 +207,7 @@ try {
   const paused = json(await chemsim.pause());
   note(`pause(): running ${paused.running}`, paused.running === false && !state.md.running);
 
-  const authors = (await journalEntries()).map((entry) => `${entry.by}:${entry.do.action}`);
+  const authors = (await journalEntries()).map((entry) => `${entry.by}:${entry.do[0].action}`);
   // (the thermal velocities a world of the page starts with are the page's own action)
   note(`journal: ${authors.join(' ')}`,
     authors.includes('ai:rotate') && authors.includes('ai:translate') && authors.includes('ai:set') && authors[0] === 'auto:set_state');
@@ -419,7 +419,7 @@ try {
   await until(() => state.molecule.elements.length === 7);
   note(`remove one H: the world has ${radical.report?.world_unpaired} unpaired electron (the page: ${state.unpaired})`,
     radical.report?.world_unpaired === 1 && state.unpaired === 1 && state.molecule.elements.length === 7);
-  const authorsNow = (await journalEntries()).map((entry) => `${entry.by}:${entry.do.action}`);
+  const authorsNow = (await journalEntries()).map((entry) => `${entry.by}:${entry.do[0].action}`);
   note(`journal: ${authorsNow.slice(-6).join(' ')}`,
     authorsNow.includes('ai:add_atoms') && authorsNow.includes('ai:remove_atoms') && authorsNow.includes('auto:set'));
 
@@ -583,14 +583,14 @@ try {
   {
     const inThisBrowser = json(await chemsim.webmcp.registered);
     note(`this browser ${inThisBrowser.registeredWith ? `takes tools through ${inThisBrowser.registeredWith}: ${inThisBrowser.tools.length} registered` : 'has no WebMCP: nothing was registered, and nothing broke'}`,
-      inThisBrowser.failed.length === 0 && (inThisBrowser.registeredWith === null ? inThisBrowser.tools.length === 0 : inThisBrowser.tools.length === 23));
+      inThisBrowser.failed.length === 0 && (inThisBrowser.registeredWith === null ? inThisBrowser.tools.length === 0 : inThisBrowser.tools.length === 24));
     // A stand-in for a browser that takes tools: it keeps what it is given.
     const taken = [];
     const standIn = { registerTool: async (tool, options) => { taken.push({ tool, options }); } };
     const given = await chemsim.webmcp.registerWith(standIn);
     const toolNamed = (name) => taken.find((one) => one.tool.name === name)?.tool;
-    note(`a browser that takes tools is given ${given.tools.length}: the thirteen of the engine and the twelve of the page`,
-      given.tools.length === 25 && given.failed.length === 0 && ['query', 'act', 'run', 'describe', 'help', 'look', 'build', 'batch', 'select', 'note'].every(toolNamed));
+    note(`a browser that takes tools is given ${given.tools.length}: the thirteen of the engine and the thirteen of the page`,
+      given.tools.length === 26 && given.failed.length === 0 && ['query', 'act', 'run', 'describe', 'help', 'look', 'build', 'batch', 'select', 'note', 'save'].every(toolNamed));
     note('each comes with a description and the schema of its arguments, in the fields of every draft of WebMCP',
       taken.every(({ tool, options }) => tool.description.length > 10 && tool.inputSchema?.type === 'object' && typeof tool.execute === 'function'
         && tool.naturalLanguageProperties?.inputSchema === tool.inputSchema && tool.naturalLanguageProperties.outputSchema && options.signal instanceof appWindow.AbortSignal));

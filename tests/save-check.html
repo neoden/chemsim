@@ -1,0 +1,258 @@
+<!doctype html><meta charset="utf-8"><title>save check</title>
+<style>body{margin:0;background:#222}iframe{border:0;display:block}</style>
+<iframe id="app" width="1100" height="720"></iframe>
+<script type="module">
+// Saved experiments: a world kept with everything that was done in it, opened again and run
+// again to the same end; what is ahead of a saved run; the notes and the names that come
+// back with it; "Reset" and "Start again"; a copy saved before the run was done again; the
+// file that goes out and comes in; a scenario of the engine that was not made by the page.
+//
+// The file of the saved experiment is reported as tests/out/saved-experiment.json, with
+// what the page found at the end of its run as tests/out/saved-expected.json:
+// tests/save-headless.mjs runs the file in the engine without the page and compares.
+const report = (name, body) => fetch('/__report/' + name, { method: 'POST', body });
+const appFrame = document.getElementById('app');
+const out = { ok: true, checks: [] };
+
+function note(text, good) {
+  out.checks.push(`${good ? 'ok   ' : 'WRONG'} ${text}`);
+  if (!good) out.ok = false;
+}
+
+const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+
+async function until(condition, milliseconds = 30000) {
+  const startedAt = performance.now();
+  while (!condition()) {
+    if (performance.now() - startedAt > milliseconds) return false;
+    await sleep(20);
+  }
+  return true;
+}
+
+async function openApp(query) {
+  const loaded = new Promise((resolve) => appFrame.addEventListener('load', resolve, { once: true }));
+  appFrame.src = '/app/index.html?wobble=0&' + query;
+  await loaded;
+  const appWindow = appFrame.contentWindow;
+  while (!appWindow.chemsim) await sleep(20);
+  await appWindow.chemsim.ready;
+  return appWindow;
+}
+
+const femtoseconds = (amount) => ({ unit: 'fs', amount });
+const kelvin = (amount) => ({ unit: 'K', amount });
+
+try {
+  const appWindow = await openApp('mol=bh3&second=nh3&seed=7&speed=0');
+  const page = appWindow.document;
+  const chemsim = appWindow.chemsim;
+  const state = chemsim.state;
+  const journal = chemsim.pageJournal;
+  const film = chemsim.film;
+  const $ = (id) => page.getElementById(id);
+  const plain = (value) => JSON.parse(JSON.stringify(value));
+  const statusSaid = () => $('status').textContent;
+  const rows = () => journal.entries().map((entry) => `${entry.time.toFixed(1)} ${entry.kind} ${entry.by ?? ''}`.trim());
+  const notes = () => journal.entries().filter((entry) => entry.kind === 'note');
+  const listed = () => [...$('saved').options].map((option) => option.textContent);
+  // The world as the engine has it: where every atom is, and its energy.
+  const worldNow = async () => {
+    const frame = plain(await chemsim.frame());
+    const energy = plain(await chemsim.query({ ask: { query: 'energy' } })).answer;
+    return { time: frame.at.time.amount, positions: frame.positions.amount.flat(), total: energy.total.amount };
+  };
+  const farthestApart = (first, second) => {
+    let most = 0;
+    first.forEach((value, place) => {
+      most = Math.max(most, Math.abs(value - second[place]));
+    });
+    return most;
+  };
+  const standsAt = (time) => until(() => !state.md.running && state.md.time === time && state.md.steps > 0, 60000);
+  const standsAtZero = () => until(() => state.md.steps === 0 && state.md.time === 0 && state.molecule.numbers.length === 8 && state.result, 20000);
+
+  // ---- before anything is saved
+  page.querySelector('#agent-pace [data-v="fast"]').click();
+  note(`"Save" stands by the title: "${$('save-open').textContent}"`, $('save-open').textContent === 'Save' && !$('save-open').disabled);
+  note(`nothing is saved yet: the list says "${listed().join(', ')}", and there is nothing to open, export or delete`,
+    listed().join() === 'None yet' && $('saved-open').disabled && $('saved-export').disabled && $('saved-delete').disabled && !$('saved-import').disabled);
+
+  // ---- a run with things done in it: by the person at zero, by the agent later, two notes
+  await chemsim.doAction({ action: 'push', what: { fragment_of: 'N1' }, toward: { fragment_of: 'B1' }, energy: { unit: 'kcal_mol', amount: 5 } });
+  chemsim.setSelection({ pieceOf: 'B1' });
+  chemsim.names.rename(['B1', 'H1', 'H2', 'H3'], 'acid');
+  await chemsim.run({ for: femtoseconds(100) }, { wait_s: 120 });
+  await standsAt(100);
+  await chemsim.act({ do: { action: 'thermalize', what: { fragment_of: 'B1' }, temperature: kelvin(900), seed: 3 } });
+  await chemsim.note('Heated here, by the agent.');
+  await chemsim.run({ for: femtoseconds(100) }, { wait_s: 120 });
+  await standsAt(200);
+  await sleep(200);
+  chemsim.lookAt(film.nearest(50));
+  await until(() => chemsim.past()?.drawn, 10000);
+  const noteAt = chemsim.past().moment.time;
+  chemsim.pageView.camera.distance = 31;
+  chemsim.snapshot();
+  await sleep(150);
+  const noteId = chemsim.addNote('Closing in.');
+  const viewOfTheNote = JSON.stringify(journal.note(noteId).view);
+  chemsim.backToNow();
+  await until(() => chemsim.past() === null, 5000);
+  const first = await worldNow();
+  const rowsOfTheFirst = rows();
+  const textOf = (time, by) => journal.entries().find((entry) => entry.kind === 'action' && entry.time === time && entry.by === by)?.text;
+  const wordsOfThePush = textOf(0, 'person');
+  const wordsOfTheHeat = textOf(100, 'agent');
+  note(`the run: ${rowsOfTheFirst.join(' | ')}`, rowsOfTheFirst.some((row) => row === '100.0 action agent') && notes().length === 2);
+
+  // ---- saving it
+  $('save-open').click();
+  await sleep(50);
+  note(`the panel offers what the world consists of as its name: "${$('save-name').value}"`,
+    !$('save-popover').hidden && $('save-name').value === chemsim.composition() && $('save-as-new').hidden);
+  $('save-name').value = 'Push and heat';
+  $('save-keep').click();
+  await until(() => chemsim.savedExperiments().length === 1, 5000);
+  const kept = chemsim.savedExperiments()[0];
+  const scenario = plain(kept.scenario);
+  note(`saved: the panel closes, the title is "${$('scene-title').textContent}", the status "${statusSaid()}"`,
+    $('save-popover').hidden && $('scene-title').textContent === 'Push and heat' && /Saved as “Push and heat”/.test(statusSaid()));
+  note(`what is kept is a scenario of the engine with the journal: ${scenario.replay.length} actions, the last at ${scenario.replay.at(-1).at.amount} fs by "${scenario.replay.at(-1).by}", ending at ${scenario.events[0].when.elapsed.amount} fs`,
+    scenario.format === 'chemsim-scenario/1' && Boolean(scenario.world) && scenario.replay.at(-1).by === 'ai' && scenario.replay.at(-1).at.amount === 100
+    && scenario.events.length === 1 && scenario.events[0].when.elapsed.amount === 200);
+  const pushed = scenario.replay.find((entry) => entry.by === 'user');
+  note(`each entry has the action as it was asked for beside what it came to: "${pushed?.asked?.action}" with ${pushed?.asked?.energy?.amount} kcal/mol came to "${pushed?.do.map((one) => one.action).join(', ')}"`,
+    pushed.asked.action === 'push' && pushed.asked.energy.amount === 5 && pushed.do.length === 1 && pushed.do[0].action === 'set_state'
+    && scenario.replay.at(-1).asked.action === 'thermalize');
+  const part = scenario.meta.page;
+  note(`with the page's own in it: the name, who saved, ${part.notes.length} notes, ${part.names.length} names`,
+    part.name === 'Push and heat' && part.by === 'person' && part.notes.length === 2 && part.names.some((one) => one.label === 'acid'));
+  note(`the list has it: "${listed().join(', ')}"`, listed().join() === 'Push and heat' && !$('saved-open').disabled);
+  $('left-toggle').click();
+  page.querySelector('[data-tab="experiment"]').click();
+  const tabSaid = () => $('tab-experiment').textContent;
+  note(`the Experiment tab tells of it: "${tabSaid().slice(0, 110)}…"`,
+    tabSaid().startsWith('Push and heat') && tabSaid().includes('Saved by you') && tabSaid().includes('1 after time zero') && tabSaid().includes('2 notes') && tabSaid().includes('a run of 200.0 fs'));
+
+  // ---- opening it: the world at zero as it was set up, the rest ahead
+  $('scene-open').click();
+  $('saved-open').click();
+  await standsAtZero();
+  await until(() => state.md.replay !== null, 5000);
+  await sleep(300);
+  note(`opened: time ${$('time-now').textContent}, "${$('scene-state').textContent}", the panel is closed`,
+    $('time-now').textContent === '0.0 fs' && $('scene-state').textContent === 'not started: BH₃ + NH₃' && $('scene-popover').hidden);
+  note(`the status says what is ahead: "${statusSaid()}"`,
+    statusSaid().startsWith('Saved run: 1 action ahead, ends at 200.0 fs.') && state.md.replay.ahead === 1 && state.md.replay.endsAt === 200);
+  note(`the journal has what was done at zero, under its authors, and nothing later: ${rows().join(' | ')}`,
+    rows().length > 0 && rows().every((row) => row.startsWith('0.0 action')) && rows().some((row) => row === '0.0 action person'));
+  const wordsAtZero = journal.entries().filter((entry) => entry.kind === 'action').map((entry) => entry.text);
+  note(`its rows say what was asked for, by the names of the saved world: ${wordsAtZero.join(' | ')}`,
+    wordsOfThePush === 'Pushed NH₃ at BH₃ · 5 kcal/mol' && wordsAtZero.includes('Pushed NH₃ at acid · 5 kcal/mol'));
+  note('no note is pinned yet: their moments are ahead', notes().length === 0);
+  const namesNow = chemsim.names.of([{ atoms: ['B1', 'H1', 'H2', 'H3'], elements: ['B', 'H', 'H', 'H'] }]);
+  note(`the names came back with it: borane is "${namesNow[0].short}"`, namesNow[0].short === 'acid');
+  const atZero = await worldNow();
+  note('the world stands at zero', atZero.time === 0);
+
+  // ---- running it again
+  chemsim.md.run();
+  await standsAt(200);
+  await sleep(300);
+  const second = await worldNow();
+  note(`the run stops where the saved one ended, at ${second.time} fs: "${statusSaid()}"`,
+    second.time === 200 && statusSaid().startsWith('The saved run ends here.') && state.md.replay === null);
+  note(`and it is the same run: the atoms are ${farthestApart(first.positions, second.positions)} bohr from where they were, the energy differs by ${Math.abs(first.total - second.total)} Eh`,
+    farthestApart(first.positions, second.positions) === 0 && first.total === second.total);
+  note(`what the agent did at 100 fs was done again at its time, as the agent's, and is told as it was asked for: "${textOf(100, 'agent')}"`,
+    rows().some((row) => row === '100.0 action agent') && textOf(100, 'agent') === wordsOfTheHeat && wordsOfTheHeat === 'Thermal velocities 900 K for acid');
+  const pinned = notes().map((one) => `${one.time.toFixed(1)} ${one.by} "${one.text}"`);
+  note(`the notes were pinned as the world came to their moments, each with the view it kept (camera at ${notes()[0]?.view.camera.distance}): ${pinned.join(' | ')}`,
+    notes().length === 2 && notes()[0].time === noteAt && notes()[0].by === 'person' && notes()[1].time === 100 && notes()[1].by === 'agent'
+    && JSON.stringify(notes()[0].view) === viewOfTheNote && notes()[0].view.camera.distance === 31);
+  chemsim.md.run();
+  await until(() => state.md.time > 201, 20000);
+  chemsim.md.pause();
+  await until(() => !state.md.running, 5000);
+  note(`"Start" lets the world go on past the end: ${state.md.time.toFixed(1)} fs`, state.md.time > 201);
+
+  // ---- "Start again" brings the saved run back; "Reset" leaves the later actions out
+  page.getElementById('saved-again').click();
+  await standsAtZero();
+  await until(() => state.md.replay?.ahead === 1, 5000);
+  note(`"Start again" in the Experiment tab: zero again, "${statusSaid().slice(0, 44)}…"`, state.md.replay.ahead === 1 && statusSaid().startsWith('Saved run: 1 action ahead'));
+
+  // ---- a copy saved before the run is done again holds all of it
+  $('save-open').click();
+  await sleep(50);
+  note(`the panel of a saved experiment offers its name and "Save as new": "${$('save-name').value}"`,
+    $('save-name').value === 'Push and heat' && !$('save-as-new').hidden);
+  $('save-name').value = 'A copy';
+  $('save-as-new').click();
+  await until(() => chemsim.savedExperiments().length === 2, 5000);
+  const copy = plain(chemsim.savedExperiments()[1].scenario);
+  note(`the copy has what was ahead as well: ${copy.replay.length} actions (the first has ${scenario.replay.length}), ending at ${copy.events[0]?.when.elapsed.amount} fs, with ${copy.meta.page.notes.length} notes`,
+    copy.replay.length === scenario.replay.length && copy.events[0].when.elapsed.amount === 200 && copy.meta.page.notes.length === 2
+    && JSON.stringify(copy.replay) === JSON.stringify(scenario.replay));
+  note(`the list: "${listed().join(', ')}", the title "${$('scene-title').textContent}"`, listed().join() === 'Push and heat,A copy' && $('scene-title').textContent === 'A copy');
+
+  $('md-reset').click();
+  await until(() => /Back at time zero/.test(statusSaid()), 10000);
+  note(`"Reset" goes back to how the world was set up and says what it left out: "${statusSaid()}"`,
+    state.md.replay === null && statusSaid().includes('The action the saved run still had ahead is left out.') && statusSaid().includes('“Start again”'));
+  chemsim.md.run();
+  await until(() => state.md.time >= 120, 30000);
+  chemsim.md.pause();
+  await until(() => !state.md.running, 5000);
+  await sleep(200);
+  note(`a run from there has no action of the agent in it: ${rows().filter((row) => row.includes('action')).join(' | ')}`,
+    !rows().some((row) => row.includes('agent')));
+
+  // ---- the file that goes out and comes in
+  const file = chemsim.fileOfSaved(kept.id);
+  const inTheFile = JSON.parse(file.text);
+  note(`the file is "${file.name}": the scenario itself`, file.name === 'push-and-heat.json' && JSON.stringify(inTheFile) === JSON.stringify(scenario));
+  await report('saved-experiment.json', file.text);
+  await report('saved-expected.json', JSON.stringify({ time: first.time, positions: first.positions, total: first.total }));
+  const taken = chemsim.importSaved(file.text, 'push-and-heat.json');
+  note(`a file that comes in joins the list: "${listed().join(', ')}", "${statusSaid()}"`,
+    Boolean(taken.id) && listed().length === 3 && $('saved').value === taken.id && statusSaid().includes('“Open” loads it'));
+  const refused = chemsim.importSaved('{"molecules": []}', 'other.json');
+  note(`what is no scenario is not taken: "${refused.error}"`, /not a scenario of the engine/.test(refused.error ?? '') && listed().length === 3);
+  const notJson = chemsim.importSaved('BH3', 'other.json');
+  note(`nor what is no JSON: "${notJson.error}"`, notJson.error === 'The file is not JSON.');
+
+  // ---- "Delete" asks once
+  $('saved').value = taken.id;
+  $('saved-delete').click();
+  note(`"Delete" asks: "${$('saved-delete').textContent}"`, $('saved-delete').textContent === 'Really?' && listed().length === 3);
+  $('saved-delete').click();
+  note(`and then takes it out: "${listed().join(', ')}"`, listed().join() === 'Push and heat,A copy' && $('saved-delete').textContent === 'Delete');
+
+  // ---- what the agent saves is marked
+  const byAgent = plain(await chemsim.save('From the agent'));
+  const unnamed = plain(await chemsim.save(''));
+  note(`an experiment the agent saves is marked in the list: "${listed().join(', ')}"; without a name it is refused: "${unnamed.error}"`,
+    byAgent.saved === true && listed().at(-1) === 'From the agent · agent' && /not empty/.test(unnamed.error ?? '') && listed().length === 3
+    && chemsim.savedExperiments().at(-1).scenario.meta.page.by === 'agent');
+
+  // ---- a scenario of the engine that the page did not make
+  const example = await (await fetch('/engine/core/examples/bh3-nh3.json')).text();
+  const ofTheEngine = chemsim.importSaved(example, 'bh3-nh3.json');
+  note(`the engine's own example comes in under the name of its file: "${listed().at(-1)}"`, listed().at(-1) === 'bh3-nh3');
+  await chemsim.openSaved(ofTheEngine.id);
+  await until(() => $('scene-title').textContent === 'bh3-nh3' && state.md.steps === 0 && state.molecule.ids?.includes('N1') && state.result, 20000);
+  await sleep(300);
+  note(`and opens: "${$('scene-title').textContent}", "${$('scene-state').textContent}", ${state.molecule.numbers.length} atoms; the journal: ${rows().join(' | ')}`,
+    $('scene-title').textContent === 'bh3-nh3' && state.molecule.numbers.length === 8 && rows().length > 0 && rows().every((row) => row.endsWith('other')));
+
+  // ---- a new world is no saved experiment
+  await chemsim.newWorld('h2o');
+  note(`a new world is untitled again: "${$('scene-title').textContent}"`, $('scene-title').textContent === 'Untitled experiment' && state.saved === null);
+} catch (error) {
+  note(`the check broke: ${error.stack ?? error}`, false);
+}
+await report('log.txt', out.checks.join('\n'));
+await report('done.json', JSON.stringify({ ok: out.ok, checks: out.checks.length, wrong: out.checks.filter((line) => line.startsWith('WRONG')).length }));
+</script>

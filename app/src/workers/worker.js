@@ -45,8 +45,9 @@
 //   { type: 'api', id, session, method, arguments, glideMs?, by? }
 //        a method of the engine called from the page: by an agent (window.chemsim,
 //        agent.js), or with by: 'person' by the person through the page's controls;
-//        answered with { type: 'api', id, reply, page? }. The method 'again' is the
-//        page's own: the world from time zero, as it was set up.
+//        answered with { type: 'api', id, reply, page? }. Two methods are the page's own:
+//        'again', the world from time zero, as it was set up; and 'whole_journal', the
+//        journal of the world with what it still has to replay.
 //   { type: 'compute', id, numbers, positions, charge, etemp, solvent, unpaired, calculator?, also? }
 //        the picture of a molecule at rest: ordered from the thread of pictures, which
 //        answers the page itself. If several pile up, only the newest is computed.
@@ -65,7 +66,8 @@
 // meta is the frame as the page reads it:
 //   { type: 'md-frame', session, seq, running, time (fs), steps, epot, ekin, etot (hartree),
 //     temperature (K), positions (bohr, flat), fragmentOf, bonds, rate (steps per second),
-//     stopped?, reply?, kept?, charge?, unpaired?, scene?, glide?, restarted?, error?, converged? }
+//     stopped?, reply?, kept?, charge?, unpaired?, scene?, glide?, restarted?, error?, converged?,
+//     replayAhead, replayEndsAt?, world? }
 // pictured: its orbitals were ordered from the thread of pictures under the frame's number,
 // and the page waits for them. While that thread computes, only the newest frame waits for
 // it: the picture skips frames when the orbitals take longer than the steps, and the run
@@ -93,10 +95,16 @@
 // `run` noticed on the steps, and the bonds an action made or broke.
 // done: what was done to the world since the last message, [{ at, by, do }]: the boundary
 // (as the engine writes a moment), the author as the journal has it, and the action as it
-// was asked for; for what a replayed journal did, the resolved action it has.
+// was asked for; a replayed journal that does not say what was asked for is told by the
+// resolved actions it has.
 // stopped: why a run that was going came to stand; reply: what the engine's `run` answered
 // for the whole of it. kept: the page's places of the atoms that stayed after a `drop`.
-// scene: the atoms of the world, when an agent added or removed some.
+// scene: the atoms of the world, when an agent added or removed some. another: they are the
+// atoms of another world, which a scenario described.
+// replayAhead: how many actions of a journal that the world replays are still to be done;
+// replayEndsAt: the time, fs, at which the run that journal tells of ends, while the world
+// has not got there. world: what the page takes over (see pageState), when the journal did
+// something on the way.
 import { newModule } from './load-module.js';
 import { SYMBOLS } from '../../engine/src/units.js';
 import { namesOf } from '../atom-names.js';
@@ -114,6 +122,10 @@ const TICK = 16;
 // rounding of the world's clock (TIME_SLACK_FS in engine/core/src/events.rs). A run that
 // the worker paces step by step stops by the same rule as one the engine runs in one go.
 const TIME_SLACK_FS = 1e-6;
+
+// The event a journal of the engine ends with: where the run it tells of stood
+// (END_OF_THE_JOURNAL in engine/core/src/session.rs).
+const END_OF_THE_JOURNAL = 'the end of the journal';
 
 // Who the journal says acted.
 const PERSON = 'user';
@@ -257,13 +269,28 @@ function act(caller, action) {
 // Everything that is done to the world of the page is done here, by this worker: by the
 // person's hands and settings, by an agent, by the page itself. Each thing done is kept as
 // it was asked for, with its author and the boundary it was done at, and goes to the page
-// with the film: the page lists it in its journal. The engine's own journal keeps what an
-// action came to (the velocity of every atom), not what was asked (a push with an energy).
+// with the film: the page lists it in its journal. The engine's own journal keeps both: the
+// action as it was asked for, and what it came to (the velocity of every atom).
 // reply: what the engine answered to the action. The bonds the action made or broke are
 // in it, and nowhere else: a step that follows reports only what the step did.
 function noteDone(by, action, reply) {
   run.film.done.push({ at: reply.at, by, do: action });
   noteEvents(reply.events);
+}
+
+// What an entry of the engine's journal tells the page was done: the action as it was
+// asked for; if the entry does not say so, the resolved actions it came to.
+function toldBy(entry) {
+  return entry.asked ? [entry.asked] : entry.do;
+}
+
+// Entries of a journal that the world replays were done: the page lists them.
+function noteDoneByJournal(entries) {
+  for (const entry of entries) {
+    for (const action of toldBy(entry)) {
+      run.film.done.push({ at: entry.at, by: entry.by, do: action });
+    }
+  }
 }
 
 // ---- the run
@@ -279,6 +306,10 @@ function noteDone(by, action, reply) {
 //   seed                the seed of the run's random streams
 //   thermostatsStarted  how many times a thermostat was switched on
 //   sceneChanged        the atoms of the world are not the ones the page has
+//   replayLeft          the entries of the journal the world replays that are still to be
+//                       done, as the scenario has them; replayEnd: the event that journal
+//                       ends with, while the run has not come to it, or null
+//   replayed            the journal did something since the last frame
 let run = null;
 let looping = false;
 
@@ -635,6 +666,13 @@ function sendFrame(extra = {}) {
     meta.restarted = run.restarted;
     run.restarted = null;
   }
+  meta.replayAhead = run.replayLeft.length;
+  if (run.replayEnd) meta.replayEndsAt = inFemtoseconds(run.replayEnd.when.elapsed);
+  // What the journal did on the way may have changed what the page's settings show.
+  if (run.replayed) {
+    meta.world = pageState(run.sceneChanged);
+    run.replayed = false;
+  }
   // A change in which atoms there are goes with the next frame, whichever sends it.
   if (run.sceneChanged) {
     meta.scene = sceneNow();
@@ -678,6 +716,9 @@ async function startWorld(message) {
     seed,
     thermostatsStarted: 1,
     sceneChanged: false,
+    replayLeft: [],
+    replayEnd: null,
+    replayed: false,
     restarted: null,
     film: newFilm(),
     // false: the page has the picture of the scene the world starts with, and switches the
@@ -726,10 +767,13 @@ function takeOneStep() {
   run.whole = joined(run.whole, reply);
   run.film.owed = true;
   noteEvents(reply.events);
-  // What a journal that is replayed did on this step: resolved actions, under their authors.
-  for (const applied of reply.applied ?? []) {
-    run.film.done.push(applied);
+  // What a journal that is replayed did on this step, under its authors.
+  const applied = reply.applied ?? [];
+  if (applied.length) {
+    noteDoneByJournal(applied);
+    noteReplayed(applied);
   }
+  if (run.replayEnd && reply.on?.includes(run.replayEnd.name)) run.replayEnd = null;
   // The engine found the electrons on another solution and started them again: the person
   // is told with the next frame.
   const restarted = reply.events.find((event) => event.type === 'electrons-restarted');
@@ -747,6 +791,19 @@ function takeOneStep() {
     if (elapsedFs >= run.stop.forFs - TIME_SLACK_FS) return { why: 'time' };
   }
   return null;
+}
+
+// The journal the world replays has done these entries: they are no longer ahead. What they
+// changed in the model the page follows with the next frame, and the atoms of the scene if
+// some came or left.
+function noteReplayed(applied) {
+  run.replayLeft = run.replayLeft.slice(applied.length);
+  run.replayed = true;
+  // (as the engine names the resolved actions that bring atoms and take them away)
+  const changesAtoms = (action) => action.action === 'add_atoms' || action.action === 'remove_atoms';
+  const changesTheAtoms = applied.some((entry) => entry.do.some(changesAtoms));
+  if (changesTheAtoms) run.sceneChanged = true;
+  readTimeStep();
 }
 
 // The run has come to stand: the page is told why, with what the engine answered for the
@@ -1138,25 +1195,59 @@ function beginAnotherWorld(reply, done, isTheSameAgain = false) {
     run.film.done.push({ at: reply.at, by: one.by, do: one.do });
   }
   readTimeStep();
-  sendFrame();
+  // (another: the atoms of this frame are those of a world the page has not seen)
+  sendFrame(isTheSameAgain ? {} : { another: true });
 }
 
-// An agent loads a scenario: the world of the page is the one it describes. A scenario that
-// is refused leaves the world as it was.
-function startByAgent(methodArguments) {
-  const reply = engine.call(AGENT, 'start', methodArguments);
+// Who a scenario's own building of its world is by, in the journal of the page: the engine
+// writes it down so.
+const SCENARIO = 'scenario';
+
+// A scenario is loaded, by an agent or by the person (a saved experiment that is opened):
+// the world of the page is the one it describes. A scenario that is refused leaves the
+// world as it was.
+function startScenario(caller, methodArguments) {
+  const reply = engine.call(caller, 'start', methodArguments);
   if (isRefusal(reply)) return { reply };
-  // What the scenario builds its world with was written by the agent, as actions are; and
-  // what a journal that the scenario replays did at its first boundary.
+  const scenario = methodArguments.scenario ?? {};
+  // What the scenario builds its world with: an agent that loads one wrote it, as it writes
+  // actions. And what a journal that the scenario replays did at its first boundary.
   const done = [];
-  for (const action of methodArguments.scenario?.setup ?? []) {
-    done.push({ by: AGENT, do: action });
+  for (const action of scenario.setup ?? []) {
+    done.push({ by: caller === AGENT ? AGENT : SCENARIO, do: action });
   }
-  for (const entry of must(AGENT, 'journal').scenario.replay ?? []) {
-    done.push({ by: entry.by, do: entry.do });
+  const replayedAtStart = must(caller, 'journal').scenario.replay ?? [];
+  for (const entry of replayedAtStart) {
+    for (const action of toldBy(entry)) {
+      done.push({ by: entry.by, do: action });
+    }
   }
+  // The rest of that journal is ahead, and the event it ends with.
+  const isAhead = (entry) => inFemtoseconds(entry.at) > TIME_SLACK_FS;
+  run.replayLeft = (scenario.replay ?? []).filter(isAhead);
+  const waitedFor = ask({ query: 'status' }).waiting_for ?? [];
+  const end = (scenario.events ?? []).find((event) => event.name === END_OF_THE_JOURNAL);
+  run.replayEnd = end && waitedFor.includes(END_OF_THE_JOURNAL) ? end : null;
+  run.replayed = false;
+  // The temperature the world was given its velocities for is the scenario's business:
+  // only a temperature set from here on draws them again (thermalizeAgainAtZero).
+  const thermostat = ask({ query: 'model' }).dynamics.thermostat;
+  if (thermostat) run.thermalizedAt = inKelvin(thermostat.temperature);
   beginAnotherWorld(reply, done);
   return { reply, page: pageState(true) };
+}
+
+// The journal of the world as a scenario, with what the world still has to replay of the
+// journal it was loaded with: run again, it does everything that was done and everything
+// that was still to be done. It is what the page saves. The page's own method.
+function wholeJournal(caller) {
+  const reply = engine.call(caller, 'journal', {});
+  if (isRefusal(reply)) return { reply };
+  const scenario = reply.scenario;
+  if (run.replayLeft.length) scenario.replay = [...(scenario.replay ?? []), ...run.replayLeft];
+  // The run that the loaded journal tells of ends later than the world stands now.
+  if (run.replayEnd) scenario.events = [run.replayEnd];
+  return { reply: { scenario } };
 }
 
 // The world starts again from time zero as it was set up: with everything that was done to
@@ -1171,6 +1262,10 @@ function startAgain() {
   const scenario = { ...journal, replay: atZero, events: [] };
   const reply = engine.call(PERSON, 'start', { scenario });
   if (isRefusal(reply)) return { reply };
+  // What a journal the world was loaded with still had ahead is not part of how the world
+  // was set up.
+  run.replayLeft = [];
+  run.replayEnd = null;
   beginAnotherWorld(reply, [], true);
   return { reply, page: pageState(true) };
 }
@@ -1194,10 +1289,12 @@ async function onApi(message) {
     case 'act':
       return actFor(caller, message.arguments, message.glideMs);
     case 'start':
-      return startByAgent(message.arguments);
-    // Not a method of the engine: the page's "Reset".
+      return startScenario(caller, message.arguments);
+    // Not methods of the engine: the page's "Reset", and what the page saves.
     case 'again':
       return startAgain();
+    case 'whole_journal':
+      return wholeJournal(caller);
     case 'run':
       // Time passes at the page's pace, through its clock: agent.js sends a clock command.
       return { reply: { error: 'run: in the page a run goes through the page\'s clock', consequence: 'mistake' } };

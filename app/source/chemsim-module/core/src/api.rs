@@ -661,8 +661,8 @@ pub fn methods() -> Vec<Method> {
             name: "journal",
             group: Group::Documents,
             about: "The run so far as a scenario that replays it to the bit: what it began \
-                    with and every action applied since, resolved, at its time and with its \
-                    author.",
+                    with and everything done since, at its time and with its author, as it \
+                    was asked for (`asked`) and resolved (`do`).",
             kinds: Vec::new(),
             answer: "the journal, as a scenario with a `replay` section",
             arguments: Vec::new(),
@@ -907,7 +907,7 @@ fn act(session: &mut Session, caller: &str, arguments: &Map<String, Value>) -> R
     let without_report: Option<bool> = fields.optional("report").map_err(in_tool)?;
     let want_report = without_report.unwrap_or(true);
     let action = read_action(session, written)?;
-    let done = session.intervene(&action, caller, want_report)?;
+    let done = session.intervene(&action, Some(written), caller, want_report)?;
     Ok(to_json(&done))
 }
 

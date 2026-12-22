@@ -88,8 +88,8 @@ try {
     rowsShown().join(' | ') === 'heading: 0.0 fs | by-page: Thermal velocities 300 K | looked at: 0.0 fs · now · not started');
   note('what the page did by itself is not marked on the strip', marksShown().length === 0);
   const atLoad = await engineReplay();
-  note(`in the engine's journal the thermal velocities are the page's (author "${atLoad[0]?.by}"), and resolved: ${atLoad[0]?.do.action}`,
-    atLoad.length === 1 && atLoad[0].by === 'auto' && atLoad[0].do.action === 'set_state');
+  note(`in the engine's journal the thermal velocities are the page's (author "${atLoad[0]?.by}"), and resolved: ${atLoad[0]?.do[0].action}`,
+    atLoad.length === 1 && atLoad[0].by === 'auto' && atLoad[0].do[0].action === 'set_state');
 
   // ---- a molecule carried by hand before time goes
   {
@@ -101,8 +101,8 @@ try {
     await until(() => state.result.energy !== energyBefore && journal.entries().some((entry) => entry.text === 'Moved NH₃'), 10000);
     await sleep(300);
     const replay = await engineReplay();
-    const moves = replay.filter((entry) => entry.do.action === 'translate');
-    const walls = replay.filter((entry) => entry.do.action === 'set');
+    const moves = replay.filter((entry) => entry.do[0].action === 'translate');
+    const walls = replay.filter((entry) => entry.do[0].action === 'set');
     const rows = rowsShown();
     note(`one drag of eight movements of the pointer is ${moves.length} move and ${walls.length} change of the wall in the engine's journal, and a row of each in the page's: ${rows.join(' | ')}`,
       moves.length === 1 && moves[0].by === 'user' && walls.length === 1 && walls[0].by === 'auto' && replay.length === 3
@@ -124,7 +124,7 @@ try {
     fire('pointerup', x + 48, y - 32, { shiftKey: true });
     await until(() => journal.entries().some((entry) => entry.text === 'Moved and turned NH₃') && state.frames >= 3 && state.result.energy !== energyBefore, 10000);
     await sleep(300);
-    const turns = (await engineReplay()).filter((entry) => entry.do.action === 'rotate');
+    const turns = (await engineReplay()).filter((entry) => entry.do[0].action === 'rotate');
     let farthestOff = 0;
     state.molecule.positions.forEach((coordinate, place) => {
       farthestOff = Math.max(farthestOff, Math.abs(coordinate - whereTheHandHasIt[place]));
@@ -168,8 +168,8 @@ try {
       'by-agent: Placed N1 4.23 Å from B1', 'by-agent: Pushed NH₃ at BH₃ · 5 kcal/mol', 'looked at: 0.0 fs · now · not started',
     ].join(' | '));
   const pushedInEngine = (await engineReplay()).at(-1);
-  note(`while the engine's journal keeps what they came to: the push is "${pushedInEngine.do.action}" with a velocity for each atom`,
-    pushedInEngine.by === 'ai' && pushedInEngine.do.action === 'set_state' && pushedInEngine.do.velocities.amount.length === 4);
+  note(`while the engine's journal keeps what they came to: the push is "${pushedInEngine.do[0].action}" with a velocity for each atom`,
+    pushedInEngine.by === 'ai' && pushedInEngine.do[0].action === 'set_state' && pushedInEngine.do[0].velocities.amount.length === 4);
 
   await chemsim.run({ for: femtoseconds(400) }, { wait_s: 120 });
   await until(() => state.md.time === 400 && !state.md.running && state.result);
