@@ -29,7 +29,7 @@ The right column has a diagram: one line per level at the height of its energy.
 
 - **The scale** is the same for every world, 10.6 px to the eV, so a gap of 3 eV looks the same everywhere. The diagram shows a window of energies with the gap in its middle; if the whole spectrum fits, the window holds all of it. How many levels are beyond an edge, and up to what energy, is written at that edge.
 - **Levels too close to draw one above another stand side by side**: each takes the first column where it does not touch the level below it. Where a line stands sideways means nothing else. A dense spectrum has narrower lines.
-- **The bright part of a line** is how full the level is: all of it for two electrons, half for one, none for an empty level.
+- **The bright part of a line** is how full the level is: all of it for two electrons, half for one, none for an empty level. A level of one spin (see "The method") is half a line, and full with one electron.
 - **The gap** is a pale band on the axis, in the column of its numbers; its size comes with the pointer. A world with a half-full level has no gap: a thin mark on the axis at that level.
 - **Nothing is written at the lines.** The pointer on a line gives the number of the level, whether it is the highest with electrons (HOMO) or the lowest with room (LUMO), its energy and its electrons. A click draws that level in the scene; the arrow keys go a level up or down. The selection stays what it is.
 - **The colour follows what is selected.** One atom or one piece: from grey to its colour by the share of the level on it. Two atoms: from the colour of one to the colour of the other by how the level is divided between the two, and to grey by its share on the other atoms. The key over the diagram names them. With nothing selected the lines have one colour.
@@ -100,7 +100,22 @@ An agent keeps the world the same way with `save(name)`; what it saved is marked
 
 All 86 elements GFN2-xTB has parameters for, H to Rn. The basis has s, p and d functions, and all three are drawn. There are no f functions: the 4f electrons of the lanthanides count as core, so each lanthanide is a metal with three valence electrons. The radii and valence counts the page uses are in `engine/src/units.js`; the masses are the engine's.
 
-The number of unpaired electrons (two for O₂, one for a radical) comes with the scene and can be changed in the settings of the run. It only decides how electrons fill the orbitals: GFN2-xTB has no energy difference between up and down spin. The engine refuses an unpaired count of the wrong parity.
+The number of unpaired electrons (two for O₂, one for a radical) comes with the scene and can be changed in the settings of the run. With GFN2-xTB it only decides how electrons fill the orbitals: that method has no energy difference between up and down spin. With g-xTB it changes the energy, and the two spins get levels of their own. The engine refuses an unpaired count of the wrong parity.
+
+## The method
+
+A world is computed with one of two methods, chosen under **Method** in the settings of the run; the summary of the World tab names it. Both are the engine's calculators, from the axtb library.
+
+- **GFN2-xTB** is what a scene opens with: the faster one, and the one with solvents. Its energy does not depend on spin, and the energies of its empty levels and of ions are several eV off.
+- **g-xTB** is three to four times slower in the browser (a step of ammonia and borane 2.0 ms for 0.5 ms, of benzene 5.9 ms for 1.6 ms, of ferrocene 22 ms for 6.7 ms; outside the browser it is about twice as slow). Its energy depends on spin; the energies of ions and of empty levels are about right; a bond that breaks into two radicals comes out several eV too high while the world is said to have no unpaired electrons. It has no solvent: the list of solvents is switched off, and a world that was in one is put in vacuum. It gives the lanthanides f functions, which the pictures cannot be made of yet.
+
+**A world keeps its method.** Choosing another begins the world again: the same atoms set up the same way, at time zero, with everything that was done in it later ahead of it, done at its times as the world goes on (as a saved experiment is opened). The notes, the names of the pieces and the saved experiment the world came from stay. So the two methods are compared on one scene by running it on each. A saved experiment says which method it is on, and is opened on it.
+
+For ammonia and borane 3 Å apart, against DFT (ωB97X/def2-TZVP, the same nuclei), in eV: the lowest empty level is at −6.8 in GFN2-xTB, +0.2 in g-xTB, +1.3 in DFT; the deepest valence level at −16.4, −25.7 and −27.0; the energy to take an electron out, as the ion less the molecule, 14.5, 10.9 and 11.1. g-xTB is not nearer everywhere: it has the pair of B–H levels 1.5 eV above DFT's, above the lone pair of the nitrogen.
+
+**The two spins of a radical.** With g-xTB, in a world with unpaired electrons, a level is for one spin and holds one electron: there are twice as many levels as functions. In the diagram a level of spin up is the left half of a line and a level of spin down the right half; the name of a level says its spin ("Level 7 · spin up · HOMO"). The level with the unpaired electron and its empty twin of the other spin are two lines at two energies. With GFN2-xTB the same radical has one level, half full.
+
+The molecules of the list are at the minimum of their energy in GFN2-xTB; on g-xTB they are a little off theirs. The editor's **Relax** and a molecule an agent builds are relaxed by the method that is chosen. The address takes `method=g-xTB`.
 
 ## Electrostatic potential
 

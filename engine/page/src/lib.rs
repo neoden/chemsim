@@ -316,7 +316,7 @@ mod tests {
             .electronic_structure(&ammonia_and_borane(), &springs, false, &Also::default())
             .unwrap_err();
         assert!(
-            failure.message.contains("GFN2-xTB only"),
+            failure.message.contains("GFN2-xTB and g-xTB only"),
             "{}",
             failure.message
         );
@@ -440,7 +440,7 @@ mod tests {
         };
         let springs = json!({ "name": "springs", "settings": {} }).to_string();
         let state = module.start_relaxation(&ammonia_and_borane(), &springs, limits);
-        assert!(matches!(&state, State::Failed(message) if message.contains("GFN2-xTB only")));
+        assert!(matches!(&state, State::Failed(message) if message.contains("GFN2-xTB and g-xTB only")));
 
         let mut impossible = ammonia_and_borane();
         impossible.unpaired = Some(1);

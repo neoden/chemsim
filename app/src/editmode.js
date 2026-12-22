@@ -81,7 +81,7 @@ function bondsWhereTheAtomsAre(molecule) {
 // page: what the editor needs of the page around it.
 //   canvas, engine
 //   setStatus(text, isError)
-//   settings()             the settings of the calculator the molecule is relaxed with: { etemp, solvent }
+//   settings()             the calculator the molecule is relaxed with: { method, etemp, solvent }
 //   camera()               the camera of the last drawn frame
 //   unproject(x, y, depth) the point under a place of the canvas, at a distance from the viewer
 //   turnView(dx, dy)       the view turned by a drag
@@ -270,6 +270,7 @@ export function createEditMode(page) {
         numbers: scene.numbers,
         positions: scene.positions,
         charge: molecule.charge,
+        method: settings.method,
         etemp: settings.etemp,
         solvent: settings.solvent,
         unpaired: page.unpaired(),

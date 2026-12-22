@@ -35,7 +35,8 @@
 //! - [`integrate`]: one time step of the nuclei, the thermostat, the wall, temperature.
 //! - [`calculator`]: what gives energies and forces. A scenario names a kind of calculator
 //!   and gives it its settings; the kinds are registered with the engine. `axtb_calculator`
-//!   is the kind `GFN2-xTB`. [`calculations`] keeps what was computed to answer a question
+//!   is the kind `GFN2-xTB` and `gxtb_calculator` the kind `g-xTB`; both read what the
+//!   library found with `axtb_electrons`. [`calculations`] keeps what was computed to answer a question
 //!   for as long as it holds. [`electrons`] is what a calculator tells of the electrons
 //!   when it is asked for the orbitals, and how a level is read from it.
 //! - [`world`], [`model`]: the world itself, and how it is computed.
@@ -50,6 +51,8 @@ pub mod action;
 pub mod api;
 #[cfg(feature = "axtb")]
 pub mod axtb_calculator;
+#[cfg(feature = "axtb")]
+pub mod axtb_electrons;
 pub mod bonds;
 pub mod calculations;
 pub mod calculator;
@@ -58,6 +61,8 @@ pub mod electrons;
 pub mod error;
 pub mod events;
 pub mod fields;
+#[cfg(feature = "gxtb")]
+pub mod gxtb_calculator;
 pub mod integrate;
 pub mod mcp;
 pub mod model;

@@ -850,7 +850,9 @@ export class FogRenderer {
     const s = this.scene, gl = this.gl, { result } = s;
     s.selected = m;
     s.coef.set(result.coeff.subarray(m * s.nao, (m + 1) * s.nao), 0);
-    s.ghost = 1 - Math.min(1, result.occ[m] / 2); // empty orbitals are drawn paler
+    // empty orbitals are drawn paler; a level of one spin is full with one electron
+    const holds = result.spin && result.spin[m] !== 0 ? 1 : 2;
+    s.ghost = 1 - Math.min(1, result.occ[m] / holds);
     this._upload('uCoef', s.nao, 1, gl.R32F, gl.RED, s.coef);
     s.orbStale = true;
   }

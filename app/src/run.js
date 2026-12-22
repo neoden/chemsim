@@ -11,6 +11,7 @@ import { composition, idsOf } from './scene.js';
 import { firstShown } from './orbitals.js';
 import { BOHR_ANGSTROM, NUMBERS, VALENCE } from '../engine/src/units.js';
 import { inBohr, inFemtoseconds, inKelvin } from './quantities.js';
+import { methodNamed } from './methods.js';
 
 // page: state, view, engine; seed (of the run's random streams, or undefined for a new one);
 // setStatus(text, error), sceneNote() (what the status line says about the scene), pretty(formula);
@@ -22,6 +23,7 @@ import { inBohr, inFemtoseconds, inKelvin } from './quantities.js';
 // are those of a world that a scenario described), runStopped();
 // fragments() (the fragments the scene is in now: { fragmentOf, count });
 // recompute() (the scene from the start), recomputeAt(positions) (the scene, nuclei moved);
+// changeMethod(name) (the world begun again, computed by another method);
 // startAgain() (the person's "Reset": the world from time zero, as it was set up);
 // pictureAlso() (what the pictures of the frames have beside the orbitals: what is shown);
 // replayChanged() (how much of a journal the world replays is still ahead has changed).
@@ -129,6 +131,7 @@ export function createRun(page) {
     };
     engine.md('init', {
       session: state.md.session, numbers: m.numbers, positions: p, charge: m.charge, unpaired: state.unpaired,
+      method: state.settings.method,
       etemp: state.settings.etemp, solvent: state.settings.solvent, params: mdParams(), speed: state.settings.speed, wall: wallSent(),
       also: page.pictureAlso(),
       seed: page.seed ?? (Math.random() * 2 ** 31) | 0,
@@ -244,6 +247,12 @@ export function createRun(page) {
     step: () => command('step'),
     reset: () => page.startAgain(),
     set(key, v) {
+      // A world keeps the method it was begun with: another method is another world of
+      // the same atoms (main.js, changeMethod).
+      if (key === 'method') {
+        page.changeMethod(v);
+        return;
+      }
       state.settings[key] = v;
       page.runChanged();
       if (key === 'speed') { if (state.md) engine.md('set', { session: state.md.session, speed: v }); return; }
@@ -305,6 +314,7 @@ export function createRun(page) {
     const electronicTemperature = model.calculator.settings.electronic_temperature;
     if (electronicTemperature) settings.etemp = inKelvin(electronicTemperature);
     settings.solvent = model.calculator.settings.solvent ?? null;
+    settings.method = methodNamed(model.calculator.name).name;
     settings.wall = Boolean(model.wall);
     if (model.wall && md) {
       md.wallRadius = inBohr(model.wall.radius);

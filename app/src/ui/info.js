@@ -5,14 +5,15 @@ import { mediumLabel } from '../solvents.js';
 import { HARTREE_EV } from '../../engine/src/units.js';
 import { fmt } from './format.js';
 
-// list: a <dl>. show({ result, md, formula, unpaired, solvent }): result, the orbitals (null
-// when the scene could not be computed); md, the run once time has gone in it (null while
-// the world stands at zero, and of a scene without a world); formula, what is in the
-// scene; solvent, the medium it is in as the engine names it (null: vacuum, which is not shown).
+// list: a <dl>. show({ result, md, formula, unpaired, solvent, method }): result, the orbitals
+// (null when the scene could not be computed); md, the run once time has gone in it (null
+// while the world stands at zero, and of a scene without a world); formula, what is in the
+// scene; solvent, the medium it is in as the engine names it (null: vacuum, which is not
+// shown); method, what it is computed with, as the engine names it.
 export function createInfo(list) {
-  function show({ result: r, md, formula, unpaired, solvent }) {
+  function show({ result: r, md, formula, unpaired, solvent, method }) {
     const { homo, lumo } = r ? frontier(r) : { homo: -1, lumo: -1 };
-    const rows = !r ? [['Method', 'GFN2-xTB'], ['Total energy', '—']] : md ? [
+    const rows = !r ? [['Method', method], ['Total energy', '—']] : md ? [
       ['Time', `${md.time.toFixed(md.time < 100 ? 1 : 0)} fs`],
       ['Temperature', `${md.temperature.toFixed(0)} K`],
       ['E potential', `${fmt(md.epot, 5)} Eh`],
@@ -20,7 +21,7 @@ export function createInfo(list) {
       ['E total', `${fmt(md.etot, 5)} Eh`],
       ['Steps per second', md.running && md.rate ? md.rate.toFixed(0) : '—'],
     ] : [
-      ['Method', 'GFN2-xTB'],
+      ['Method', method],
       ['Total energy', `${fmt(r.energy, 5)} Eh`],
     ];
     if (homo >= 0 && lumo >= 0) rows.push(['HOMO–LUMO gap', `${fmt((r.eps[lumo] - r.eps[homo]) * HARTREE_EV, 2)} eV`]);

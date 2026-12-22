@@ -156,7 +156,7 @@ function writeLicences(crates, axtbVersion, axtbCommit) {
   writeFileSync(join(licences, 'index.html'), htmlPage('chemsim: licenses', `<h1>Licenses</h1>
 <p><a href="../index.html">← back to the app</a></p>
 <h2>The calculation module</h2>
-<p>The file <code>engine/${MODULE_FILE}</code> contains the <a href="https://github.com/atomsforhumanity/axtb">axtb</a> library, version ${escaped(axtbVersion)} (the GFN2-xTB method), which is distributed under the
+<p>The file <code>engine/${MODULE_FILE}</code> contains the <a href="https://github.com/atomsforhumanity/axtb">axtb</a> library, version ${escaped(axtbVersion)} (the GFN2-xTB and g-xTB methods), which is distributed under the
 <a href="LGPL-3.0.txt">GNU Lesser General Public License, version 3</a> or later; it supplements the <a href="GPL-3.0.txt">GNU General Public License, version 3</a>.
 Where the parameters and algorithms of axtb come from is stated in its <a href="axtb-NOTICE.txt">NOTICE</a>; how the licenses apply to the parts of axtb is in its <a href="axtb-LICENSE.txt">LICENSE</a>.</p>
 <p>The library is used unmodified. Its source code: <a href="https://github.com/atomsforhumanity/axtb/tree/${axtbCommit}">github.com/atomsforhumanity/axtb</a>, commit <code>${axtbCommit.slice(0, 12)}</code> (tag v${escaped(axtbVersion)}).

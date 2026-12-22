@@ -472,10 +472,12 @@ pub fn electrons_of(
     let principal_number_of = |atom: usize, place_of_shell: usize, _angular: usize| {
         PRINCIPAL_QUANTUM_NUMBER[atomic_numbers[atom] - 1][place_of_shell]
     };
-    // The energy of GFN2-xTB does not depend on spin: the two spins of an open shell have
-    // the same orbitals.
-    electrons_from(found, &principal_number_of, TwoSpins::SameOrbitals)
+    electrons_from(found, &principal_number_of, TWO_SPINS)
 }
+
+/// The energy of GFN2-xTB does not depend on spin: the two spins of an open shell have the
+/// same orbitals.
+pub const TWO_SPINS: TwoSpins = TwoSpins::SameOrbitals;
 
 #[cfg(test)]
 mod tests {

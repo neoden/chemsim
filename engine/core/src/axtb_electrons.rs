@@ -71,26 +71,54 @@ pub fn electrons_from(
     }
     let function_count = functions.len();
 
-    // A closed shell comes as one set of orbitals, with up to two electrons in each. An open
-    // shell comes as two sets: one with the electrons of spin up, the other with those of
-    // spin down, up to one electron in each orbital.
-    let first_set = orbitals
-        .sets
-        .first()
-        .ok_or_else(|| cannot_tell("axtb gave no orbitals"))?;
-    let spin_down_set = orbitals.sets.get(1);
-    let orbital_count = first_set.energies.len();
-    if orbital_count != function_count {
-        return Err(cannot_tell("there are fewer orbitals than functions"));
-    }
+    let levels = levels_of(orbitals, two_spins).map_err(|message| cannot_tell(&message))?;
     if overlap_of_functions.len() != function_count * function_count {
         return Err(cannot_tell("the overlap is not of these functions"));
     }
-
     let overlap = overlap_of_functions
         .chunks(function_count.max(1))
         .map(|overlaps_of_function| overlaps_of_function.to_vec())
         .collect();
+
+    let atom_count = orbitals.shells.len();
+    let bond_orders = match &electronic.bond_orders {
+        Some(orders) => orders
+            .chunks(atom_count.max(1))
+            .map(|orders_of_atom| orders_of_atom.to_vec())
+            .collect(),
+        None => Vec::new(),
+    };
+
+    Ok(Electrons {
+        functions,
+        overlap,
+        levels,
+        bond_orders,
+        dipole: found.dipole,
+    })
+}
+
+/// The levels alone, the lowest first, from the orbitals axtb found: what
+/// [`electrons_from`] reads them as. The coefficients of a level are in the order axtb has
+/// its functions in. It is public for whoever needs the levels without the overlap of the
+/// functions (the module of the page, for its pictures) and must have them in the order the
+/// engine has them in.
+pub fn levels_of(
+    orbitals: &axtb::Orbitals,
+    two_spins: TwoSpins,
+) -> std::result::Result<Vec<Level>, String> {
+    let function_count = orbitals.nao();
+    // A closed shell comes as one set of orbitals, with up to two electrons in each. An open
+    // shell comes as two sets: one with the electrons of spin up, the other with those of
+    // spin down, up to one electron in each orbital.
+    let Some(first_set) = orbitals.sets.first() else {
+        return Err("axtb gave no orbitals".to_string());
+    };
+    let spin_down_set = orbitals.sets.get(1);
+    let orbital_count = first_set.energies.len();
+    if orbital_count != function_count {
+        return Err("there are fewer orbitals than functions".to_string());
+    }
 
     // The coefficients of one orbital of a set, which has them orbital after orbital.
     let coefficients_of = |of_the_set: &[f64], orbital: usize| {
@@ -127,9 +155,7 @@ pub fn electrons_from(
         }
         (Some(spin_down_set), TwoSpins::OwnOrbitals) => {
             if spin_down_set.energies.len() != orbital_count {
-                return Err(cannot_tell(
-                    "the two spins have different numbers of orbitals",
-                ));
+                return Err("the two spins have different numbers of orbitals".to_string());
             }
             for orbital in 0..orbital_count {
                 let electrons = first_set.occupations[orbital];
@@ -155,21 +181,5 @@ pub fn electrons_from(
             levels.sort_by(|one, other| one.energy.total_cmp(&other.energy));
         }
     }
-
-    let atom_count = orbitals.shells.len();
-    let bond_orders = match &electronic.bond_orders {
-        Some(orders) => orders
-            .chunks(atom_count.max(1))
-            .map(|orders_of_atom| orders_of_atom.to_vec())
-            .collect(),
-        None => Vec::new(),
-    };
-
-    Ok(Electrons {
-        functions,
-        overlap,
-        levels,
-        bond_orders,
-        dipole: found.dipole,
-    })
+    Ok(levels)
 }

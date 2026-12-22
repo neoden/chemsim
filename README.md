@@ -1,10 +1,11 @@
 # chemsim
 
-A chemistry simulator in the browser, at the level of electrons and nuclei. Molecules are computed with GFN2-xTB compiled to WebAssembly: you see their orbitals, electron density and electrostatic potential, run molecular dynamics, push molecules into each other and watch bonds form and break.
+A chemistry simulator in the browser, at the level of electrons and nuclei. Molecules are computed with GFN2-xTB or g-xTB compiled to WebAssembly: you see their orbitals, electron density and electrostatic potential, run molecular dynamics, push molecules into each other and watch bonds form and break.
 
 **Live:** https://chemsim.neoden.dev/
 
 - All 86 elements GFN2-xTB covers (H to Rn), with s, p and d orbitals.
+- A second method, g-xTB, for any world: it knows spin and has the energies of ions and of empty levels about right.
 - Orbitals and density drawn by ray marching in WebGL2, with a cutting plane.
 - Electrostatic potential on the molecular surface, and equipotential surfaces.
 - Born–Oppenheimer dynamics with a thermostat; molecules can be dragged and rotated during a run.

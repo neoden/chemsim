@@ -160,8 +160,19 @@ check(afterOther.energy === onANewModule.energy && afterOther.coeff.every((value
 }
 
 const springs = module.electronicStructure(molecule, { name: 'springs', settings: {} });
-check(springs.ok === false && springs.converged === true && springs.error.includes('GFN2-xTB only'),
+check(springs.ok === false && springs.converged === true && springs.error.includes('GFN2-xTB and g-xTB only'),
   'a calculator the module does not know is refused by name', JSON.stringify(springs));
+
+// The other method the module has. Its energy counts from another zero than GFN2-xTB's
+// (-83 Eh for this molecule, where GFN2-xTB has -7), and without unpaired electrons its
+// levels are for both spins, as many as there are functions.
+const gxtb = { name: 'g-xTB', settings: { scf_accuracy: 1, electronic_temperature: { unit: 'K', amount: 0 } } };
+const onGxtb = module.electronicStructure(molecule, gxtb, true);
+const levelsAreForBothSpins = onGxtb.ok !== false && onGxtb.spin.every((spin) => spin === 0);
+check(onGxtb.ok !== false && Math.abs(onGxtb.energy + 83.14) < 0.1 && onGxtb.nmo === onGxtb.nao && levelsAreForBothSpins,
+  'a picture asked for on g-xTB is computed with g-xTB', JSON.stringify(onGxtb).slice(0, 200));
+const withASolvent = module.electronicStructure(molecule, { name: 'g-xTB', settings: { ...gxtb.settings, solvent: 'water' } }, true);
+check(withASolvent.ok === false && withASolvent.error.includes('solvent'), 'g-xTB is given no solvent: it has none', JSON.stringify(withASolvent).slice(0, 200));
 
 const impossible = module.electronicStructure({ ...molecule, unpaired: 1 }, frame.calculator);
 check(impossible.ok === false && impossible.error.length > 0, 'a molecule that cannot be computed is a failure with its reason', JSON.stringify(impossible));

@@ -11,8 +11,8 @@ the two programs built from them.
 
 | Program | Built from | For |
 |---|---|---|
-| `chemsim` (`core/src/bin/`) | axtb (both methods) and the engine | the command line, and an agent over MCP |
-| `chemsim_page.wasm` (`page/`) | axtb (GFN2-xTB alone), the engine and relaxation | the page in the browser (`../app/`) |
+| `chemsim` (`core/src/bin/`) | axtb and the engine | the command line, and an agent over MCP |
+| `chemsim_page.wasm` (`page/`) | axtb, the engine and relaxation | the page in the browser (`../app/`) |
 
 The engine is a framework for experiments on a simulated world, and it is meant to be useful
 on its own. It answers what its calculator can tell of the electrons: the levels and what
@@ -23,13 +23,14 @@ The engine has two calculators, and a scenario names the one its world is comput
 `GFN2-xTB` (`core/src/axtb_calculator.rs`) and `g-xTB` (`core/src/gxtb_calculator.rs`), which
 is about twice as slow, knows spin, and has the energies of ions and of empty levels about
 right; what each is good and bad at is at the head of its file. Both read what the library
-found the same way (`core/src/axtb_electrons.rs`). The `chemsim` program has both. The
-page's module has GFN2-xTB alone: its pictures and its relaxation are made for that one, and
-the page has no way to choose.
+found the same way (`core/src/axtb_electrons.rs`). The `chemsim` program and the page's
+module have both: the module computes its pictures and relaxes molecules by the method of the
+frame it is given (`page/src/settings.rs`).
 
 The settings of the GFN2-xTB calculator (accuracy, electronic temperature, solvent) become an
-axtb calculator in one place, `AxtbSettings::calculator_of` in `core/src/axtb_calculator.rs`.
-The run, the pictures of the page and its relaxation all make their calculators there, so a
+axtb calculator in one place, `AxtbSettings::calculator_of` in `core/src/axtb_calculator.rs`,
+and those of g-xTB in `GxtbSettings::calculator_of` in `core/src/gxtb_calculator.rs`. The
+run, the pictures of the page and its relaxation all make their calculators there, so a
 setting reaches all three or none.
 
 - [`docs/engine.md`](docs/engine.md) — why the engine exists, its principles, how the page uses it.

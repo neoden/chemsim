@@ -10,6 +10,7 @@ node tests/editor.test.mjs         # editor model: building by hydrogens, bonds,
 node tests/editor-pick.test.mjs    # what the editor's pointer is on: an atom by its disc, a bond by its middle, also a short one or one seen from its end
 node tests/smiles.test.mjs         # SMILES in and out, geometries built from it, PubChem answers (played back, no network)
 node tests/esp.test.mjs            # potential: charge sites against the engine's multipoles, surface potential against the integrated density
+node tests/methods.test.mjs        # a scenario put on another method: the calculator, the solvent a method has not, what was done in it
 node tests/levels-layout.test.mjs  # the diagram of levels: where a line stands, the window, the columns, what is kept still while the nuclei move
 node tests/film.test.mjs           # the film: the moments in their order, the last ten picoseconds of a long run kept
 node tests/chart.test.mjs          # the plot of the energies: a long run is drawn whole, a short event in it is not lost
@@ -27,6 +28,7 @@ Headless Chromium, on the machine's GPU:
 node tests/run-browser.mjs render-check.html       # grid-sampled frames against exact evaluation, still frames, frame time
 node tests/run-browser.mjs cut-check.html          # the cut: field accuracy on flat cuts through atoms, the cut of the view and its controls
 node tests/run-browser.mjs esp-check.html          # potential: shader against CPU, colours, both scales, equipotentials
+node tests/run-browser.mjs gxtb-check.html         # the method: chosen in the settings, the world begun again on another with its actions ahead, the two spins of a radical on g-xTB, a saved experiment
 node tests/run-browser.mjs frame-check.html        # the frame: the top bar, the film strip, the left panel and its tabs, the panels of the top bar, the layers, the tools of the scene, the records
 node tests/run-browser.mjs film-check.html         # the film: every step kept, a past moment with its own numbers, the world changes only at now, an agent's run goes on meanwhile, back to now
 node tests/run-browser.mjs selection-check.html    # the selection: an atom, two atoms, a piece, in the scene and in the tree of the world; the Selected block now and in the past; the layers at the atoms; bond orders only while shown
@@ -87,4 +89,5 @@ The page reads these, which is how the checks set it up:
 | `edit` | `1` (editor on the molecule of the scene), `new` (editor on a new molecule) |
 | `md=run` | start the dynamics |
 | `temp`, `thermostat=0`, `speed`, `dt`, `seed` | dynamics: K, thermostat off, fs/s (0 = max), fs, RNG seed |
+| `method` | what the scene is computed with: `g-xTB` (`GFN2-xTB` without it) |
 | `solvent` | the medium of the scene, as the engine names it: `water`, `hexane`, … (`app/src/solvents.js`); vacuum without it |

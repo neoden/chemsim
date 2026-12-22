@@ -17,9 +17,11 @@
 //
 // Messages in:
 //   { type: 'md', cmd: 'init', session, numbers, positions, charge, unpaired,
-//     params, etemp, solvent, speed, wall, seed }
-//        starts a world from the page's scene. positions: bohr, flat. etemp: the electronic
-//        temperature, K. solvent: the medium, as the engine names it, or null for vacuum.
+//     params, method, etemp, solvent, speed, wall, seed }
+//        starts a world from the page's scene. positions: bohr, flat. method: what the world
+//        is computed with, as the engine names it (methods.js); it stays for as long as the
+//        world lives. etemp: the electronic temperature, K. solvent: the medium, as the
+//        engine names it, or null for vacuum; a method that has no solvent is given none.
 //        params: { dt (fs), thermostat (true or false), temperature (K), tau (fs) }.
 //        wall: { center, radius } in bohr, or null. speed: fs of the world per second, 0 for
 //        as fast as it goes.
@@ -48,17 +50,17 @@
 //        answered with { type: 'api', id, reply, page? }. Two methods are the page's own:
 //        'again', the world from time zero, as it was set up; and 'whole_journal', the
 //        journal of the world with what it still has to replay.
-//   { type: 'compute', id, numbers, positions, charge, etemp, solvent, unpaired, calculator?, also? }
+//   { type: 'compute', id, numbers, positions, charge, method, etemp, solvent, unpaired, calculator?, also? }
 //        the picture of a molecule at rest: ordered from the thread of pictures, which
 //        answers the page itself. If several pile up, only the newest is computed.
 //        calculator: the one to compute it with, as a frame of the engine names it (a moment
 //        of the film is computed with the calculator of its frame); without it, the
-//        calculator of a molecule at rest, from etemp and solvent. also: as in 'set'.
-//   { type: 'relax', cmd: 'start', number, session, numbers, positions, charge, etemp, solvent, unpaired }
+//        calculator of a molecule at rest, from method, etemp and solvent. also: as in 'set'.
+//   { type: 'relax', cmd: 'start', number, session, numbers, positions, charge, method, etemp, solvent, unpaired }
 //        the editor's "Relax": ordered from the thread of relaxations as one that is shown.
 //        The editor has one: a new one takes the place of the one before.
 //   { type: 'relax', cmd: 'stop' }
-//   { type: 'relax-molecule', id, numbers, positions, charge, unpaired, etemp, solvent }
+//   { type: 'relax-molecule', id, numbers, positions, charge, unpaired, method, etemp, solvent }
 //        a molecule an agent builds, taken to its minimum without being shown.
 //
 // Frames out, to the page, numbered in their order:
@@ -108,6 +110,7 @@
 import { newModule } from './load-module.js';
 import { SYMBOLS } from '../../engine/src/units.js';
 import { namesOf } from '../atom-names.js';
+import { methodNamed } from '../methods.js';
 import { inBohr, inFemtoseconds, inKelvin, inHartree, inRadians, bohr, femtoseconds, kelvin, radians } from '../quantities.js';
 
 // The accuracy of the electrons during dynamics: 10 times tighter than axtb's default.
@@ -529,14 +532,7 @@ function scenarioOf(message, noiseSeed) {
   return {
     format: 'chemsim-scenario/1',
     model: {
-      calculator: {
-        name: 'GFN2-xTB',
-        settings: {
-          scf_accuracy: DYNAMICS_SCF_ACCURACY,
-          electronic_temperature: kelvin(message.etemp),
-          solvent: message.solvent,
-        },
-      },
+      calculator: calculatorOf(message.method, DYNAMICS_SCF_ACCURACY, message.etemp, message.solvent),
       dynamics: {
         integrator: 'BAOAB',
         dt: femtoseconds(params.dt),
@@ -1334,17 +1330,28 @@ async function onMd(message) {
 
 // ---- pictures of molecules at rest, and relaxations: orders for the threads
 
-// The calculator of a molecule at rest, as a frame of the engine would have it: axtb's
-// default accuracy, and the electronic temperature and the solvent the page has set.
-function calculatorAtRest(request) {
-  return {
-    name: 'GFN2-xTB',
-    settings: {
-      scf_accuracy: 1,
-      electronic_temperature: kelvin(request.etemp),
-      solvent: request.solvent ?? null,
-    },
+// A calculator as a scenario of the engine writes it. methodName: the method, as the engine
+// names it (GFN2-xTB when none is said); accuracy: of the electrons, a multiplier of the
+// method's own thresholds; etemp: the electronic temperature, K; solvent: the medium, or
+// null for vacuum. A method that has no solvent is written without that setting: the engine
+// would refuse it.
+function calculatorOf(methodName, accuracy, etemp, solvent) {
+  const method = methodNamed(methodName);
+  const settings = {
+    scf_accuracy: accuracy,
+    electronic_temperature: kelvin(etemp),
   };
+  if (method.hasSolvent) {
+    settings.solvent = solvent ?? null;
+  }
+  return { name: method.name, settings };
+}
+
+// The calculator of a molecule at rest, as a frame of the engine would have it: the method
+// the page has chosen at its default accuracy, and the electronic temperature and the
+// solvent the page has set.
+function calculatorAtRest(request) {
+  return calculatorOf(request.method, 1, request.etemp, request.solvent);
 }
 
 function moleculeAtRest(request) {

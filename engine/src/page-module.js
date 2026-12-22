@@ -277,8 +277,13 @@ function writtenForModule(also) {
 //
 // The fields are named as the page's drawing code reads them:
 //   energy (Eh), charges, dipoles (3 per atom), quadrupoles (6 per atom),
-//   eps (orbital energies, Eh), occ (electrons per orbital, 0..2), occAlpha (spin up, 0..1),
-//   coeff (nmo x nao, orbital by orbital), nao, nmo, iterations,
+//   eps (the energies of the levels, Eh), occ (the electrons in each level), occAlpha (those
+//   of them with spin up),
+//   spin (which electrons each level is for: SPIN_BOTH, a level for both spins, which holds
+//   0..2; SPIN_UP or SPIN_DOWN, a level of one spin, which holds 0..1: so it is where the
+//   two spins have levels of their own, g-xTB with unpaired electrons, and there are then
+//   twice as many levels as functions),
+//   coeff (nmo x nao, level by level), nao, nmo (the number of levels), iterations,
 //   shells: [{ atom, l, alpha, coeff }], the radial part of a shell being
 //   sum_k coeff[k] exp(-alpha[k] r^2);
 //   bondOrders (atoms x atoms, row by row), or null when they were not asked for;
@@ -296,6 +301,10 @@ function writtenForModule(also) {
 //                          [{ first, second, overlap }], the strongest first; first and
 //                          second are places among the atoms. Pairs with an overlap below
 //                          0.1 either way are left out.
+export const SPIN_BOTH = 0;
+export const SPIN_UP = 1;
+export const SPIN_DOWN = 2;
+
 export function unpackElectrons(numbers) {
   const energy = numbers[0];
   const atomCount = numbers[1];
@@ -320,6 +329,7 @@ export function unpackElectrons(numbers) {
   const orbitalEnergies = take(orbitalCount);
   const occupations = take(orbitalCount);
   const occupationsUp = take(orbitalCount);
+  const spins = take(orbitalCount);
   const coefficients = take(orbitalCount * functionCount);
 
   const shells = [];
@@ -366,6 +376,7 @@ export function unpackElectrons(numbers) {
     eps: orbitalEnergies,
     occ: occupations,
     occAlpha: occupationsUp,
+    spin: spins,
     coeff: coefficients,
     nao: functionCount,
     nmo: orbitalCount,

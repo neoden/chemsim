@@ -594,6 +594,8 @@ export function createAgent(page) {
       positions: places.flat(),
       charge,
       unpaired: options.unpaired ?? null,
+      // By the method the world is computed with: a minimum of one method is not one of another.
+      method: state.settings.method,
       etemp: 300,
       // A molecule to build with is relaxed on its own, in vacuum, whatever the world is in.
       solvent: null,

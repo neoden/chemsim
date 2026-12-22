@@ -38,6 +38,7 @@ use axtb_gxtb::{Options, Version};
 
 use crate::axtb_electrons::{electrons_from, TwoSpins};
 use crate::calculator::{Calculator, CalculatorKind, Computed, Failure, Request};
+use crate::electrons::Electrons;
 use crate::error::{Error, Result};
 use crate::fields::Fields;
 use crate::quantity::Temperature;
@@ -234,17 +235,7 @@ impl Calculator for GxtbCalculator {
         match calculator.singlepoint(&request.positions, &want) {
             Ok(found) => {
                 let electrons = if request.orbitals {
-                    let principal_number_of =
-                        |atom: usize, _place_of_shell: usize, angular: usize| {
-                            principal_number(request.atomic_numbers[atom], angular)
-                        };
-                    // The two spins of a world with unpaired electrons have orbitals of
-                    // their own in g-xTB.
-                    Some(electrons_from(
-                        &found,
-                        &principal_number_of,
-                        TwoSpins::OwnOrbitals,
-                    )?)
+                    Some(electrons_of(&found, &request.atomic_numbers)?)
                 } else {
                     None
                 };
@@ -272,6 +263,24 @@ impl Calculator for GxtbCalculator {
         }
     }
 }
+
+/// The electrons in full, as the engine takes them, from what g-xTB found with its orbitals
+/// and the overlap of its functions.
+///
+/// It is public for whoever computes with g-xTB beside a world (the module of the page, for
+/// its pictures) and reads the levels the way the engine does.
+pub fn electrons_of(
+    found: &axtb::SinglePoint,
+    atomic_numbers: &[usize],
+) -> std::result::Result<Electrons, Failure> {
+    let principal_number_of = |atom: usize, _place_of_shell: usize, angular: usize| {
+        principal_number(atomic_numbers[atom], angular)
+    };
+    electrons_from(found, &principal_number_of, TWO_SPINS)
+}
+
+/// The two spins of a world with unpaired electrons have orbitals of their own in g-xTB.
+pub const TWO_SPINS: TwoSpins = TwoSpins::OwnOrbitals;
 
 /// The period of an element: the row of the table it is in.
 fn period_of(atomic_number: usize) -> usize {

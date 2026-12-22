@@ -26,7 +26,7 @@ use serde::Serialize;
 
 use crate::calculations::SideCalculations;
 use crate::calculator::Computed;
-use crate::electrons::{Character, Electrons, Level, Shell};
+use crate::electrons::{Character, Electrons, Level, Shell, Spin};
 use crate::error::{Error, Result};
 use crate::quantity::{Dipole, Energy};
 use crate::query::{centre_of_mass, compute_on_the_side, states_of_parts, ByAtom, PartState};
@@ -94,9 +94,14 @@ pub const LEVEL: &[Field] = &[
     ),
     Field::required("energy", <Energy>::KIND, "its energy"),
     Field::required(
+        "spin",
+        Kind::OneOf(Spin::WORDS),
+        "which electrons the level is for. `both`: the two spins share their levels, and the          level holds up to two electrons. `up` or `down`: each spin has levels of its own,          with their own energies and shapes, and the level holds up to one; so it is in a          world with unpaired electrons computed with g-xTB",
+    ),
+    Field::required(
         "electrons",
         Kind::Number,
-        "the electrons in it, of both spins: 0 to 2",
+        "the electrons in it: 0 to 2 in a level for both spins, 0 to 1 in a level for one",
     ),
     Field::required(
         "unpaired",
@@ -117,8 +122,8 @@ pub const LEVELS: &[Field] = &[
         "lumo",
         Kind::OrNull(&Kind::Count),
         "the number of the lowest level with room for at least half an electron more: where \
-         the world takes electrons into; null: every level is full. A level with one \
-         electron is both `homo` and `lumo`",
+         the world takes electrons into; null: every level is full. A level for both spins \
+         with one electron is both `homo` and `lumo`",
     ),
     Field::required(
         "gap",
@@ -166,6 +171,7 @@ pub const ORBITAL: &[Field] = &[
     LEVEL[1],
     LEVEL[2],
     LEVEL[3],
+    LEVEL[4],
     Field::required(
         "character",
         Kind::OneOf(Character::WORDS),
@@ -210,6 +216,7 @@ pub const DIPOLE: &[Field] = &[
 pub struct LevelFound {
     pub number: usize,
     pub energy: Energy,
+    pub spin: &'static str,
     pub electrons: f64,
     pub unpaired: f64,
 }
@@ -256,6 +263,7 @@ pub struct PairInLevel {
 pub struct OrbitalFound {
     pub number: usize,
     pub energy: Energy,
+    pub spin: &'static str,
     pub electrons: f64,
     pub unpaired: f64,
     pub character: &'static str,
@@ -373,6 +381,7 @@ fn level_found(place: usize, level: &Level) -> LevelFound {
     LevelFound {
         number: place + 1,
         energy: Energy::hartree_as_electronvolts(level.energy),
+        spin: level.spin.in_words(),
         electrons: level.electrons,
         unpaired: level.unpaired(),
     }
@@ -514,6 +523,7 @@ pub fn orbital(
     let found = OrbitalFound {
         number: listed.number,
         energy: listed.energy,
+        spin: listed.spin,
         electrons: listed.electrons,
         unpaired: listed.unpaired,
         character: character.in_words(),
@@ -658,6 +668,7 @@ pub(crate) mod tests {
             let is_full = atom < atom_count / 2;
             levels.push(Level {
                 energy: -0.5 + 0.1 * atom as f64,
+                spin: Spin::Both,
                 electrons: if is_full { 2.0 } else { 0.0 },
                 spin_up: if is_full { 1.0 } else { 0.0 },
                 coefficients: alone,

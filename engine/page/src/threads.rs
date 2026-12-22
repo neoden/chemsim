@@ -467,7 +467,7 @@ mod tests {
         pictures.order(PictureKind::AtRest, order).unwrap();
         let (_, number, outcome) = told.recv_timeout(LONG).unwrap();
         assert_eq!(number, 4);
-        assert!(outcome.unwrap_err().contains("GFN2-xTB only"));
+        assert!(outcome.unwrap_err().contains("GFN2-xTB and g-xTB only"));
     }
 
     /// What a thread of relaxations told of: the number, whether it was still going, and

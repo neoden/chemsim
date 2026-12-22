@@ -1,4 +1,4 @@
-//! A molecule relaxed on the energy an axtb calculator gives it.
+//! A molecule relaxed on the energy an axtb calculator gives it: any method of the library.
 
 use axtb::method::Want;
 use axtb::Method;
@@ -27,7 +27,7 @@ impl Default for Settings {
 
 /// The energy of a molecule as its axtb calculator computes it, for the walk to go down.
 struct EnergyOfMolecule {
-    calculator: axtb::Calculator,
+    calculator: Box<dyn Method>,
 }
 
 impl Surface for EnergyOfMolecule {
@@ -69,14 +69,16 @@ impl Relaxation {
     /// that has failed already; [`Relaxation::state`] says why.
     ///
     /// The calculator says what the molecule is (its atoms, charge and spin) and how its
-    /// electrons are solved, in what medium: the relaxation goes down the energy it gives,
-    /// whatever that is.
+    /// electrons are solved, by which method and in what medium: the relaxation goes down
+    /// the energy it gives, whatever that is. `atomic_numbers`: of the atoms the calculator
+    /// was made for, in its order.
     pub fn start(
-        calculator: axtb::Calculator,
+        calculator: Box<dyn Method>,
+        atomic_numbers: &[usize],
         positions: &[[f64; 3]],
         settings: &Settings,
     ) -> Relaxation {
-        let atomic_numbers = calculator.molecule().numbers.clone();
+        let atomic_numbers = atomic_numbers.to_vec();
         if atomic_numbers.len() != positions.len() {
             let message = format!(
                 "a calculator of {} atoms and {} positions",

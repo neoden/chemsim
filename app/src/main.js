@@ -9,8 +9,9 @@ import { withBonds } from './editor.js';
 import { savedMolecules } from './shelf.js';
 import { savedExperiments, keepExperiment, removeExperiment, newExperimentId, pagePartOf, withPagePart, aboutExperiment, fileNameOf, fileTextOf, scenarioOfFile } from './saved.js';
 import { createView, viewFromUrl, espFull } from './view.js';
-import { fixSigns, frontier, firstShown, overlapMatrix, followOrbitals, shareOfLevel } from './orbitals.js';
+import { fixSigns, frontier, firstShown, overlapMatrix, followOrbitals, shareOfLevel, spinOfLevel, holdsOfLevel } from './orbitals.js';
 import { chargeSites, potentialScale } from './esp.js';
+import { methodNamed, scenarioOnMethod } from './methods.js';
 import { BOHR_ANGSTROM, HARTREE_EV, NUMBERS, VALENCE, SYMBOLS } from '../engine/src/units.js';
 import { createAgent } from './agent.js';
 import { createRun } from './run.js';
@@ -72,6 +73,7 @@ const state = {
     speed: params.has('speed') ? +params.get('speed') : 30, // fs of simulation per second; 0 = as fast as possible
     dt: +(params.get('dt') ?? 0.5), // fs
     tau: 100, // fs, coupling time of the thermostat
+    method: methodNamed(params.get('method')).name, // what the scene is computed with, as the engine names it (methods.js)
     etemp: 300, // K, electronic temperature
     solvent: params.get('solvent') || null, // the medium the scene is in, as the engine names it (solvents.js); null: vacuum
     wall: true, // the soft wall around the scene during dynamics
@@ -380,7 +382,7 @@ async function recompute() {
   const wantsNumber = Boolean(want) && !/^(homo|lumo)$/.test(want);
   const levelAsked = wantsNumber ? Math.max(0, +want) : (want === 'lumo' ? 'lumo' : 'homo');
   const also = pictureAlsoOf(scene, fragments(scene).fragmentOf, levelAsked);
-  const res = await engine.compute({ numbers: scene.numbers, positions: scene.positions, charge: scene.charge, etemp: state.settings.etemp, solvent: state.settings.solvent, unpaired: state.unpaired, also });
+  const res = await engine.compute({ numbers: scene.numbers, positions: scene.positions, charge: scene.charge, method: state.settings.method, etemp: state.settings.etemp, solvent: state.settings.solvent, unpaired: state.unpaired, also });
   if (!res) return; // superseded by a newer request
   if (!res.ok) { setStatus(failure(res), true); return; }
   fixSigns(res);
@@ -509,7 +511,7 @@ async function recomputeMoved(positions) {
   state.molecule = { ...state.molecule, positions };
   dirty = true;
   const m = state.molecule;
-  const res = await engine.compute({ numbers: m.numbers, positions, charge: m.charge, etemp: state.settings.etemp, solvent: state.settings.solvent, unpaired: state.unpaired, also: pictureAlso() });
+  const res = await engine.compute({ numbers: m.numbers, positions, charge: m.charge, method: state.settings.method, etemp: state.settings.etemp, solvent: state.settings.solvent, unpaired: state.unpaired, also: pictureAlso() });
   if (!res) return;
   if (!res.ok) { setStatus(failure(res), true); return; }
   if (statusEl.classList.contains('error')) setStatus(sceneNote());
@@ -712,7 +714,7 @@ function showInfo() {
   if (!layout.left.shows('world')) return;
   // Of the molecule in the editor: the method and its energy.
   if (edited) {
-    info.show({ result: edited.result, md: null, formula: compositionShown(), unpaired: edited.unpaired, solvent: state.settings.solvent });
+    info.show({ result: edited.result, md: null, formula: compositionShown(), unpaired: edited.unpaired, solvent: state.settings.solvent, method: state.settings.method });
     return;
   }
   const drawn = past?.drawn;
@@ -720,11 +722,11 @@ function showInfo() {
     const moment = drawn.moment;
     const measured = { time: moment.time, temperature: moment.temperature, epot: moment.epot, ekin: moment.ekin, etot: moment.etot, running: false, rate: 0 };
     const solvent = moment.head.calculator.settings.solvent ?? null;
-    info.show({ result: drawn.result, md: measured, formula: compositionShown(), unpaired: moment.head.unpaired, solvent });
+    info.show({ result: drawn.result, md: measured, formula: compositionShown(), unpaired: moment.head.unpaired, solvent, method: moment.head.calculator.name });
   } else {
     // Until time goes the summary is of the scene: the method and its energy.
     const hasGone = Boolean(state.md) && state.md.steps > 0;
-    info.show({ result: state.result, md: hasGone ? state.md : null, formula: compositionNow(), unpaired: state.unpaired, solvent: state.settings.solvent });
+    info.show({ result: state.result, md: hasGone ? state.md : null, formula: compositionNow(), unpaired: state.unpaired, solvent: state.settings.solvent, method: state.settings.method });
   }
 }
 
@@ -747,7 +749,7 @@ function describeLevelDrawn(res, levelsShown, told, ids, found, pieceName) {
   const place = view.orbital;
   const level = levelsShown[place];
   const described = {
-    name: nameOfLevel(place, atTheGap(levelsShown)),
+    name: nameOfLevel(place, atTheGap(levelsShown), level.spin),
     energy: level.energy,
     electrons: level.electrons,
     madeOf: null,
@@ -804,7 +806,12 @@ function showLevels(isAnother = false) {
     pieceName = piecesNamed(molecule, reading).names[reading.fragmentOf[found.places[0]]].short;
   }
 
-  const levelsShown = Array.from(res.eps, (energy, place) => ({ energy: energy * HARTREE_EV, electrons: res.occ[place] }));
+  const levelsShown = Array.from(res.eps, (energy, place) => ({
+    energy: energy * HARTREE_EV,
+    electrons: res.occ[place],
+    holds: holdsOfLevel(res, place),
+    spin: spinOfLevel(res, place),
+  }));
 
   // The shares that came with the picture colour the diagram if they are of what is
   // selected now.
@@ -1735,6 +1742,7 @@ const run = createRun({
   showFrame: (positions, result) => showMoved(positions, result),
   select: (m) => selectOrbital(m),
   info: () => buildInfo(),
+  changeMethod: (name) => changeMethod(name),
   fragments: () => fragmentsNow(),
   atomsChanged(isAnotherWorld = false) {
     agent.atomsRenumbered();
@@ -2001,6 +2009,7 @@ async function showEdited(scene, { follow } = {}) {
     numbers: scene.numbers,
     positions: scene.positions,
     charge: scene.charge,
+    method: state.settings.method,
     etemp: state.settings.etemp,
     solvent: state.settings.solvent,
     unpaired: edited.unpaired,
@@ -2154,7 +2163,7 @@ function takenOffShelf(key) {
 
 const edit = createEditMode({
   canvas, engine, setStatus, turnView,
-  settings: () => ({ etemp: state.settings.etemp, solvent: state.settings.solvent }),
+  settings: () => ({ method: state.settings.method, etemp: state.settings.etemp, solvent: state.settings.solvent }),
   camera: () => shownCamera,
   unproject: (x, y, depth) => unproject(canvas, shownCamera, x, y, depth),
   // everything, or (cloud: false) only the skeleton over a cloud that has not changed
@@ -2645,6 +2654,34 @@ async function saveExperiment(name, { asNew = false, by = PERSON } = {}) {
   showExperimentTab();
   showTopBar();
   return { id };
+}
+
+// The world begun again, computed by another method (methods.js): the same atoms set up the
+// same way, at time zero, with what was done in the world later ahead of it, to be done at
+// its times as the world goes on. The engine does not let a world change its calculator,
+// and what went before was the other method's anyway: this is how the two are compared on
+// one scene. The notes, the names of the pieces and the saved experiment the world came from
+// stay.
+async function changeMethod(name) {
+  const method = methodNamed(name);
+  const isTheSame = method.name === state.settings.method;
+  if (isTheSame || past || edit.active || !state.md) {
+    refreshMd();
+    return;
+  }
+  const journal = await run.wholeJournal();
+  if (journal.error) {
+    setStatus(journal.error, true);
+    refreshMd();
+    return;
+  }
+  const part = { ...pagePartOf(journal.scenario), notes: notesWritten(), names: names.written() };
+  const scenario = withPagePart(scenarioOnMethod(journal.scenario, method.name), part);
+  const reply = await openScenario(scenario, state.saved);
+  refreshMd();
+  if (!reply.error) {
+    setStatus(`The world is begun again, computed with ${method.name}. ${sceneNote()}`);
+  }
 }
 
 // Opens a scenario of the engine: its world takes the place of the one there is. saved:

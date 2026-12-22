@@ -1,7 +1,8 @@
 //! Relaxation: a molecule goes downhill to the nearest minimum of its energy.
 //!
-//! The energy is the one an axtb calculator gives. Whoever starts a relaxation makes the
-//! calculator: it says what the molecule is and how its electrons are solved.
+//! The energy is the one an axtb calculator gives, of any method the library has. Whoever
+//! starts a relaxation makes the calculator: it says what the molecule is and how its
+//! electrons are solved.
 //!
 //! ```no_run
 //! use chemsim_relax::{Relaxation, Settings};
@@ -20,7 +21,12 @@
 //!     axtb::Options::default(),
 //! )
 //! .unwrap();
-//! let mut relaxation = Relaxation::start(calculator, &positions, &Settings::default());
+//! let mut relaxation = Relaxation::start(
+//!     Box::new(calculator),
+//!     &atomic_numbers,
+//!     &positions,
+//!     &Settings::default(),
+//! );
 //! let outcome = relaxation.run_to_the_end();
 //! println!("{outcome:?}: {} steps, {} Eh", relaxation.steps(), relaxation.energy());
 //! ```

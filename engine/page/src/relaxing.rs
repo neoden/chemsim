@@ -3,7 +3,7 @@
 //!
 //! The relaxation itself is `chemsim-relax`. Here a molecule and the calculator of a frame
 //! become one, with the axtb calculator made by the engine's own function, so that a
-//! molecule is relaxed in the solvent the run is in.
+//! molecule is relaxed by the method the run is computed with, in the solvent it is in.
 
 use chemsim_relax::{Relaxation, State};
 
@@ -51,14 +51,19 @@ impl Relaxing {
             largest_force: limits.largest_force,
             max_steps: limits.max_steps,
         };
-        let made = settings.calculator_of(
+        let made = settings.method_of(
             &molecule.atomic_numbers,
             &molecule.positions,
             molecule.charge,
             molecule.unpaired,
         );
         let relaxation = match made {
-            Ok(calculator) => Relaxation::start(calculator, &molecule.positions, &how_far),
+            Ok(calculator) => Relaxation::start(
+                calculator,
+                &molecule.atomic_numbers,
+                &molecule.positions,
+                &how_far,
+            ),
             Err(error) => Relaxation::that_could_not_start(&molecule.positions, error.to_string()),
         };
         let state = relaxation.state().clone();
@@ -100,3 +105,53 @@ impl Relaxing {
 }
 
 const NOTHING_IS_RELAXED: &str = "no relaxation was started";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ANGSTROM: f64 = 1.0 / 0.529177210903;
+
+    /// Water with its bonds a little too long and its angle a little too wide.
+    fn water() -> Molecule {
+        Molecule {
+            atomic_numbers: vec![8, 1, 1],
+            positions: vec![
+                [0.0, 0.0, 0.0],
+                [1.05 * ANGSTROM, 0.0, 0.0],
+                [-0.4 * ANGSTROM, 0.97 * ANGSTROM, 0.0],
+            ],
+            charge: 0,
+            unpaired: None,
+        }
+    }
+
+    /// The energy water comes to when it is relaxed with this calculator, hartree.
+    fn relaxed_with(calculator: &str) -> f64 {
+        let mut relaxing = Relaxing::new();
+        let limits = RelaxationLimits {
+            largest_force: 5e-5,
+            max_steps: 600,
+        };
+        let mut state = relaxing.start(&water(), calculator, limits);
+        while state == State::Going {
+            state = relaxing.step();
+        }
+        assert_eq!(state, State::Converged);
+        relaxing.numbers().unwrap()[1]
+    }
+
+    #[test]
+    fn a_molecule_is_relaxed_by_the_method_of_its_calculator() {
+        let gfn2 = r#"{ "name": "GFN2-xTB", "settings": { "scf_accuracy": 1,
+            "electronic_temperature": { "unit": "K", "amount": 300 }, "solvent": null } }"#;
+        let gxtb = r#"{ "name": "g-xTB", "settings": { "scf_accuracy": 1,
+            "electronic_temperature": { "unit": "K", "amount": 0 } } }"#;
+        // The two methods count the energy from different zeros: GFN2-xTB has the valence
+        // electrons alone, about -5 Eh for water; g-xTB about -76 Eh.
+        let with_gfn2 = relaxed_with(gfn2);
+        let with_gxtb = relaxed_with(gxtb);
+        assert!((with_gfn2 + 5.07).abs() < 0.05, "{with_gfn2}");
+        assert!((with_gxtb + 76.4).abs() < 0.3, "{with_gxtb}");
+    }
+}

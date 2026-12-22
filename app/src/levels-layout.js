@@ -39,22 +39,28 @@ const WINDOW_HOLDS_WITHIN = 24;
 // A window that holds every level stays where it is while each is at least this far
 // inside it, px.
 const HELD_INSIDE_BY = 3;
-// A level counts as half full between these numbers of electrons, as the engine has it:
-// its highest level with electrons has at least half of one, its lowest with room has room
-// for at least half of one more.
-const HALF_FULL_FROM = 0.5;
-const HALF_FULL_TO = 1.5;
+// A level has electrons, or room, when it has at least this much of one, as the engine has
+// it: its highest level with electrons has at least half of one, its lowest with room has
+// room for at least half of one more.
+const HALF_AN_ELECTRON = 0.5;
+// A level holds two electrons unless it says otherwise: a level of one spin holds one.
+const HOLDS_UNLESS_SAID = 2;
+
+// How many electrons a level holds when it is full.
+function holdsOf(level) {
+  return level.holds ?? HOLDS_UNLESS_SAID;
+}
 
 // The levels at the gap, by their places: { homo, lumo, halfFull }. homo: the highest
 // level with electrons, or -1; lumo: the lowest with room, or -1; halfFull: the places of
-// the levels that are both. levels: [{ energy, electrons }], the lowest first.
+// the levels that are both. levels: [{ energy, electrons, holds? }], the lowest first.
 export function atTheGap(levels) {
   let homo = -1;
   let lumo = -1;
   const halfFull = [];
   levels.forEach((level, place) => {
-    const hasElectrons = level.electrons >= HALF_FULL_FROM;
-    const hasRoom = level.electrons <= HALF_FULL_TO;
+    const hasElectrons = level.electrons >= HALF_AN_ELECTRON;
+    const hasRoom = level.electrons <= holdsOf(level) - HALF_AN_ELECTRON;
     if (hasElectrons) homo = place;
     if (hasRoom && lumo < 0) lumo = place;
     if (hasElectrons && hasRoom) halfFull.push(place);
@@ -119,7 +125,8 @@ export function written(value, digits = 2) {
 // the levels, the width of the lines, the window.
 //
 // layOut(levels, { height, bandWidth, zoom, top }):
-//   levels     [{ energy (eV), electrons }], the lowest first
+//   levels     [{ energy (eV), electrons, holds? }], the lowest first; holds: the electrons
+//              the level has when it is full, 2 unless it is said
 //   height     of the diagram, px
 //   bandWidth  how wide the band of lines is, px
 //   zoom       how many times the usual scale
@@ -230,7 +237,7 @@ export function createLevelsLayout() {
         above.count += 1;
         return;
       }
-      lines.push({ place, centre, bright: Math.max(0, Math.min(1, level.electrons / 2)) });
+      lines.push({ place, centre, bright: Math.max(0, Math.min(1, level.electrons / holdsOf(level))) });
     });
 
     intoColumns(lines);

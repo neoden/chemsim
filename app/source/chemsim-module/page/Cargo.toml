@@ -16,6 +16,7 @@ crate-type = ["cdylib", "rlib"]
 chemsim-engine = { path = "../core" }
 chemsim-relax = { path = "../relax" }
 axtb = { path = "../third_party/axtb/crates/axtb" }
+axtb-gxtb = { path = "../third_party/axtb/crates/gxtb" }
 serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
 
 # The profiles are the workspace's, in ../Cargo.toml.

@@ -2,10 +2,10 @@
 //!
 //! This is what a viewer draws from: the orbitals with the functions they are built of, and
 //! the charges, dipoles and quadrupoles of the atoms. It needs no world: atoms, positions,
-//! charge, spin and settings in, numbers out. The settings are those of the engine's
-//! calculator, and the axtb calculator is made by the engine's own function
-//! ([`AxtbSettings::calculator_of`]): a picture is of the molecule as the run computes it,
-//! in the same solvent.
+//! charge, spin and the calculator of a frame in, numbers out. The method and its settings
+//! are those of the engine's calculator, and the axtb calculator is made by the engine's
+//! own function for that method ([`FrameCalculator::method_of`]): a picture is of the
+//! molecule as the run computes it, by the same method, in the same solvent.
 //!
 //! # The layout of the numbers
 //!
@@ -17,7 +17,7 @@
 //! | 0 | the energy |
 //! | 1 | the number of atoms |
 //! | 2 | the number of functions |
-//! | 3 | the number of orbitals |
+//! | 3 | the number of levels: as many as there are functions, or twice as many where the two spins have levels of their own (g-xTB with unpaired electrons) |
 //! | 4 | the number of shells |
 //! | 5 | how many iterations the electrons took |
 //! | 6 | 1 if the bond orders are there, 0 if they were not asked for |
@@ -31,10 +31,11 @@
 //! | atoms | the charge of each atom (Mulliken) |
 //! | 3 × atoms | the dipole of each atom: x, y, z |
 //! | 6 × atoms | the quadrupole of each atom, traceless: xx, xy, yy, xz, yz, zz |
-//! | orbitals | the energy of each orbital, the lowest first |
-//! | orbitals | the electrons in each orbital, both spins together: 0 to 2 |
-//! | orbitals | those of them with spin up: 0 to 1 |
-//! | orbitals × functions | the coefficients, orbital by orbital |
+//! | levels | the energy of each level, the lowest first |
+//! | levels | the electrons in each level: 0 to 2 in a level for both spins, 0 to 1 in a level for one |
+//! | levels | those of them with spin up: 0 to 1 |
+//! | levels | which electrons each level is for: 0 both spins, 1 spin up, 2 spin down |
+//! | levels × functions | the coefficients, level by level |
 //! | for each shell | the atom it is on, its angular momentum (0 s, 1 p, 2 d), the number of its Gaussians, their exponents, their contractions |
 //! | atoms × atoms | if they were asked for: the bond order of each two atoms (Mayer), row by row; an atom has none with itself |
 //!
@@ -42,9 +43,9 @@
 //!
 //! | How many | |
 //! |---|---|
-//! | orbitals | the share of each level on the atoms of the first set, all of them together |
-//! | orbitals | the same on the second set |
-//! | orbitals | the overlap of the two sets in each level: above zero the level holds them together, below zero it pushes them apart |
+//! | levels | the share of each level on the atoms of the first set, all of them together |
+//! | levels | the same on the second set |
+//! | levels | the overlap of the two sets in each level: above zero the level holds them together, below zero it pushes them apart |
 //!
 //! Then, if a level was asked for in full ([`Also::level_in_full`]), what it is made of:
 //!
@@ -71,12 +72,12 @@
 
 use axtb::method::Want;
 use axtb::{Method, SinglePoint};
-use chemsim_engine::axtb_calculator::{electrons_of, AxtbSettings};
-use chemsim_engine::electrons::Character;
+use chemsim_engine::axtb_electrons::levels_of;
+use chemsim_engine::electrons::{Character, Spin};
 use serde_json::Value;
 
 use crate::molecule::Molecule;
-use crate::settings::read_calculator;
+use crate::settings::{read_calculator, FrameCalculator};
 
 /// How many numbers the header of the list has.
 pub const HEADER: usize = 9;
@@ -195,13 +196,14 @@ pub struct Failure {
 }
 
 /// What an axtb calculator was made for: the molecule (its atoms, charge and spin, wherever
-/// the atoms are) and the settings. Asked for the same again, the calculator is used again.
+/// the atoms are), the method and its settings. Asked for the same again, the calculator is
+/// used again.
 #[derive(Clone, PartialEq)]
 struct MadeFor {
     atomic_numbers: Vec<usize>,
     charge: i64,
     unpaired: Option<usize>,
-    settings: AxtbSettings,
+    calculator: FrameCalculator,
 }
 
 /// Computes electronic structures, one after another.
@@ -214,7 +216,7 @@ struct MadeFor {
 #[derive(Default)]
 pub struct Electrons {
     /// The axtb calculator of the molecule computed last, with what it was made for.
-    current: Option<(MadeFor, axtb::Calculator)>,
+    current: Option<(MadeFor, Box<dyn Method>)>,
 }
 
 impl Electrons {
@@ -230,7 +232,7 @@ impl Electrons {
     pub fn compute(
         &mut self,
         molecule: &Molecule,
-        settings: &AxtbSettings,
+        settings: &FrameCalculator,
         fresh: bool,
         also: &Also,
     ) -> Result<SinglePoint, Failure> {
@@ -281,23 +283,23 @@ impl Electrons {
         };
         let settings = read_calculator(calculator).map_err(not_computed)?;
         let found = self.compute(molecule, &settings, fresh, also)?;
-        as_numbers(&found, &molecule.atomic_numbers, also).map_err(not_computed)
+        as_numbers(&found, &molecule.atomic_numbers, also, &settings).map_err(not_computed)
     }
 
-    /// The axtb calculator for this molecule with these settings: the one already there if
-    /// both are the same as the last time, a new one otherwise. The settings are part of
-    /// it: axtb fixes the solvent when a calculator is made, and a calculator made for one
-    /// solvent would go on computing in it.
+    /// The axtb calculator for this molecule by this method with these settings: the one
+    /// already there if all are the same as the last time, a new one otherwise. The
+    /// settings are part of it: axtb fixes the solvent when a calculator is made, and a
+    /// calculator made for one solvent would go on computing in it.
     fn calculator_for(
         &mut self,
         molecule: &Molecule,
-        settings: &AxtbSettings,
-    ) -> Result<&mut axtb::Calculator, Failure> {
+        settings: &FrameCalculator,
+    ) -> Result<&mut Box<dyn Method>, Failure> {
         let wanted = MadeFor {
             atomic_numbers: molecule.atomic_numbers.clone(),
             charge: molecule.charge,
             unpaired: molecule.unpaired,
-            settings: *settings,
+            calculator: *settings,
         };
         let is_the_one_there = self
             .current
@@ -306,7 +308,7 @@ impl Electrons {
         if !is_the_one_there {
             self.current = None;
             let calculator = settings
-                .calculator_of(
+                .method_of(
                     &molecule.atomic_numbers,
                     &molecule.positions,
                     molecule.charge,
@@ -329,11 +331,13 @@ impl Electrons {
 /// What axtb found in a calculation asked for the orbitals, as the flat list of numbers
 /// described at the top of this file. `atomic_numbers`: of the atoms of the calculation.
 /// `also`: what the list is to have beside the orbitals; the calculation has to have been
-/// asked for the same.
+/// asked for the same. `calculator`: the method that found it, which says how its levels are
+/// read.
 pub fn as_numbers(
     found: &SinglePoint,
     atomic_numbers: &[usize],
     also: &Also,
+    calculator: &FrameCalculator,
 ) -> Result<Vec<f64>, String> {
     let Some(electronic) = &found.electronic else {
         return Err("the calculator found no electrons".to_string());
@@ -352,33 +356,26 @@ pub fn as_numbers(
         return Err("the calculator did not keep the orbitals".to_string());
     };
 
-    // A closed shell comes as one set of orbitals holding 0 to 2 electrons each. An open
-    // shell comes as two, spin up and spin down, with the same orbitals.
-    let Some(up) = orbitals.sets.first() else {
-        return Err("the calculator gave no orbitals".to_string());
-    };
-    let orbital_count = up.energies.len();
+    // The levels as the engine reads them, in its order: one set for both spins, or the
+    // levels of spin up and those of spin down where the method solves the two apart.
+    let levels = levels_of(orbitals, calculator.two_spins())
+        .map_err(|message| format!("the calculator gave orbitals that cannot be read: {message}"))?;
+    let orbital_count = levels.len();
     numbers[3] = orbital_count as f64;
-    numbers.extend(&up.energies);
-    match orbitals.sets.get(1) {
-        Some(down) => {
-            let both = up.occupations.iter().zip(&down.occupations);
-            numbers.extend(both.map(|(up, down)| up + down));
-            numbers.extend(&up.occupations);
-        }
-        None => {
-            numbers.extend(&up.occupations);
-            numbers.extend(up.occupations.iter().map(|both| 0.5 * both));
-        }
-    }
+    numbers.extend(levels.iter().map(|level| level.energy));
+    numbers.extend(levels.iter().map(|level| level.electrons));
+    numbers.extend(levels.iter().map(|level| level.spin_up));
+    numbers.extend(levels.iter().map(|level| match level.spin {
+        Spin::Both => 0.0,
+        Spin::Up => 1.0,
+        Spin::Down => 2.0,
+    }));
 
     let place_in_axtb = places_in_axtb(orbitals)?;
     let function_count = place_in_axtb.len();
     numbers[2] = function_count as f64;
-    if function_count > 0 {
-        for orbital in up.coefficients.chunks(function_count) {
-            numbers.extend(place_in_axtb.iter().map(|&place| orbital[place]));
-        }
+    for level in &levels {
+        numbers.extend(place_in_axtb.iter().map(|&place| level.coefficients[place]));
     }
 
     let mut shell_count = 0;
@@ -404,7 +401,9 @@ pub fn as_numbers(
         return Ok(numbers);
     }
     // The engine's own reading of the levels.
-    let electrons = electrons_of(found, atomic_numbers).map_err(|failure| failure.message)?;
+    let electrons = calculator
+        .electrons_of(found, atomic_numbers)
+        .map_err(|failure| failure.message)?;
     if let Some([first, second]) = &also.shares_on {
         numbers[7] = 1.0;
         add_shares_on(&mut numbers, &electrons, first, second)?;
@@ -497,6 +496,11 @@ fn places_in_axtb(orbitals: &axtb::Orbitals) -> Result<Vec<usize>, String> {
             0 => places.push(first),
             1 => places.extend([first + 2, first, first + 1]),
             2 => places.extend(first..first + 5),
+            3 => {
+                return Err("the molecule has f functions, which a picture cannot be made of \
+                            yet: g-xTB gives them to the lanthanides and the actinides"
+                    .to_string())
+            }
             l => return Err(format!("a shell with l = {l} is not supported")),
         }
     }
@@ -506,11 +510,17 @@ fn places_in_axtb(orbitals: &axtb::Orbitals) -> Result<Vec<usize>, String> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use chemsim_engine::axtb_calculator::Solvent;
+    use chemsim_engine::axtb_calculator::{AxtbSettings, Solvent};
+    use chemsim_engine::gxtb_calculator::GxtbSettings;
 
     const ANGSTROM: f64 = 1.0 / 0.529177210903;
 
-    pub(crate) fn settings() -> AxtbSettings {
+    /// GFN2-xTB in vacuum, with axtb's own settings.
+    pub(crate) fn settings() -> FrameCalculator {
+        FrameCalculator::Gfn2Xtb(gfn2_settings())
+    }
+
+    fn gfn2_settings() -> AxtbSettings {
         AxtbSettings {
             accuracy: 1.0,
             electronic_temperature_kelvin: 300.0,
@@ -518,11 +528,19 @@ pub(crate) mod tests {
         }
     }
 
-    fn settings_in(solvent: &str) -> AxtbSettings {
-        AxtbSettings {
+    /// g-xTB with its own settings.
+    pub(crate) fn gxtb() -> FrameCalculator {
+        FrameCalculator::GXtb(GxtbSettings {
+            accuracy: 1.0,
+            electronic_temperature_kelvin: 0.0,
+        })
+    }
+
+    fn settings_in(solvent: &str) -> FrameCalculator {
+        FrameCalculator::Gfn2Xtb(AxtbSettings {
             solvent: Solvent::named(solvent),
-            ..settings()
-        }
+            ..gfn2_settings()
+        })
     }
 
     /// Ammonia and borane 3.2 Å apart along x: nitrogen first, boron fifth.
@@ -558,6 +576,8 @@ pub(crate) mod tests {
         pub energies: Vec<f64>,
         pub occupations: Vec<f64>,
         pub occupations_up: Vec<f64>,
+        /// Which electrons each level is for: 0 both spins, 1 spin up, 2 spin down.
+        pub spins: Vec<f64>,
         /// `coefficients[orbital][function]`
         pub coefficients: Vec<Vec<f64>>,
         /// The atom and the angular momentum of each shell.
@@ -583,6 +603,7 @@ pub(crate) mod tests {
         let energies = take(orbital_count);
         let occupations = take(orbital_count);
         let occupations_up = take(orbital_count);
+        let spins = take(orbital_count);
         let mut coefficients = Vec::new();
         for _ in 0..orbital_count {
             coefficients.push(take(function_count));
@@ -604,6 +625,7 @@ pub(crate) mod tests {
             energies,
             occupations,
             occupations_up,
+            spins,
             coefficients,
             shells,
             read: at,
@@ -615,12 +637,12 @@ pub(crate) mod tests {
         let found = Electrons::new()
             .compute(molecule, &settings(), true, also)
             .unwrap();
-        as_numbers(&found, &molecule.atomic_numbers, also).unwrap()
+        as_numbers(&found, &molecule.atomic_numbers, also, &settings()).unwrap()
     }
 
     /// The list as it is with nothing asked for beside the orbitals.
     fn plain_numbers(found: &SinglePoint, molecule: &Molecule) -> Vec<f64> {
-        as_numbers(found, &molecule.atomic_numbers, &Also::default()).unwrap()
+        as_numbers(found, &molecule.atomic_numbers, &Also::default(), &settings()).unwrap()
     }
 
     #[test]
@@ -740,7 +762,7 @@ pub(crate) mod tests {
         let found = Electrons::new()
             .compute(&molecule, &settings(), true, &beyond)
             .unwrap();
-        assert!(as_numbers(&found, &molecule.atomic_numbers, &beyond).is_err());
+        assert!(as_numbers(&found, &molecule.atomic_numbers, &beyond, &settings()).is_err());
     }
 
     #[test]
@@ -978,7 +1000,7 @@ pub(crate) mod tests {
         // One calculator of electrons, the same molecule, the solvent changed back and
         // forth, never from scratch: each answer is the one a new calculator gives.
         let molecule = ammonia_and_borane();
-        let alone = |settings: &AxtbSettings| {
+        let alone = |settings: &FrameCalculator| {
             let found = Electrons::new().compute(&molecule, settings, true, &Also::default());
             found.unwrap().energy
         };
@@ -1000,8 +1022,7 @@ pub(crate) mod tests {
             let found = electrons.compute(&molecule, &settings, false, &Also::default()).unwrap();
             assert!(
                 (found.energy - expected).abs() < 1e-8,
-                "{:?}: {} Eh, alone {expected} Eh",
-                settings.solvent,
+                "{settings:?}: {} Eh, alone {expected} Eh",
                 found.energy
             );
         }
@@ -1011,10 +1032,10 @@ pub(crate) mod tests {
     fn hotter_electrons_asked_for_are_the_ones_computed() {
         // The other settings reach a calculator that is already there too.
         let molecule = ammonia_and_borane();
-        let hot = AxtbSettings {
+        let hot = FrameCalculator::Gfn2Xtb(AxtbSettings {
             electronic_temperature_kelvin: 5000.0,
-            ..settings()
-        };
+            ..gfn2_settings()
+        });
         let mut electrons = Electrons::new();
         let cold = electrons.compute(&molecule, &settings(), false, &Also::default()).unwrap();
         let cold_energy = cold.energy;
@@ -1023,4 +1044,104 @@ pub(crate) mod tests {
         assert!((hot_energy - cold_energy).abs() > 1e-6);
         assert!((hot_energy - alone).abs() < 1e-8);
     }
+    /// A methyl radical, flat, in the xy plane: one unpaired electron.
+    fn methyl() -> Molecule {
+        Molecule {
+            atomic_numbers: vec![6, 1, 1, 1],
+            positions: vec![
+                [0.0, 0.0, 0.0],
+                [1.079 * ANGSTROM, 0.0, 0.0],
+                [-0.5395 * ANGSTROM, 0.9345 * ANGSTROM, 0.0],
+                [-0.5395 * ANGSTROM, -0.9345 * ANGSTROM, 0.0],
+            ],
+            charge: 0,
+            unpaired: Some(1),
+        }
+    }
+
+    #[test]
+    fn a_molecule_on_g_xtb_is_computed_with_g_xtb() {
+        // The library's own number for these nuclei (its Python package, `gxtb-v2.0.1`, its
+        // default settings) is of ammonia and borane 3.0 A apart; here they are 3.2 A apart,
+        // so the energies of the two methods are told apart by their size: GFN2-xTB counts
+        // the valence electrons alone and has -7.2 Eh, g-xTB has -83.1 Eh.
+        let molecule = ammonia_and_borane();
+        let with_gxtb = Electrons::new().compute(&molecule, &gxtb(), true, &Also::default()).unwrap();
+        let with_gfn2 = Electrons::new().compute(&molecule, &settings(), true, &Also::default()).unwrap();
+        assert!((with_gxtb.energy + 83.14).abs() < 0.05, "{}", with_gxtb.energy);
+        assert!((with_gfn2.energy + 7.17).abs() < 0.05, "{}", with_gfn2.energy);
+
+        // Without unpaired electrons the two spins share their levels: as many levels as
+        // functions, each for both spins. The lowest empty level is near zero, where
+        // GFN2-xTB has it at -0.25 Eh.
+        let numbers = as_numbers(&with_gxtb, &molecule.atomic_numbers, &Also::default(), &gxtb()).unwrap();
+        let unpacked = unpack(&numbers);
+        assert_eq!(unpacked.read, numbers.len());
+        assert_eq!(unpacked.function_count, 14);
+        assert_eq!(unpacked.orbital_count, 14);
+        assert!(unpacked.spins.iter().all(|spin| *spin == 0.0), "{:?}", unpacked.spins);
+        assert!(unpacked.energies[7].abs() < 0.03, "{}", unpacked.energies[7]);
+    }
+
+    #[test]
+    fn the_two_spins_of_a_radical_on_g_xtb_come_as_levels_of_their_own() {
+        let molecule = methyl();
+        let also = Also {
+            level_in_full: Some(WhichLevel::Homo),
+            ..Also::default()
+        };
+        let found = Electrons::new().compute(&molecule, &gxtb(), true, &also).unwrap();
+        let numbers = as_numbers(&found, &molecule.atomic_numbers, &also, &gxtb()).unwrap();
+        let unpacked = unpack(&numbers);
+        // Seven functions, and seven levels of each spin.
+        assert_eq!(unpacked.function_count, 7);
+        assert_eq!(unpacked.orbital_count, 14);
+        assert_eq!(unpacked.coefficients.len(), 14);
+        let of_spin = |spin: f64| -> Vec<usize> {
+            (0..14).filter(|&level| unpacked.spins[level] == spin).collect()
+        };
+        let (up, down) = (of_spin(1.0), of_spin(2.0));
+        assert_eq!((up.len(), down.len()), (7, 7));
+        // Four electrons of spin up, three of spin down, at most one to a level.
+        let electrons_in = |levels: &[usize]| -> f64 {
+            levels.iter().map(|&level| unpacked.occupations[level]).sum()
+        };
+        assert!((electrons_in(&up) - 4.0).abs() < 1e-6);
+        assert!((electrons_in(&down) - 3.0).abs() < 1e-6);
+        for level in 0..14 {
+            assert!(unpacked.occupations[level] <= 1.0 + 1e-9);
+            let expected_up = if unpacked.spins[level] == 1.0 { unpacked.occupations[level] } else { 0.0 };
+            assert_eq!(unpacked.occupations_up[level], expected_up);
+        }
+        // The lowest first.
+        for level in 1..14 {
+            assert!(unpacked.energies[level] >= unpacked.energies[level - 1]);
+        }
+        // The level told in full is the highest with an electron: a level of spin up.
+        let told = numbers[8] as usize - 1;
+        assert_eq!(unpacked.spins[told], 1.0);
+        assert!((unpacked.occupations[told] - 1.0).abs() < 1e-6);
+
+        // With GFN2-xTB the same radical has one set of levels for both spins.
+        let found = Electrons::new().compute(&molecule, &settings(), true, &Also::default()).unwrap();
+        let unpacked = unpack(&plain_numbers(&found, &molecule));
+        assert_eq!(unpacked.orbital_count, 7);
+        assert!(unpacked.spins.iter().all(|spin| *spin == 0.0));
+    }
+
+    #[test]
+    fn a_molecule_with_f_functions_says_that_it_cannot_be_pictured() {
+        // Cerium has an f shell in g-xTB, which the pictures of the page do not know.
+        let cerium = Molecule {
+            atomic_numbers: vec![58],
+            positions: vec![[0.0, 0.0, 0.0]],
+            charge: 4,
+            unpaired: Some(0),
+        };
+        let failure = Electrons::new()
+            .numbers_of(&cerium, r#"{ "name": "g-xTB", "settings": { "scf_accuracy": 1, "electronic_temperature": { "unit": "K", "amount": 300 } } }"#, true, &Also::default())
+            .unwrap_err();
+        assert!(failure.message.contains("f functions"), "{}", failure.message);
+    }
+
 }

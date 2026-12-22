@@ -1,5 +1,22 @@
 // Orbital bookkeeping on top of an engine result.
 
+// Which electrons a level is for, as the module numbers it (engine/src/page-module.js): a
+// level for both spins holds up to two electrons; where the two spins have levels of their
+// own (g-xTB with unpaired electrons), a level of spin up or of spin down holds up to one.
+// A result that does not say (one made before the module told of it) has levels for both.
+const SPIN_WORDS = ['both', 'up', 'down'];
+
+// The spin of the level at this place: 'both', 'up' or 'down'.
+export function spinOfLevel(result, place) {
+  const number = result.spin ? result.spin[place] : 0;
+  return SPIN_WORDS[number];
+}
+
+// How many electrons the level at this place holds when it is full: 2 or 1.
+export function holdsOfLevel(result, place) {
+  return spinOfLevel(result, place) === 'both' ? 2 : 1;
+}
+
 // The sign of an eigenvector is arbitrary. For a freshly loaded molecule fix it by making
 // the largest coefficient positive (the rule of the reference demo).
 export function fixSigns(result) {
@@ -94,6 +111,8 @@ export function overlapMatrix(shells, positions) {
 // an eigenvector is arbitrary and levels cross as the nuclei move, so each new orbital is
 // matched to the previous one it overlaps most (prev . S . next), its sign is aligned with
 // it, and the selected orbital follows its match rather than its index.
+// A level of one spin is matched to a level of the same spin only: the two spins of a radical
+// have levels of nearly one shape, and a level must not be taken for its twin of the other spin.
 // Changes next.coeff in place; returns the new index of `selected`.
 export function followOrbitals(prev, next, S, selected) {
   const { nao, nmo } = next;
@@ -108,6 +127,7 @@ export function followOrbitals(prev, next, S, selected) {
   const O = new Float64Array(nmo * nmo); // O[i, j] = <prev_i | next_j>
   const pairs = [];
   for (let i = 0; i < nmo; i++) for (let j = 0; j < nmo; j++) {
+    if (spinOfLevel(prev, i) !== spinOfLevel(next, j)) continue;
     let t = 0;
     for (let a = 0; a < nao; a++) t += prev.coeff[i * nao + a] * SC[j * nao + a];
     O[i * nmo + j] = t;

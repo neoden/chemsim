@@ -135,6 +135,7 @@ name = "chemsim-page"
 version = "0.1.0"
 dependencies = [
  "axtb",
+ "axtb-gxtb",
  "chemsim-engine",
  "chemsim-relax",
  "serde_json",

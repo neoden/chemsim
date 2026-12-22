@@ -3,6 +3,8 @@
 // ../levels-layout.js; this module draws them and lets a level be picked.
 //
 // - The bright part of a line is how full the level is.
+// - Where the two spins have levels of their own, a level of spin up is the left half of a
+//   line and a level of spin down the right half: each holds one electron.
 // - The colour follows what is selected in the world: with one atom or one piece selected,
 //   from grey to its colour by the share of the level on it; with two atoms, from the
 //   colour of one to the colour of the other by how the level is divided between the two,
@@ -100,23 +102,26 @@ export function electronsSaid(electrons) {
   return `${electrons.toFixed(2)} electrons`;
 }
 
-// The name of a level: its number, the lowest being 1, and whether it is one of the two
-// at the gap. gap: as atTheGap of the layout answers.
-export function nameOfLevel(place, gap) {
+// The name of a level: its number, the lowest being 1, its spin if it is a level of one
+// spin, and whether it is one of the two at the gap. gap: as atTheGap of the layout answers.
+// spin: 'both', 'up' or 'down' (nothing said: both).
+export function nameOfLevel(place, gap, spin = 'both') {
   const isHomo = place === gap.homo;
   const isLumo = place === gap.lumo;
   let role = '';
   if (isHomo && isLumo) role = ' · HOMO, half full';
   else if (isHomo) role = ' · HOMO';
   else if (isLumo) role = ' · LUMO';
-  return `Level ${place + 1}${role}`;
+  const ofSpin = spin === 'both' ? '' : ` · spin ${spin}`;
+  return `Level ${place + 1}${ofSpin}${role}`;
 }
 
 // box: the element of the diagram. select(place): the person picks the level at this
 // place among the levels, the lowest being 0.
 //
 // show(what):
-//   levels     [{ energy (eV), electrons }], the lowest first
+//   levels     [{ energy (eV), electrons, holds, spin }], the lowest first; spin: 'both',
+//              'up' or 'down'; holds: the electrons the level has when full, 2 or 1
 //   drawn      the place of the level drawn in the scene
 //   selected   what in the world is selected, with the shares of the levels on it, or
 //              null when nothing is or the shares are not computed yet:
@@ -229,24 +234,29 @@ export function createLevels(box, { select }) {
       const colour = colourOf(line.place);
       const isDrawn = line.place === shown.drawn;
       const dim = isBright(line.place) ? '' : ' dim';
-      const as = `${line.centre.toFixed(1)} ${line.left} ${line.width} ${line.bright.toFixed(3)} ${shape} ${colour} ${isDrawn}${dim}`;
+      const as = `${line.centre.toFixed(1)} ${line.left} ${line.width} ${line.bright.toFixed(3)} ${shape} ${colour} ${isDrawn}${dim} ${shown.levels[line.place].spin ?? 'both'}`;
       if (as === made.as) continue;
       made.as = as;
       const thickness = THICKNESS[shape];
       const { button, pale, bright } = made;
       button.hidden = false;
       button.className = `level-line ${shape}${dim}${line.place === hovered ? ' hover' : ''}`;
+      // A level of one spin is half a line: spin up the left half, spin down the right.
+      const spin = shown.levels[line.place].spin ?? 'both';
+      const halfWidth = Math.max(2, Math.floor(line.width / 2) - 1);
+      const width = spin === 'both' ? line.width : halfWidth;
+      const left = spin === 'down' ? line.left + line.width - halfWidth : line.left;
       button.style.top = `${(line.centre - 6).toFixed(1)}px`;
-      button.style.left = `${line.left}px`;
-      button.style.width = `${line.width}px`;
+      button.style.left = `${left}px`;
+      button.style.width = `${width}px`;
       button.style.setProperty('--thickness', `${thickness}px`);
       // The break of a line that pushes apart: a third of a narrow line, no more than 8 px.
-      button.style.setProperty('--break', `${Math.min(8, Math.round(line.width / 3))}px`);
+      button.style.setProperty('--break', `${Math.min(8, Math.round(width / 3))}px`);
       button.setAttribute('aria-pressed', String(isDrawn));
       button.tabIndex = isDrawn ? 0 : -1;
       pale.style.background = colour;
       bright.style.background = colour;
-      bright.style.width = `${Math.round(line.width * line.bright)}px`;
+      bright.style.width = `${Math.round(width * line.bright)}px`;
     }
     for (const [place, made] of lineOf) {
       if (used.has(place) || made.button.hidden) continue;
@@ -343,7 +353,7 @@ export function createLevels(box, { select }) {
 
   function tipLines(place) {
     const level = shown.levels[place];
-    const lines = [`${nameOfLevel(place, laid.atTheGap)} · ${written(level.energy, 2)} eV · ${electronsSaid(level.electrons)}`];
+    const lines = [`${nameOfLevel(place, laid.atTheGap, level.spin)} · ${written(level.energy, 2)} eV · ${electronsSaid(level.electrons)}`];
     const selected = shown.selected;
     if (selected?.onSecond) {
       let onThem = `${percent(selected.onFirst[place])} on ${selected.names[0]}, ${percent(selected.onSecond[place])} on ${selected.names[1]}`;

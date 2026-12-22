@@ -7,6 +7,7 @@
 import { drawEnergy } from '../chart.js';
 import { BOHR_ANGSTROM } from '../../engine/src/units.js';
 import { SOLVENTS, mediumLabel } from '../solvents.js';
+import { METHODS, methodNamed } from '../methods.js';
 
 const speedFromSlider = (v) => (v >= 100 ? 0 : Math.round(2 * 10 ** (3 * v / 100))); // 2 … 2000 fs/s, then "max"
 const sliderFromSpeed = (fs) => (fs <= 0 ? 100 : Math.round(100 * Math.log10(fs / 2) / 3));
@@ -25,6 +26,12 @@ export function createDynamicsPanel({ state, run }) {
   $('md-solvent').add(new Option(mediumLabel(null), VACUUM));
   for (const solvent of SOLVENTS) {
     $('md-solvent').add(new Option(solvent.label, solvent.name));
+  }
+  // the methods a world can be computed with, each with what it is good and bad at
+  for (const method of METHODS) {
+    const option = new Option(method.name, method.name);
+    option.title = method.about;
+    $('md-method').add(option);
   }
   // The plot of the energies is there once time has gone; until then a line says so.
   function showChart(isThere) {
@@ -48,7 +55,13 @@ export function createDynamicsPanel({ state, run }) {
     $('md-speed-out').textContent = st.speed > 0 ? `${st.speed} fs/s` : 'max';
     $('md-thermo').checked = st.thermostat;
     $('md-dt').value = st.dt; $('md-tau').value = st.tau; $('md-etemp').value = st.etemp;
+    const method = methodNamed(st.method);
+    $('md-method').value = method.name;
+    $('md-method').title = method.about;
+    // A method is chosen for a world: there is none in the molecule editor.
+    $('md-method').disabled = !md;
     $('md-solvent').value = st.solvent ?? VACUUM;
+    $('md-solvent').disabled = !method.hasSolvent;
     $('md-wall').checked = st.wall;
     $('md-wall-r').disabled = !st.wall;
     if (state.molecule) $('md-wall-r').value = (run.wallRadiusNow() * BOHR_ANGSTROM).toFixed(1);
@@ -83,6 +96,7 @@ export function createDynamicsPanel({ state, run }) {
   for (const [id, key, lo, hi] of [['md-dt', 'dt', 0.05, 2], ['md-tau', 'tau', 5, 5000], ['md-etemp', 'etemp', 0, 30000]]) {
     $(id).addEventListener('change', (e) => run.set(key, Math.max(lo, Math.min(hi, +e.target.value || state.settings[key]))));
   }
+  $('md-method').addEventListener('change', (e) => run.set('method', e.target.value));
   $('md-solvent').addEventListener('change', (e) => {
     const chosen = e.target.value;
     run.set('solvent', chosen === VACUUM ? null : chosen);

@@ -43,7 +43,12 @@ fn calculator_of(molecule: &Molecule) -> Result<axtb::Calculator, String> {
 /// A relaxation of a molecule that can be computed, started.
 fn started(molecule: &Molecule, settings: &Settings) -> Relaxation {
     let calculator = calculator_of(molecule).expect("the molecule is computed");
-    Relaxation::start(calculator, &molecule.positions, settings)
+    Relaxation::start(
+        Box::new(calculator),
+        &molecule.atomic_numbers,
+        &molecule.positions,
+        settings,
+    )
 }
 
 struct Case {
@@ -215,7 +220,12 @@ fn positions_that_are_not_of_the_calculators_molecule_are_refused() {
     };
     let calculator = calculator_of(&hydrogen).unwrap();
     let three = [[0.0, 0.0, 0.0], [1.4, 0.0, 0.0], [2.8, 0.0, 0.0]];
-    let relaxation = Relaxation::start(calculator, &three, &Settings::default());
+    let relaxation = Relaxation::start(
+        Box::new(calculator),
+        &hydrogen.atomic_numbers,
+        &three,
+        &Settings::default(),
+    );
     assert_eq!(
         relaxation.state(),
         &State::Failed("a calculator of 2 atoms and 3 positions".to_string())
