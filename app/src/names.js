@@ -11,7 +11,8 @@
 //     those atoms is that molecule. Its full name is the name it came with. Its short name
 //     is the label the person gave it, if they did; else the name, if it is short (of
 //     "NH₃, ammonia" the part before the comma); else "molecule" with the atom that tells
-//     it best ("molecule Ru1").
+//     it best ("molecule Ru1"). One of the person's own molecules, kept on the shelf, is
+//     remembered with its key there too: the editor opens such a piece as that molecule.
 //   - A piece that is no molecule that came (what a reaction made, a part that broke off)
 //     is called by its formula with an atom: "BH₆N (B1)". A lone atom is called by its id.
 //     The person can give it a label too.
@@ -51,7 +52,8 @@ const keyOf = (atoms) => [...atoms].sort().join(' ');
 // formulaSaid(elements): the formula of some atoms as the page writes it ("BH₃").
 export function createNames({ formulaSaid }) {
   // The molecules that came, and the pieces the person labelled, by their atoms:
-  // { name (what it came with, or null), label (the person's, or null) }.
+  // { name (what it came with, or null), label (the person's, or null), shelfKey (its key
+  // on the shelf if it is one of the person's own, else null) }.
   let known = new Map();
   let changes = 0;
 
@@ -60,19 +62,27 @@ export function createNames({ formulaSaid }) {
     changes += 1;
   }
 
-  // A molecule came into the world under a name: these are its atoms.
-  function register(name, atoms) {
+  // A molecule came into the world under a name: these are its atoms. shelfKey: its key
+  // on the shelf, if it is one of the person's own.
+  function register(name, atoms, shelfKey = null) {
     const key = keyOf(atoms);
     const label = known.get(key)?.label ?? null;
-    known.set(key, { name, label });
+    known.set(key, { name, label, shelfKey });
     changes += 1;
+  }
+
+  // The molecule that came with exactly these atoms: { name, shelfKey }, or null if none did.
+  function cameAs(atoms) {
+    const entry = known.get(keyOf(atoms));
+    if (!entry || entry.name === null) return null;
+    return { name: entry.name, shelfKey: entry.shelfKey };
   }
 
   // The person calls the piece of these atoms by a label of their own; an empty one takes
   // the label away.
   function rename(atoms, label) {
     const key = keyOf(atoms);
-    const entry = known.get(key) ?? { name: null, label: null };
+    const entry = known.get(key) ?? { name: null, label: null, shelfKey: null };
     const trimmed = label.trim();
     entry.label = trimmed || null;
     if (entry.name === null && entry.label === null) known.delete(key);
@@ -119,5 +129,5 @@ export function createNames({ formulaSaid }) {
     return known.get(keyOf(atoms))?.label ?? '';
   }
 
-  return { clear, register, rename, of, labelOf, changes: () => changes };
+  return { clear, register, cameAs, rename, of, labelOf, changes: () => changes };
 }

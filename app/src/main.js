@@ -4,7 +4,9 @@ import { FogRenderer, project, cameraBasis, turnCamera } from './render/fog.js';
 import * as P from './plane.js';
 import { buildScene, translated, rotated, turnedAbout, placeBeside, aboutItsMiddle, nearestAcross, unpairedOf, unpairedTogether, NO_TURN, thenTurned, asOneTurn, fragments, readingOf, marksOfTwo, composition, bondsOf, idsOf, formulaOf } from './scene.js';
 import { afterClickOnAtom, inScene } from './selection.js';
-import { createEditMode, savedMolecules } from './editmode.js';
+import { createEditMode } from './editmode.js';
+import { withBonds } from './editor.js';
+import { savedMolecules } from './shelf.js';
 import { createView, viewFromUrl, espFull } from './view.js';
 import { EXPERIMENTS } from './experiments.js';
 import { fixSigns, frontier, firstShown, overlapMatrix, followOrbitals, shareOfLevel } from './orbitals.js';
@@ -53,6 +55,9 @@ const state = {
   // in the world, not here.
   mol: params.get('mol') || 'h2o',
   second: params.get('second') || '',
+  // The molecule the world was begun with when it is not in the list: one that came straight
+  // from the editor, or one taken off the shelf since. null: the keys above say.
+  offShelf: null,
   unpaired: 0, // number of unpaired electrons in the scene (set from the scene, changeable in the settings)
   experiment: null, // the chosen entry of EXPERIMENTS, until the molecules are changed by hand
   result: null,
@@ -215,10 +220,26 @@ function fragmentsNow() {
 const film = createFilm();
 let past = null;
 
-const shownMolecule = () => (past?.drawn ? past.drawn.molecule : state.molecule);
-const shownResult = () => (past?.drawn ? past.drawn.result : state.result);
+// The molecule under the hands of the molecule editor while it is open (editmode.js), or
+// null. It has the screen then, and the world stays behind it as it is.
+//   molecule   the molecule as a scene of the page (scene.js, looseScene)
+//   result     its electrons, or null while they are not computed: on the way of a
+//              relaxation, or for a structure that cannot be calculated
+//   unpaired   the unpaired electrons it is computed with
+//   reading    the fragments its atoms are in, read from where they are
+let edited = null;
+
+function shownMolecule() {
+  if (edited) return edited.molecule;
+  return past?.drawn ? past.drawn.molecule : state.molecule;
+}
+function shownResult() {
+  if (edited) return edited.result;
+  return past?.drawn ? past.drawn.result : state.result;
+}
 // The fragments of what is on the screen.
 function fragmentsShown() {
+  if (edited) return edited.reading;
   if (past?.drawn) return readingOf(past.drawn.moment.fragmentOf);
   return fragmentsNow();
 }
@@ -236,6 +257,8 @@ function bondsNow() {
 }
 // The bonds of what is on the screen.
 function bondsShown() {
+  // (the editor draws the bonds of its molecule by itself)
+  if (edited) return [];
   if (past?.drawn) return past.drawn.moment.bonds;
   return bondsNow();
 }
@@ -313,9 +336,13 @@ function askPicturesForWhatIsShown() {
   const asText = JSON.stringify(also);
   if (asText === alsoAsked) return;
   alsoAsked = asText;
-  if (edit.active) return;
-  const md = state.md;
   const lacks = Boolean(shownResult()) && !hasAllOf(shownResult(), also);
+  // The molecule in the editor is computed by the page itself.
+  if (edited) {
+    if (lacks) showEdited(edited.molecule, { follow: true });
+    return;
+  }
+  const md = state.md;
   if (md) engine.md('set', { session: md.session, also, frame: lacks && !md.running && !past });
   if (!lacks) return;
   if (past) {
@@ -325,9 +352,17 @@ function askPicturesForWhatIsShown() {
   }
 }
 
+// The molecules a world is begun with, as the library has them: [first, second], the second
+// undefined for a world of one.
+function moleculesToBeginWith() {
+  if (state.offShelf) return [state.offShelf, undefined];
+  return [library.find((m) => m.key === state.mol), library.find((m) => m.key === state.second)];
+}
+
 // builds the scene from the library and shows it: new molecule(s), view reset
 async function recompute() {
-  const scene = buildScene(library.find((m) => m.key === state.mol), library.find((m) => m.key === state.second));
+  const [first, second] = moleculesToBeginWith();
+  const scene = buildScene(first, second);
   // a new scene starts with its own number of unpaired electrons; an experiment may ask for another
   if (freshScene || scene.key !== state.molecule?.key) state.unpaired = state.experiment?.unpaired ?? scene.unpaired;
   freshScene = false;
@@ -381,15 +416,18 @@ async function recompute() {
   resolveReady();
 }
 
+// The key of a molecule of the library if it is one of the person's own, kept on the shelf;
+// else null.
+const shelfKeyOf = (entry) => (entry.custom ? entry.key : null);
+
 // A world has begun from molecules of the library: their atoms are remembered under their
 // names. The first molecule has the first atoms of the scene, the second the rest.
 function nameTheMoleculesOfTheScene() {
   names.clear();
   const ids = idsOf(state.molecule);
-  const first = library.find((m) => m.key === state.mol);
-  const second = library.find((m) => m.key === state.second);
+  const [first, second] = moleculesToBeginWith();
   if (!first) return;
-  names.register(first.name, ids.slice(0, first.elements.length));
+  names.register(first.name, ids.slice(0, first.elements.length), shelfKeyOf(first));
   if (second) names.register(second.name, ids.slice(first.elements.length));
 }
 
@@ -404,6 +442,8 @@ function showMoved(positions, res) {
     past.worldMoved = true;
     return;
   }
+  // Nor is it drawn while the editor has the screen.
+  if (edited) return;
   drawShown(before);
   if (fitWhenShown) {
     fitWhenShown = false;
@@ -585,8 +625,13 @@ function showFilmStrip() {
 // The "Journal" tab, written only while it is in sight.
 function showJournal() {
   if (!layout.left.shows('journal')) return;
-  if (!state.md || edit.active) {
+  if (!state.md) {
     journalList.show(null);
+    return;
+  }
+  // The world stands behind the editor, and so does its journal.
+  if (edited) {
+    journalList.show(null, 'The journal of the world is here again when the editor closes.');
     return;
   }
   journalList.show({
@@ -634,8 +679,13 @@ function showTopBar() {
     setText($('past-looked-at'), timeText(time));
     setText($('past-now'), `The world ${md.running ? 'is at' : 'stands at'} ${timeText(md.time)}.`);
   }
-  setText($('scene-title'), state.experiment?.title ?? 'Untitled experiment');
-  setText($('scene-state'), `${when}: ${compositionShown()}`);
+  if (edited) {
+    setText($('scene-title'), 'Molecule editor');
+    setText($('scene-state'), `outside time: ${compositionShown()}`);
+  } else {
+    setText($('scene-title'), state.experiment?.title ?? 'Untitled experiment');
+    setText($('scene-state'), `${when}: ${compositionShown()}`);
+  }
   setText($('time-now'), timeText(time));
   // There is an earlier moment to go to.
   const canGoBack = film.count() > 1 && (!past || past.number > 0);
@@ -650,6 +700,11 @@ function showTopBar() {
 // the tab is in sight. Of a past moment: what was measured at it.
 function showInfo() {
   if (!layout.left.shows('world')) return;
+  // Of the molecule in the editor: the method and its energy.
+  if (edited) {
+    info.show({ result: edited.result, md: null, formula: compositionShown(), unpaired: edited.unpaired, solvent: state.settings.solvent });
+    return;
+  }
   const drawn = past?.drawn;
   if (drawn) {
     const moment = drawn.moment;
@@ -905,10 +960,12 @@ function describeWorld(scene, found) {
 // block, the tree of the world if it is in sight. Called when the selection or what is on
 // the screen changes.
 function showSelection() {
-  if (edit.active || !shownResult()) {
+  if (edited || !shownResult()) {
     ringsShown = [];
     selectedBlock.show({ kind: 'none' });
-    worldTree.show(null);
+    // (the tree is of the world, which stands behind the editor)
+    if (edited) worldTree.show(null, 'The atoms of the world are listed here again when the editor closes.');
+    else worldTree.show(null);
     showWhatCanBeDone();
     return;
   }
@@ -1211,6 +1268,7 @@ function takeFilm(message) {
   // What was done while time stands comes without a frame: the strip and the journal show it.
   if (message.done.length) showTopBar();
   if (past) past.worldMoved = true;
+  if (edited) edited.worldMoved = true;
 }
 
 // ---- notes: words pinned to a moment of the film, which remember what was on the screen
@@ -1629,6 +1687,7 @@ function startExperiment(key) {
   // an experiment that is done by hand starts with the tool for it
   setView({ tool: e.pull ? 'carry' : 'look' });
   state.mol = e.first; state.second = e.second || '';
+  state.offShelf = null;
   $('mol').value = state.mol;
   Object.assign(state.settings, { temperature: e.temperature ?? 300, etemp: e.etemp ?? 300, solvent: e.solvent ?? null, speed: e.speed ?? 60, thermostat: true });
   freshScene = true; // the scene's (or the experiment's) number of unpaired electrons is taken afresh
@@ -1658,6 +1717,8 @@ const run = createRun({
     sliding = null;
     // what the pictures were asked to have named the atoms there were
     alsoAsked = '';
+    // (while the editor has the screen, nothing of the world is written on it)
+    if (edited) return;
     // the line of the scene speaks of what is in it now
     if (!statusEl.classList.contains('error')) setStatus(sceneNote());
     // no picture comes of a world with nothing in it: what was drawn of the atoms goes now
@@ -1774,7 +1835,7 @@ const doList = createDoList(selectedBlock.doButton, selectedBlock.doMenu, {
 const actionCard = createActionCard($('action-card'));
 const worldTree = createWorldTree($('world-tree'), { atom: selectAtom, piece: selectPiece, pair: selectPair, point: (atoms) => pointAt(atoms) });
 const sceneMarks = createSceneMarks($('marks'));
-const tools = createTools($('tools'), { view, set: setView, onView });
+createTools($('tools'), { view, set: setView, onView });
 const info = createInfo($('info'));
 const levels = createLevels($('levels'), { select: selectOrbital });
 const levelDrawn = createLevelDrawn($('level-drawn'));
@@ -1802,54 +1863,124 @@ const timeControls = {
 const dynamics = createDynamicsPanel({ state, run: timeControls });
 
 // ---- the molecule editor (editmode.js): what it needs from the page
+// While the editor is open its molecule has the screen (`edited`, above) and the world
+// stays behind it as it is: time stands, and no pictures of it are computed. The editor
+// leaves by one of its ways out, and each gives the screen back to a world: the one that
+// was there, or a new one.
+
+// Every time the molecule in the editor is put on the screen: an answer of a calculation
+// that was ordered before the last time is dropped.
 let shows = 0;
 // The electrons that were on show when a relaxation began to move the molecule
 // (showSkeleton). The orbital on show is found again among the ones computed where the
 // relaxation ends.
 let electronsBeforeTheSkeleton = null;
+// How the page looked at the world when the editor opened: { selection, orbital, camera }.
+let viewOfTheWorld = null;
+
+// What stands still while the editor is open and is not out of sight then.
+const EDIT_LOCKS = '#scene-open, #cut-panel';
+
+// The unpaired electrons a molecule in the editor is computed with: those it had, while
+// that many fit the number of its electrons; else one if the number is odd.
+function unpairedFor(scene, had) {
+  const fits = (had - scene.electrons) % 2 === 0 && had <= scene.electrons;
+  return fits ? had : scene.electrons % 2;
+}
+
+// Puts another molecule under the editor's hands, or the same one changed.
+function putEdited(scene) {
+  edited.molecule = scene;
+  edited.reading = fragments(scene);
+  edited.unpaired = unpairedFor(scene, edited.unpaired);
+}
+
+// The editor has opened on a molecule: it has the screen from now on.
+function openTheEditor(scene, unpaired) {
+  stopSway();
+  const md = state.md;
+  if (md?.running) run.command('pause');
+  actionCard.close();
+  layout.popovers.close();
+  // The view is the person's from here on: a movement an agent has going ends.
+  agent.personTook();
+  viewOfTheWorld = { selection: view.selection, orbital: view.orbital, camera: { ...view.camera } };
+  edited = { molecule: null, result: null, unpaired, reading: null, isFramed: false, worldMoved: false };
+  putEdited(scene);
+  // What is selected is selected in the world.
+  setView({ selection: null });
+  // The world is not drawn meanwhile: its frames come without their pictures.
+  if (md) engine.md('set', { session: md.session, pictures: false });
+  input.use(edit.pointer);
+  for (const element of document.querySelectorAll(EDIT_LOCKS)) element.inert = true;
+  for (const element of document.querySelectorAll('.two-only')) element.hidden = true;
+  document.body.classList.add('editing');
+  buildLabels();
+  showLevels(true);
+  buildInfo();
+  dirty = true;
+}
 
 // The molecule under the editor's hands, with the cloud the engine gives for it. The camera
 // stays where it is and only backs off when the molecule outgrows the view. A structure the
 // engine cannot solve is shown without a cloud: the skeleton alone. Resolves with true when
 // the cloud is up to date.
+// follow: the molecule has the atoms it had, somewhere else: its levels are followed.
 async function showEdited(scene, { follow } = {}) {
-  const seq = ++shows, n = scene.electrons;
-  if ((state.unpaired - n) % 2 !== 0 || state.unpaired > n) state.unpaired = n % 2;
-  state.molecule = scene;
+  shows += 1;
+  const order = shows;
+  putEdited(scene);
   buildLabels();
   dirty = true;
-  const res = await engine.compute({ numbers: scene.numbers, positions: scene.positions, charge: scene.charge, etemp: state.settings.etemp, solvent: state.settings.solvent, unpaired: state.unpaired, also: pictureAlso() });
-  if (!res || seq !== shows) return false; // a newer state is on its way
+  // The level that will be drawn: the one that is, if it can be followed; else the highest
+  // with electrons, which a molecule is first drawn with.
+  const level = follow ? view.orbital : 'homo';
+  const res = await engine.compute({
+    numbers: scene.numbers,
+    positions: scene.positions,
+    charge: scene.charge,
+    etemp: state.settings.etemp,
+    solvent: state.settings.solvent,
+    unpaired: edited.unpaired,
+    also: pictureAlsoOf(scene, edited.reading.fragmentOf, level),
+  });
+  // A newer state of the molecule is on its way, or the editor has closed.
+  if (!res || order !== shows || !edited) return false;
   if (!res.ok) {
-    state.result = null;
+    edited.result = null;
     showLevels();
     buildInfo();
-    refreshMd();
     setStatus(`${failure(res)}. The cloud is hidden until the structure can be calculated; the structure itself can still be edited.`, true);
     dirty = true;
     return false;
   }
-  const prev = state.result ?? electronsBeforeTheSkeleton;
+  const before = edited.result ?? electronsBeforeTheSkeleton;
   electronsBeforeTheSkeleton = null;
-  const same = follow && prev && prev.nao === res.nao && prev.nmo === res.nmo;
+  const isTheSameMolecule = Boolean(follow) && Boolean(before) && before.nao === res.nao && before.nmo === res.nmo;
   let orbital;
-  if (same) orbital = followOrbitals(prev, res, overlapMatrix(res.shells, scene.positions), view.orbital);
-  else { fixSigns(res); orbital = firstShown(res); }
-  state.result = res;
+  if (isTheSameMolecule) {
+    orbital = followOrbitals(before, res, overlapMatrix(res.shells, scene.positions), view.orbital);
+  } else {
+    fixSigns(res);
+    orbital = firstShown(res);
+  }
+  edited.result = res;
   try {
     renderer.setScene(Float32Array.from(scene.positions), res);
     // a molecule being built gets its scale anew whenever its atoms change, not while they only move
-    refreshPotential(!same);
-    if (framing() > view.camera.distance) view.camera.distance = framing();
-  } catch (e) {
-    setStatus(e.message, true);
+    refreshPotential(!isTheSameMolecule);
+    // The view comes as near as the molecule is looked at when the editor opens, and after
+    // that only backs off.
+    if (!edited.isFramed || framing() > view.camera.distance) view.camera.distance = framing();
+    edited.isFramed = true;
+  } catch (error) {
+    setStatus(error.message, true);
     return false;
   }
   renderer.select(orbital);
   setView({ orbital });
-  showLevels(!same);
+  showLevels(!isTheSameMolecule);
   buildInfo();
-  refreshMd();
   dirty = true;
   return true;
 }
@@ -1861,69 +1992,207 @@ async function showEdited(scene, { follow } = {}) {
 function showSkeleton(scene) {
   // A calculation still on its way is of an older geometry: its answer is dropped.
   shows += 1;
-  if (state.result) {
-    electronsBeforeTheSkeleton = state.result;
+  if (edited.result) {
+    electronsBeforeTheSkeleton = edited.result;
   }
-  state.molecule = scene;
-  state.result = null;
+  putEdited(scene);
+  edited.result = null;
   buildLabels();
   showLevels();
   buildInfo();
-  refreshMd();
   dirty = true;
 }
 
-const EDIT_LOCKS = '#scene-popover .field, #world-new, #world-add, #edit-open, #edit-new, #find-open, #time-buttons, #note-write, #run-settings, #cut-panel';
+// The editor has closed: nothing of its molecule stays on the page.
+function giveTheScreenBack() {
+  edited = null;
+  // (a calculation of the molecule that is still on its way is dropped)
+  shows += 1;
+  electronsBeforeTheSkeleton = null;
+  document.body.classList.remove('editing');
+  input.use(hands);
+  for (const element of document.querySelectorAll(EDIT_LOCKS)) element.inert = false;
+}
+
+// The world is on the screen again, as it stands and as it was looked at when the editor
+// opened.
+async function backToTheWorld() {
+  const worldMoved = edited.worldMoved;
+  const looked = viewOfTheWorld;
+  giveTheScreenBack();
+  const md = state.md;
+  // A scene that could not be computed has no world: it is begun again.
+  if (!md) {
+    await recompute();
+    return;
+  }
+  Object.assign(view.camera, looked.camera);
+  setStatus(sceneNote());
+  if (state.result) {
+    const reading = fragmentsNow();
+    renderer.setScene(Float32Array.from(state.molecule.positions), state.result, {
+      fragments: marksOfTwo(reading), planeRadius: md.planeRadius, extent: md.extent,
+    });
+    renderer.select(looked.orbital);
+    setView({ selection: looked.selection, orbital: looked.orbital });
+    showLegendOfTwo(reading);
+    refreshPotential(true);
+    writeLabels();
+    showLevels(true);
+    buildInfo();
+    dirty = true;
+  } else {
+    // (a world with nothing in it, or one whose atoms have changed meanwhile)
+    setView({ selection: looked.selection });
+    drawNothing();
+  }
+  // The frames carry their pictures again. If the world has moved meanwhile, a frame of it
+  // as it stands is asked for: what the page has of it is older.
+  engine.md('set', { session: md.session, pictures: true, frame: worldMoved });
+  askPicturesForWhatIsShown();
+  refreshMd();
+}
+
+// A molecule of the library as the editor takes molecules: with bonds, read from where
+// its atoms are.
+function forTheEditor(entry) {
+  return withBonds(entry.elements, Array.from(entry.bohr), entry.charge || 0);
+}
+
+// The list is about to lose the molecule of a key, or to have another in its place. A world
+// that was begun with it is remembered with the molecule as it was, so that it can be begun
+// again.
+function keepWhatTheWorldBeganWith(key) {
+  if (state.offShelf || state.mol !== key) return;
+  state.offShelf = library.find((one) => one.key === key) ?? null;
+}
+
+// The list of molecules follows the shelf (shelf.js): a molecule was kept there.
+function putOnShelf(entry) {
+  const molecule = withBohr(entry);
+  keepWhatTheWorldBeganWith(molecule.key);
+  const place = library.findIndex((one) => one.key === molecule.key);
+  if (place >= 0) library[place] = molecule;
+  else library.push(molecule);
+  listMolecule(molecule);
+  // The list has it chosen: "New world" and "Add to world" are at hand for it.
+  $('mol').value = molecule.key;
+}
+
+// A molecule was taken off the shelf.
+function takenOffShelf(key) {
+  keepWhatTheWorldBeganWith(key);
+  library = library.filter((one) => one.key !== key);
+  const option = [...$('mol').options].find((one) => one.value === key);
+  const group = option?.parentElement;
+  option?.remove();
+  if (group?.tagName === 'OPTGROUP' && !group.children.length) group.remove();
+  if (state.mol === key) state.mol = library[0].key;
+}
+
 const edit = createEditMode({
-  state, canvas, engine, setStatus, turnView,
+  canvas, engine, setStatus, turnView,
+  settings: () => ({ etemp: state.settings.etemp, solvent: state.settings.solvent }),
+  camera: () => shownCamera,
+  unproject: (x, y, depth) => unproject(canvas, shownCamera, x, y, depth),
+  // everything, or (cloud: false) only the skeleton over a cloud that has not changed
+  redraw({ cloud = true } = {}) {
+    if (cloud) dirty = true;
+    else overlay = true;
+  },
+  opened: openTheEditor,
   show: showEdited,
   showSkeleton,
-  camera: () => shownCamera,
-  // everything, or (cloud: false) only the skeleton over a cloud that has not changed
-  redraw: ({ cloud = true } = {}) => { if (cloud) dirty = true; else overlay = true; },
-  unproject: (x, y, depth) => unproject(canvas, shownCamera, x, y, depth),
-  library: () => library,
-  name: (scene) => pretty(composition(scene)),
-  barHeight: (h) => { statusEl.style.top = h ? `${h + 20}px` : ''; },
-  // everything that works on a finished scene stands still while the molecule is being made
-  enter() {
-    stopSway();
-    run.stop();
-    leaveExperiment();
-    input.use(edit.pointer);
-    layout.popovers.close();
-    tools.lock(true);
-    for (const el of document.querySelectorAll(EDIT_LOCKS)) el.inert = true;
-    for (const el of document.querySelectorAll('.two-only')) el.hidden = true;
-    $('stage').classList.add('editing');
+  electrons: () => edited.result,
+  unpaired: () => edited.unpaired,
+  formula: (scene) => pretty(composition(scene)),
+  pieces(scene) {
+    const reading = fragments(scene);
+    return { count: reading.count, said: pretty(composition(scene, reading)) };
   },
-  // back to an ordinary scene: the molecule with this key, or the one that was there before
-  leave(key) {
-    $('stage').classList.remove('editing');
-    tools.lock(false);
-    input.use(hands);
-    shows++;
-    if (key) { state.mol = key; state.second = ''; }
-    if (!library.some((m) => m.key === state.mol)) state.mol = library[0].key;
-    if (!library.some((m) => m.key === state.second)) state.second = '';
-    $('mol').value = state.mol;
-    params.delete('orb');
-    // the controls come back once the scene they work on is there
-    const unlock = () => { for (const el of document.querySelectorAll(EDIT_LOCKS)) el.inert = false; };
-    return recompute().then(unlock, unlock);
+  closed: backToTheWorld,
+  shelfMolecule: (key) => library.find((one) => one.key === key && one.custom),
+  putOnShelf,
+  takenOffShelf,
+  newWorldOf(entry) {
+    giveTheScreenBack();
+    return newWorldOf(withBohr(entry));
   },
-  addMolecule(entry) {
-    const m = withBohr(entry), k = library.findIndex((x) => x.key === m.key);
-    if (k >= 0) library[k] = m; else library.push(m);
-    listMolecule(m);
-  },
-  removeMolecule(key) {
-    library = library.filter((m) => m.key !== key);
-    const o = [...$('mol').options].find((x) => x.value === key), group = o?.parentElement;
-    o?.remove();
-    if (group?.tagName === 'OPTGROUP' && !group.children.length) group.remove();
-  },
+  addToWorld: (entry) => addMoleculeToWorld(withBohr(entry)),
 });
+
+// ---- the ways into the editor
+
+const EDIT_ONE_HINT = 'More than one molecule: select the one to edit (with the Select tool, click one of its atoms), then press the pencil again.';
+
+// The pencil among the tools of the scene: the editor opens on a copy of one molecule of
+// the world, as it is now: the only one, or the one that has what is selected. The world
+// is not changed by it. With nothing in the world, a new molecule is begun.
+async function editFromTheWorld() {
+  if (past || edit.active) return;
+  if (!state.md || worldIsEmpty()) {
+    edit.enter();
+    return;
+  }
+  const scene = state.molecule;
+  const ids = idsOf(scene);
+  const reading = fragmentsNow();
+  let fragment = 0;
+  if (reading.count > 1) {
+    const found = inScene(view.selection, ids, reading.fragmentOf);
+    const selectedIn = new Set(found.places.map((place) => reading.fragmentOf[place]));
+    if (selectedIn.size !== 1) {
+      setStatus(EDIT_ONE_HINT);
+      return;
+    }
+    [fragment] = selectedIn;
+  }
+  const places = [];
+  reading.fragmentOf.forEach((ofAtom, place) => {
+    if (ofAtom === fragment) places.push(place);
+  });
+  const atoms = places.map((place) => ids[place]);
+  // The charge and the spin of one molecule among several are the engine's to say.
+  let charge = scene.charge;
+  let unpaired = state.unpaired;
+  if (reading.count > 1) {
+    const answer = await engine.call(state.md.session, 'query', { ask: { query: 'part', of: { fragment_of: atoms[0] } } }, { by: 'person' });
+    if (answer.reply.error) {
+      setStatus(answer.reply.error, true);
+      return;
+    }
+    charge = answer.reply.answer.charge;
+    unpaired = answer.reply.answer.unpaired;
+  }
+  const elements = places.map((place) => scene.elements[place]);
+  const positions = places.flatMap((place) => Array.from(scene.positions.subarray(3 * place, 3 * place + 3)));
+  // One of the person's own molecules is edited as itself: "Keep" puts it back in its place.
+  const cameFrom = names.cameAs(atoms)?.shelfKey ?? null;
+  const own = cameFrom ? library.find((one) => one.key === cameFrom && one.custom) : null;
+  edit.enter({
+    molecule: withBonds(elements, positions, charge),
+    name: own ? own.name : names.labelOf(atoms),
+    shelfKey: own ? own.key : null,
+    unpaired,
+  });
+}
+
+// "Edit…" under the list of molecules: the editor opens on the molecule the list has
+// chosen. One of the person's own is edited as itself; any other is the start of a new one.
+function editListed(key) {
+  const entry = library.find((one) => one.key === key);
+  if (!entry || past || edit.active) return;
+  edit.enter({
+    molecule: forTheEditor(entry),
+    name: entry.custom ? entry.name : '',
+    shelfKey: shelfKeyOf(entry),
+    unpaired: unpairedOf(entry),
+  });
+}
+
+$('edit-open').addEventListener('click', () => editFromTheWorld());
+$('edit-new').addEventListener('click', () => edit.enter());
+$('edit-listed').addEventListener('click', () => editListed($('mol').value));
 
 // ---- what the person does to the world
 // A molecule of the library begins a new world, or is added to the one there is. What is
@@ -2168,26 +2437,36 @@ async function faceToFace(first, second) {
   if (!turned) setStatus(`Neither ${first} nor ${second} has a side to face with.`, true);
 }
 
-// "New world": the world is this molecule alone, at time zero.
-function newWorld(key) {
-  if (past || edit.active || !library.some((m) => m.key === key)) return undefined;
-  state.mol = key;
+// "New world": the world is this molecule alone, at time zero. molecule: as the library has
+// molecules; one that is not in the list came straight from the editor.
+function newWorldOf(molecule) {
+  if (past || edit.active) return undefined;
+  const isListed = library.includes(molecule);
+  if (isListed) {
+    state.mol = molecule.key;
+    $('mol').value = molecule.key;
+  }
+  state.offShelf = isListed ? null : molecule;
   state.second = '';
-  $('mol').value = key;
   params.delete('orb');
   leaveExperiment();
   run.stop();
   return recompute();
 }
 
+// The same for a molecule of the list, by its key.
+function newWorld(key) {
+  const molecule = library.find((one) => one.key === key);
+  return molecule ? newWorldOf(molecule) : undefined;
+}
+
 // "Add to world": the molecule comes into the world as it is now. It stands beside what is
 // there, at the right of the picture as it is looked at, far enough to touch nothing. Its
 // unpaired electrons join those of the world as two molecules of a new scene would.
-// Answers what the engine answered.
-async function addToWorld(key) {
-  const entry = library.find((m) => m.key === key);
+// entry: the molecule, as the library has molecules. Answers what the engine answered.
+async function addMoleculeToWorld(entry) {
   const md = state.md;
-  if (!entry || !md || past || edit.active) return { error: 'there is no world at now to add to' };
+  if (!md || past || edit.active) return { error: 'there is no world at now to add to' };
   const own = aboutItsMiddle(entry.bohr);
   const middle = placeBeside(state.molecule, own, cameraBasis(view.camera).rt);
   // (the scene is drawn about the point the view looks at: the world has its own origin)
@@ -2204,12 +2483,21 @@ async function addToWorld(key) {
     return reply;
   }
   fitWhenShown = true;
+  // One of the person's own molecules is known as that.
+  if (followed?.added && shelfKeyOf(entry)) names.register(entry.name, followed.added, entry.key);
   const unpairedWanted = unpairedTogether(unpairedBefore, unpairedOf(entry));
   if (followed && followed.unpaired !== unpairedWanted) {
     const spin = await doAction({ action: 'set', world_unpaired: unpairedWanted });
     if (spin.error) setStatus(spin.error, true);
   }
   return reply;
+}
+
+// The same for a molecule of the list, by its key.
+function addToWorld(key) {
+  const entry = library.find((one) => one.key === key);
+  if (!entry) return { error: 'there is no such molecule in the list' };
+  return addMoleculeToWorld(entry);
 }
 
 // "Reset": the world from time zero again, as it was set up there. Where the engine cannot
@@ -2594,6 +2882,13 @@ window.chemsim = {
   setSelection: (selection) => setView({ selection }),
   // What is on the screen: the world as it is now, or the moment that is looked at.
   shown: () => ({ molecule: shownMolecule(), result: shownResult() }),
+  // What it consists of, as the top bar says it.
+  shownComposition: () => compositionShown(),
+  // The molecule editor: edit (editmode.js); editFromTheWorld(): the pencil; editListed(key):
+  // "Edit…" for a molecule of the list; edited(): what the editor has on the screen, or null.
+  editFromTheWorld,
+  editListed,
+  edited: () => edited,
   renderer,
   selectOrbital,
   // Feeds a frame of the dynamics by hand (checks of the error path). `frame` itself is the
@@ -2686,5 +2981,7 @@ await learnActions();
 if (params.has('experiment')) await startExperiment(params.get('experiment')); // test hook
 else await recompute();
 if (params.get('md') === 'run') run.command('run'); // test hook
-if (params.has('edit')) edit.enter(params.get('edit') === 'new'); // test hook: ?edit=1 opens the editor on the scene, ?edit=new on a new molecule
+// test hook: ?edit=1 opens the editor on the molecule of the scene, ?edit=new on a new one
+if (params.get('edit') === 'new') edit.enter();
+else if (params.has('edit')) await editFromTheWorld();
 requestAnimationFrame(frame);

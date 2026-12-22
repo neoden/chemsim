@@ -2,7 +2,8 @@
 // pressed. "Look" turns the view wherever the drag begins; "Carry" moves the molecule
 // whose nucleus the drag begins on. The tool is a field of the page's view (view.js).
 // The button that opens the molecule editor stands in the same column and is not one of
-// these: the editor is a mode of the page with tools of its own.
+// these: the editor is a mode of the page with tools of its own, and the column is out of
+// sight while it is open.
 
 // column: the element that holds the buttons; a tool is a button with data-tool="name".
 export function createTools(column, { view, set, onView }) {
@@ -19,13 +20,4 @@ export function createTools(column, { view, set, onView }) {
   }
   onView(['tool'], refresh);
   refresh();
-
-  return {
-    // The tools stand still while the molecule editor has the scene.
-    lock(isLocked) {
-      for (const button of buttons) {
-        button.inert = isLocked;
-      }
-    },
-  };
 }

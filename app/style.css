@@ -1650,49 +1650,63 @@ dialog form {
   stroke-width: 2.5;
 }
 
-#edit-bar {
-  position: absolute;
-  left: 52px;
-  top: 10px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  max-width: calc(100% - 64px);
-  padding: 8px;
-  background: rgba(20, 23, 32, .9);
-  border: 1px solid var(--line);
-  border-radius: 10px;
-}
-
-#edit-bar .row {
+/* The two bars of the editor: its tools where the film is, the molecule and the ways out
+   where the records are. */
+.edit-tools,
+.edit-molecule .row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px 8px;
 }
 
-#edit-bar button,
-#edit-bar input {
+.edit-tools {
+  flex: none;
+  min-height: 56px;
+  padding: 8px 16px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+}
+
+.edit-molecule {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  background: var(--panel);
+  border-top: 1px solid var(--line);
+}
+
+.edit-tools[hidden],
+.edit-molecule[hidden] {
+  display: none;
+}
+
+.edit-tools button,
+.edit-molecule button,
+.edit-molecule input {
   height: 28px;
   font-size: 13px;
 }
 
-#edit-bar button {
+.edit-tools button,
+.edit-molecule button {
   padding: 0 9px;
 }
 
-#edit-bar label {
+.edit-molecule .heading {
+  margin-right: 4px;
+}
+
+.edit-molecule label {
   display: flex;
   align-items: center;
   gap: 6px;
   color: var(--muted);
 }
 
-#edit-bar label.check {
-  color: var(--text);
-}
-
-#edit-bar input {
+.edit-molecule input {
   padding: 0 6px;
   font: inherit;
   color: var(--text);
@@ -1701,8 +1715,12 @@ dialog form {
   border-radius: 6px;
 }
 
-#edit-bar #edit-undo,
-#edit-bar #edit-redo {
+.edit-molecule .muted {
+  font-size: 12px;
+}
+
+#edit-undo,
+#edit-redo {
   padding: 0 8px;
   font-size: 17px;
   line-height: 1;
@@ -1731,18 +1749,42 @@ dialog form {
   background: var(--dot);
 }
 
-#edit-done {
-  background: var(--accent-bg);
-  color: var(--accent);
-  border-color: var(--accent-line);
+/* While the editor is open the page is outside time: what speaks of time and of the world
+   is out of sight, and the editor's bars stand in the place of the film and the records. */
+body.editing .film,
+body.editing .records,
+body.editing #time-buttons,
+body.editing #time-now,
+body.editing #note-write,
+body.editing #chip-temperature,
+body.editing #chip-speed,
+body.editing #run-settings-open,
+body.editing #tools,
+body.editing #selected {
+  display: none;
 }
 
-.stage.editing #view,
-.stage.editing #view:active {
+/* the name of the mode stands where the name of the experiment is, and opens nothing */
+body.editing #scene-open {
+  opacity: 1;
+}
+
+body.editing #scene-open svg {
+  display: none;
+}
+
+/* with the column of tools gone, the line of the scene begins at its edge */
+body.editing #status {
+  left: 14px;
+  max-width: min(640px, calc(100% - 28px));
+}
+
+body.editing #view,
+body.editing #view:active {
   cursor: default;
 }
 
-.stage.editing #view.editing-erase {
+body.editing #view.editing-erase {
   cursor: crosshair;
 }
 

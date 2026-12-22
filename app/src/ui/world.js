@@ -37,13 +37,15 @@ function setText(element, text) {
 //   bonds     [{ ids: [first, second], order }], order null while it is not computed
 //   selected  { atoms: the ids of the selected atoms, pieceOf: the id that names the
 //             selected piece or null, isPair: two atoms are selected }
-// show(null): there is nothing to list.
+// show(null, whyNot): there is nothing to list (whyNot: what the tab says then; not given:
+// that nothing is computed).
 export function createWorldTree(pane, { atom, piece, pair, point }) {
   const list = document.createElement('div');
   list.className = 'tree';
+  const NOTHING_COMPUTED = 'Nothing is computed to list here.';
   const empty = document.createElement('p');
   empty.className = 'note';
-  empty.textContent = 'Nothing is computed to list here.';
+  empty.textContent = NOTHING_COMPUTED;
   pane.textContent = '';
   pane.append(list, empty);
 
@@ -91,10 +93,13 @@ export function createWorldTree(pane, { atom, piece, pair, point }) {
     }
   }
 
-  function show(world) {
+  function show(world, whyNot = NOTHING_COMPUTED) {
     list.hidden = !world;
     empty.hidden = Boolean(world);
-    if (!world) return;
+    if (!world) {
+      if (empty.textContent !== whyNot) empty.textContent = whyNot;
+      return;
+    }
     const { pieces, bonds, selected } = world;
     const structure = JSON.stringify([pieces.map((one) => one.atoms.map((each) => each.id)), bonds.map((bond) => bond.ids)]);
     if (structure !== builtFor) {

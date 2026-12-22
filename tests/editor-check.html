@@ -1,14 +1,14 @@
 <!doctype html><meta charset="utf-8"><title>editor check</title>
 <style>body{margin:0;background:#222}iframe{border:0;display:block}</style>
-<!-- Taller than the windows of the other checks: the film and the records take height from the scene, and a
-     click at the middle of a short bond lands on the bond only while the picture is large enough (an atom is
-     taken within 13 px of its nucleus). -->
-<iframe id="app" width="1400" height="1060"></iframe>
+<iframe id="app" width="1100" height="720"></iframe>
 <script type="module">
 // The molecule editor in the browser, through real mouse events: a new molecule grown by
-// its hydrogens, a double bond drawn, an element changed, undo, relaxation with the engine,
-// keeping the result under "My molecules", finding it there after a reload, deleting it.
+// its hydrogens, a double bond drawn, an element changed, undo, relaxation with the engine;
+// the editor as a mode outside time, with the world left behind it as it is; its ways out:
+// keeping the result under "My molecules" (found there after a reload, deleted), a new
+// world with it, adding it to the world; a molecule that comes apart when it is relaxed.
 import { project } from '/app/src/render/fog.js';
+import { idsOf } from '/app/src/scene.js';
 const report = (name, body) => fetch('/__report/' + name, { method: 'POST', body });
 const frame = document.getElementById('app');
 const out = { ok: true, checks: [] };
@@ -31,13 +31,27 @@ try {
   const $ = (id) => d.getElementById(id);
   const status = () => $('status');
   const fire = (type, x, y, extra = {}) => { const r = cv.getBoundingClientRect(); cv.dispatchEvent(new w.PointerEvent(type, { clientX: r.left + x, clientY: r.top + y, pointerId: 1, bubbles: true, ...extra })); };
-  const screen = (k) => { const m = ed.molecule(); return project(m.positions.slice(3 * k, 3 * k + 3), c.pageView.camera, cv.clientWidth, cv.clientHeight); };
+  // where an atom is in the picture as it is drawn now: the pointer works on what is seen
+  const screen = (k) => { const m = ed.molecule(); return project(m.positions.slice(3 * k, 3 * k + 3), c.shownCamera(), cv.clientWidth, cv.clientHeight); };
   const click = (x, y) => { fire('pointerdown', x, y); fire('pointerup', x, y); };
   const dragTo = (x1, y1, x2, y2) => { fire('pointerdown', x1, y1); for (let i = 1; i <= 6; i++) fire('pointermove', x1 + (x2 - x1) * i / 6, y1 + (y2 - y1) * i / 6); fire('pointerup', x2, y2); };
-  const formula = () => c.composition();
+  // what the molecule in the editor consists of, and what the world behind it does
+  const formula = () => c.shownComposition();
+  const world = () => c.composition();
   // the cloud on the screen belongs to the molecule in the editor
-  const shown = () => until(() => s.result && s.molecule.elements.length === ed.molecule().elements.length && s.result.shells.at(-1).atom === s.molecule.elements.length - 1
-    && Array.from(s.molecule.positions).every((v, i) => v === ed.molecule().positions[i]) && c.renderer.scene.nat === s.molecule.elements.length);
+  const shown = () => until(() => {
+    const { molecule, result } = c.shown();
+    const edited = ed.molecule();
+    return ed.active && result && molecule.elements.length === edited.elements.length && result.shells.at(-1).atom === molecule.elements.length - 1
+      && Array.from(molecule.positions).every((v, i) => v === edited.positions[i]) && c.renderer.scene.nat === molecule.elements.length;
+  });
+  const energy = () => c.shown().result.energy;
+  const inSight = (id) => w.getComputedStyle($(id)).display !== 'none';
+  // the editor has closed and the world has the screen again
+  const worldIsBack = (ms = 60000) => until(() => !ed.active && c.edited() === null, ms);
+  const skeletonIsGone = () => d.querySelectorAll('#skeleton circle').length === 0;
+  const ofMine = () => [...$('mol').options].filter((o) => o.parentElement.label === 'My molecules');
+  const stored = () => JSON.parse(w.localStorage.getItem('chemsim.molecules') ?? '[]');
   const heavy = () => ed.molecule().elements.map((el, k) => (el === 'H' ? -1 : k)).filter((k) => k >= 0);
   // a hydrogen of atom k that no other atom hides on the screen
   const freeH = (k) => {
@@ -47,8 +61,28 @@ try {
 
   // ---- a new molecule
   $('edit-new').click();
-  note('“New” opens the editor on methane, with its toolbar and skeleton', await shown() && ed.active && formula() === 'CH₄' && !$('edit-bar').hidden && d.querySelectorAll('#skeleton circle').length === 5 && d.querySelectorAll('#skeleton line').length === 4);
-  note('the lists and the dynamics stand still while editing', $('mol').closest('.field').inert && $('time-buttons').inert && $('run-settings').inert && $('edit-open').inert && !s.md);
+  note('“Build…” opens the editor on methane, with its two bars and its skeleton', await shown() && ed.active && formula() === 'CH₄' && !$('edit-tools').hidden && !$('edit-molecule').hidden && d.querySelectorAll('#skeleton circle').length === 5 && d.querySelectorAll('#skeleton line').length === 4);
+  note(`the editor stands outside time: the film, the records, the buttons of time, the tools of the scene and “Selected” are out of sight, and the top bar says “${$('scene-title').textContent} · ${$('scene-state').textContent}”`,
+    !inSight('film') && !inSight('records') && !inSight('time-buttons') && !inSight('time-now') && !inSight('tools') && !inSight('selected') && $('scene-open').inert
+    && $('scene-title').textContent === 'Molecule editor' && /CH₄/.test($('scene-state').textContent));
+  note('the world stays behind it as it was: water, standing at time zero', Boolean(s.md) && world() === 'H₂O' && s.molecule.elements.length === 3 && s.md.steps === 0);
+  {
+    const stage = $('stage').getBoundingClientRect(), tools = $('edit-tools').getBoundingClientRect(), bar = $('edit-molecule').getBoundingClientRect();
+    note(`its bars stand above and below the picture, not over it (the picture is ${stage.height.toFixed(0)} px high)`, tools.bottom <= stage.top + 1 && bar.top >= stage.bottom - 1 && stage.height > 300);
+  }
+  {
+    // the left panel speaks of the world, which stands behind the editor
+    $('left-toggle').click();
+    d.querySelector('[data-tab="journal"]').click();
+    const journalSays = $('tab-journal').textContent;
+    d.querySelector('[data-tab="world"]').click();
+    await until(() => /CH₄/.test($('info').textContent), 3000);
+    note(`in the left panel the journal waits for the editor to close (“${journalSays}”), and the World tab has the summary of the molecule in the editor`,
+      /when the editor closes/.test(journalSays) && /CH₄/.test($('info').textContent) && /Total energy/.test($('info').textContent) && /when the editor closes/.test($('world-tree').textContent));
+    d.querySelector('[data-tab="experiment"]').click();
+    $('left-toggle').click();
+    await sleep(100);
+  }
   await report('editor-1-methane.png', c.snapshot());
 
   let h = freeH(0);
@@ -79,9 +113,18 @@ try {
   $('edit-tool').querySelector('[data-v="erase"]').click();
   h = freeH(heavy().find((k) => ed.molecule().elements[k] === 'C'));
   click(...screen(h));
-  note(`the eraser on a hydrogen leaves a radical with one unpaired electron: ${formula()}`, await shown() && ed.molecule().elements.length === 3 && s.unpaired === 1);
+  note(`the eraser on a hydrogen leaves a radical with one unpaired electron: ${formula()}`, await shown() && ed.molecule().elements.length === 3 && c.edited().unpaired === 1 && s.unpaired === 0);
   $('edit-undo').click();
-  note('undo by the button; the unpaired electron is gone again', await shown() && formula() === 'H₂CO' && s.unpaired === 0);
+  note('undo by the button; the unpaired electron is gone again', await shown() && formula() === 'H₂CO' && c.edited().unpaired === 0);
+
+  // another level chosen in the diagram: the block under it says what the level is made of
+  {
+    const lower = c.pageView.orbital - 1;
+    c.selectOrbital(lower);
+    const told = await until(() => c.shown().result?.levelInFull?.level === lower, 5000);
+    note(`choosing another level in the editor fills its block: “${$('level-drawn').textContent.replace(/\s+/g, ' ').slice(0, 70)}…”`, told && /%/.test($('level-drawn').textContent));
+    await shown();
+  }
 
   // moving an atom takes its hydrogens along, and is one step for undo
   $('edit-tool').querySelector('[data-v="move"]').click();
@@ -133,7 +176,7 @@ try {
   }
 
   // ---- relaxation and keeping the result
-  const rough = s.result.energy;
+  const rough = energy();
   // how many times the renderer is given a cloud while the molecule relaxes
   let cloudsGiven = 0;
   const realSetScene = c.renderer.setScene.bind(c.renderer);
@@ -148,15 +191,21 @@ try {
   c.renderer.setScene = realSetScene;
   note(`on its way the molecule is shown as its skeleton alone: its cloud is computed once, where it stops (${cloudsGiven} computed)`, cloudsGiven === 1);
   const lib = (await (await fetch('/app/src/library.json')).json()).molecules.find((m) => m.key === 'h2co');
-  note(`relaxed: the energy went from ${rough.toFixed(5)} to ${s.result.energy.toFixed(6)} Eh, the library's formaldehyde has ${lib.energy.toFixed(6)}`, s.result.energy < rough && Math.abs(s.result.energy - lib.energy) < 2e-5 && /Relaxed/.test(status().textContent));
+  note(`relaxed: the energy went from ${rough.toFixed(5)} to ${energy().toFixed(6)} Eh, the library's formaldehyde has ${lib.energy.toFixed(6)}`, energy() < rough && Math.abs(energy() - lib.energy) < 2e-5 && /Relaxed/.test(status().textContent) && !/came apart/.test(status().textContent));
   await report('editor-3-relaxed.png', c.snapshot());
   $('edit-name').value = 'my formaldehyde';
-  $('edit-done').click();
-  await until(() => !ed.active && s.molecule?.key?.startsWith('my-') && !$('edit-open').inert);
-  const key = s.mol, option = [...$('mol').options].find((o) => o.value === key);
-  note(`“Done” leaves the editor with the molecule in the scene and in the list: “${option?.text}” under “${option?.parentElement.label}”`,
-    !ed.active && $('edit-bar').hidden && option?.text === 'my formaldehyde' && option.parentElement.label === 'My molecules' && $('mol').value === key && !$('time-buttons').inert && !$('run-settings').inert);
-  note('its centre is at the origin and the cloud is drawn', Math.hypot(...[0, 1, 2].map((i) => s.molecule.positions.filter((_, q) => q % 3 === i).reduce((x, y) => x + y, 0))) < 1e-4 && d.querySelectorAll('#skeleton circle').length === 0);
+  $('edit-keep').click();
+  await worldIsBack();
+  const option = ofMine().find((o) => o.text === 'my formaldehyde'), key = option?.value;
+  note(`“Keep” puts the molecule under “My molecules”, where the list has it chosen, and says so: “${status().textContent}”`,
+    Boolean(key) && $('mol').value === key && stored().length === 1 && /kept under/.test(status().textContent));
+  note('the editor is closed and the world has the screen again, as it was: water at time zero, the film and the records in sight',
+    $('edit-tools').hidden && $('edit-molecule').hidden && skeletonIsGone() && inSight('film') && inSight('records') && inSight('time-buttons') && inSight('tools') && !$('scene-open').inert
+    && world() === 'H₂O' && s.md.steps === 0 && c.shown().molecule === s.molecule && c.renderer.scene.nat === 3 && $('scene-title').textContent !== 'Molecule editor');
+  $('scene-open').click();
+  $('world-new').click();
+  await until(() => s.molecule?.key === key && s.result && s.md);
+  note('from the list, “New world” begins a world with it: its centre is at the origin and the cloud is drawn', world() === 'H₂CO' && Math.hypot(...[0, 1, 2].map((i) => s.molecule.positions.filter((_, q) => q % 3 === i).reduce((x, y) => x + y, 0))) < 1e-4 && c.renderer.scene.nat === 4);
 
   // ---- after a reload it is still there and behaves as any molecule
   w = await openApp(`mol=${key}&t=2&speed=0&seed=1`);
@@ -169,32 +218,40 @@ try {
   // ---- editing one's own molecule: XYZ in, a rename, and deleting
   $('edit-open').click();
   await shown();
-  note('“Edit” on one\'s own molecule offers its name and “Delete”', ed.active && $('edit-name').value === 'my formaldehyde' && !$('edit-delete').hidden && ed.molecule().bonds.some((x) => x[2] === 2));
+  note('the pencil on one\'s own molecule in the world opens it as itself: with its name and “Delete”', ed.active && $('edit-name').value === 'my formaldehyde' && !$('edit-delete').hidden && ed.molecule().bonds.some((x) => x[2] === 2));
   $('edit-xyz').click();
   note('the XYZ window shows the coordinates', $('xyz').open && /^4\nmy formaldehyde\n/.test($('xyz-text').value));
   $('xyz-text').value = 'O 5.0 5.0 5.0\nH 5.96 5.0 5.0\nH 4.76 5.93 5.0\n';
   $('xyz-apply').click();
-  note(`a pasted geometry replaces the molecule: ${c.composition()}`, await shown() && !$('xyz').open && c.composition() === 'H₂O' && Math.abs(ed.molecule().positions.filter((_, q) => q % 3 === 0).reduce((x, y) => x + y, 0)) < 1e-9);
+  note(`a pasted geometry replaces the molecule: ${formula()}`, await shown() && !$('xyz').open && formula() === 'H₂O' && Math.abs(ed.molecule().positions.filter((_, q) => q % 3 === 0).reduce((x, y) => x + y, 0)) < 1e-9);
   $('xyz-text').value = 'no atoms';
   $('edit-xyz').click(); $('xyz-text').value = 'Xx 0 0 0'; $('xyz-apply').click();
   note(`text that is not a geometry is refused with a reason: “${$('xyz-problem').textContent}”`, $('xyz').open && /not among/.test($('xyz-problem').textContent));
   $('xyz-close').click();
   $('edit-name').value = 'water of mine';
-  $('edit-done').click();
-  await until(() => !ed.active && s.molecule.key === key && !$('edit-open').inert);
-  note('“Done” keeps it under the same key with the new name', s.mol === key && [...$('mol').options].filter((o) => o.parentElement.label === 'My molecules').map((o) => o.text).join() === 'water of mine' && JSON.parse(w.localStorage.getItem('chemsim.molecules')).length === 1);
-  $('edit-open').click();
+  $('edit-keep').click();
+  await worldIsBack();
+  note('“Keep” keeps it under the same key with the new name; the world is not changed by it', ofMine().map((o) => o.text).join() === 'water of mine' && ofMine()[0].value === key && stored().length === 1 && stored()[0].elements.length === 3 && world() === 'H₂CO');
+  $('mol').value = key;
+  $('edit-listed').click();
+  await shown();
+  note(`“Edit…” under the list opens the molecule the list has chosen, one's own as itself: ${formula()}, “${$('edit-name').value}”`, formula() === 'H₂O' && $('edit-name').value === 'water of mine' && !$('edit-delete').hidden);
+  $('edit-element').querySelector('[data-v="N"]').click();
+  click(...screen(ed.molecule().elements.indexOf('O')));
   await shown();
   $('edit-cancel').click();
-  await until(() => !ed.active && s.molecule.key === key && !$('edit-open').inert);
-  note('“Cancel” leaves everything as it was', s.mol === key && c.composition() === 'H₂O' && d.querySelectorAll('#skeleton circle').length === 0);
-  $('edit-open').click();
+  await worldIsBack();
+  note('“Cancel” leaves everything as it was: the shelf and the world', stored().length === 1 && stored()[0].elements.join('') === 'OHH' && world() === 'H₂CO' && skeletonIsGone());
+  $('mol').value = key;
+  $('edit-listed').click();
   await shown();
   $('edit-delete').click();
   const asked = $('edit-delete').textContent;
   $('edit-delete').click();
-  await until(() => !ed.active && s.molecule.key === s.mol && !$('edit-open').inert);
-  note(`“Delete” asks once (“${asked}”), then removes the molecule from the lists and the browser`, asked === 'Really delete?' && ![...$('mol').options].some((o) => o.value === key) && !d.querySelector('#mol optgroup[label="My molecules"]') && JSON.parse(w.localStorage.getItem('chemsim.molecules')).length === 0);
+  await worldIsBack();
+  note(`“Delete” asks once (“${asked}”), then removes the molecule from the lists and the browser`, asked === 'Really delete?' && ![...$('mol').options].some((o) => o.value === key) && !d.querySelector('#mol optgroup[label="My molecules"]') && stored().length === 0);
+  await c.md.anew();
+  note('the world that was begun with it is still there, and can be begun again', world() === 'H₂CO' && s.md.steps === 0 && !status().classList.contains('error'));
 
   // ---- a library molecule taken into the editor
   w = await openApp('mol=c6h6&t=3');
@@ -204,11 +261,11 @@ try {
   $('edit-element').querySelector('[data-v="F"]').click();
   h = ed.molecule().elements.indexOf('H');
   click(...screen(h));
-  note(`benzene from the library, one hydrogen clicked with fluorine: ${c.composition()}`, await shown() && c.composition() === 'C₆H₅F');
+  note(`benzene from the library, one hydrogen clicked with fluorine: ${formula()}; it is no molecule of one's own (no “Delete”)`, await shown() && formula() === 'C₆H₅F' && $('edit-delete').hidden && $('edit-name').value === '');
   await report('editor-4-fluorobenzene.png', c.snapshot());
   $('edit-cancel').click();
-  await until(() => !ed.active && s.molecule.key === 'c6h6' && !$('edit-open').inert);
-  note('cancelled: benzene is back', c.composition() === 'C₆H₆');
+  await worldIsBack();
+  note('cancelled: benzene is back', world() === 'C₆H₆' && s.molecule.key === 'c6h6' && c.renderer.scene.nat === 12);
 
   // ---- any element of the periodic table
   $('edit-new').click();
@@ -228,14 +285,14 @@ try {
   note('a click takes the element and puts it on the toolbar, chosen', !$('elements').open && [...$('edit-element').children].map((x) => x.textContent).join(' ') === 'H C N O F P S Cl I …' && $('edit-element').querySelector('[data-v="I"]').getAttribute('aria-pressed') === 'true');
   h = freeH(0);
   click(...screen(h));
-  note(`a hydrogen of methane clicked with it: ${c.composition()}, with its cloud`, await shown() && c.composition() === 'CH₃I' && s.result.ok !== false && !status().classList.contains('error'));
+  note(`a hydrogen of methane clicked with it: ${formula()}, with its cloud`, await shown() && formula() === 'CH₃I' && !status().classList.contains('error'));
   await report('editor-5-iodomethane.png', c.snapshot());
   for (const el of ['Pt', 'Xe', 'Au', 'Pb']) { $('edit-more').click(); [...d.querySelectorAll('#element-table button')].find((x) => x.dataset.v === el).click(); }
   note(`the toolbar keeps the last three taken from the table: ${[...$('edit-element').children].map((x) => x.textContent).join(' ')}`, [...$('edit-element').children].map((x) => x.textContent).join(' ') === 'H C N O F P S Cl Xe Au Pb …');
   click(...screen(ed.molecule().elements.indexOf('I')));
-  note(`the iodine clicked with lead, which has no usual number of bonds: ${c.composition()}`, await shown() && c.composition() === 'CH₃Pb' && !status().classList.contains('error'));
+  note(`the iodine clicked with lead, which has no usual number of bonds: ${formula()}`, await shown() && formula() === 'CH₃Pb' && !status().classList.contains('error'));
   $('edit-cancel').click();
-  await until(() => !ed.active && !$('edit-open').inert);
+  await worldIsBack();
 
   // ---- a molecule from SMILES, and one from PubChem (whose answers are played back here:
   // the check asks nothing of the outside world)
@@ -247,21 +304,85 @@ try {
   note(`text that is not SMILES is refused with a reason: “${$('find-problem').textContent}”`, $('find').open && !ed.active && /not closed/.test($('find-problem').textContent));
   $('find-text').value = 'CCO';
   enter();
-  note(`SMILES and Enter: the molecule is built and opens in the editor, ${c.composition()}`, await shown() && ed.active && !$('find').open && c.composition() === 'C₂H₅OH' && ed.molecule().bonds.length === 8);
+  note(`SMILES and Enter: the molecule is built and opens in the editor, ${formula()}`, await shown() && ed.active && !$('find').open && formula() === 'C₂H₅OH' && ed.molecule().bonds.length === 8);
   note(`the status says where it came from: “${status().textContent.slice(0, 40)}…”`, /Built from SMILES/.test(status().textContent) && !status().classList.contains('error'));
   $('edit-smiles').click();
   note(`“SMILES…” in the editor shows the molecule as SMILES: ${$('find-text').value}`, $('find').open && $('find-text').value === 'CCO');
   $('find-text').value = 'Oc1ccccc1';
   $('find-build').click();
-  note(`another SMILES replaces the molecule: ${c.composition()}`, await shown() && !$('find').open && c.composition() === 'C₆H₆O' && ed.molecule().bonds.filter((x) => x[2] === 2).length === 3);
+  note(`another SMILES replaces the molecule: ${formula()}`, await shown() && !$('find').open && formula() === 'C₆H₆O' && ed.molecule().bonds.filter((x) => x[2] === 2).length === 3);
   await report('editor-6-phenol.png', c.snapshot());
   ed.undo();
-  note('and that can be undone', await shown() && c.composition() === 'C₂H₅OH');
-  $('edit-done').click();
-  await until(() => !ed.active && s.molecule.key === s.mol && !$('edit-open').inert, 60000);
+  note('and that can be undone', await shown() && formula() === 'C₂H₅OH');
+
+  // ---- into the world: a new world with the molecule, and a molecule added to the world
   const ethanol = (await (await fetch('/app/src/library.json')).json()).molecules.find((m) => m.key === 'c2h5oh');
-  note(`“Done” relaxes it to the library's ethanol (${(s.result.energy - ethanol.energy).toExponential(1)} Eh) and keeps it under “My molecules” by its formula`,
-    Math.abs(s.result.energy - ethanol.energy) < 2e-5 && [...$('mol').options].some((o) => o.parentElement.label === 'My molecules' && o.value === s.mol && o.text === 'C₂H₅OH'));
+  $('edit-new-world').click();
+  note('“New world” relaxes the molecule first, in sight', ed.busy() && ed.active);
+  await until(() => !ed.active && s.md && s.result && s.molecule.key?.startsWith('edited-'), 60000);
+  note(`then the world is the molecule alone, at time zero: the library's ethanol (${(s.result.energy - ethanol.energy).toExponential(1)} Eh), called by its formula, and it is not put on the shelf`,
+    Math.abs(s.result.energy - ethanol.energy) < 2e-5 && world() === 'C₂H₅OH' && s.md.steps === 0 && c.edited() === null && skeletonIsGone() && inSight('film')
+    && c.names.cameAs(idsOf(s.molecule))?.name === 'C₂H₅OH' && ofMine().length === 0);
+  c.md.setSpeed(0);
+  c.md.run();
+  note('time goes in it', await until(() => s.md?.steps >= 40 || status().classList.contains('error'), 20000) && !status().classList.contains('error'));
+  c.md.pause();
+  await until(() => !s.md.running);
+  await sleep(200);
+  const stepsBefore = s.md.steps, cameraBefore = c.pageView.camera.distance;
+  await report('editor-7-in-the-world.png', c.snapshot());
+
+  $('edit-new').click();
+  await shown();
+  note('the editor opens over a world in which time has gone, and the world stands meanwhile', ed.active && formula() === 'CH₄' && s.md.steps === stepsBefore && world() === 'C₂H₅OH');
+  $('edit-name').value = 'methane of mine';
+  $('edit-add').click();
+  await until(() => !ed.active && c.fragments().count === 2 && s.result && s.molecule.elements.length === 14, 60000);
+  {
+    const ids = idsOf(s.molecule), added = ids.slice(9), p = s.molecule.positions;
+    let nearest = Infinity;
+    for (let own = 9; own < 14; own++) for (let other = 0; other < 9; other++) nearest = Math.min(nearest, Math.hypot(p[3 * own] - p[3 * other], p[3 * own + 1] - p[3 * other + 1], p[3 * own + 2] - p[3 * other + 2]) * 0.529177);
+    note(`“Add to world” relaxes it and adds it to the world as it is now: ${world()}, time not set back (step ${s.md.steps}), under its name, ${nearest.toFixed(1)} Å from the ethanol`,
+      world() === 'C₂H₅OH + CH₄' && s.md.steps === stepsBefore && c.names.cameAs(added)?.name === 'methane of mine' && nearest > 3 && ofMine().length === 0 && !status().classList.contains('error'));
+    await until(() => c.renderer.scene.nat === 14);
+    await report('editor-8-added.png', c.snapshot());
+
+    // the pencil with more than one molecule in the world
+    c.setSelection(null);
+    $('edit-open').click();
+    await sleep(150);
+    note(`with two molecules and nothing selected the pencil asks which: “${status().textContent.slice(0, 60)}…”`, !ed.active && /select the one to edit/.test(status().textContent));
+    c.setSelection({ atoms: [added[1]] });
+    const distanceBefore = c.pageView.camera.distance;
+    $('edit-open').click();
+    await shown();
+    note(`with an atom of one selected it opens a copy of that molecule: ${formula()}, and nothing is selected in the editor`, formula() === 'CH₄' && ed.molecule().elements.length === 5 && c.pageView.selection === null && $('edit-delete').hidden);
+    $('edit-cancel').click();
+    await worldIsBack();
+    note('cancelled: the world is as it was, with what was selected and the view it was looked at with', world() === 'C₂H₅OH + CH₄' && s.md.steps === stepsBefore && c.pageView.selection?.atoms?.[0] === added[1]
+      && c.pageView.camera.distance === distanceBefore && c.renderer.scene.nat === 14 && skeletonIsGone());
+    c.setSelection(null);
+  }
+
+  // ---- a molecule that comes apart when it is relaxed: two neon atoms put as close as a bond
+  $('edit-new').click();
+  await shown();
+  $('edit-xyz').click();
+  $('xyz-text').value = 'Ne 0 0 0\nNe 1.5 0 0\n';
+  $('xyz-apply').click();
+  note(`two neon atoms 1.5 Å apart are read as bonded: ${formula()}`, await shown() && formula() === 'Ne₂' && ed.molecule().bonds.length === 1);
+  $('edit-add').click();
+  await until(() => !ed.busy() && /came apart/.test(status().textContent), 60000);
+  await shown();
+  note(`“Add to world” relaxes it first; it comes apart on the way, and the editor stays open and says so: “${status().textContent}”`,
+    ed.active && /came apart/.test(status().textContent) && /2 Ne/.test(status().textContent) && ed.molecule().bonds.length === 0 && d.querySelectorAll('#skeleton line').length === 0 && c.fragments().count === 2);
+  await report('editor-9-came-apart.png', c.snapshot());
+  $('edit-undo').click();
+  note('undo takes it back to how it was drawn, bond and all', await shown() && ed.molecule().bonds.length === 1 && formula() === 'Ne₂');
+  $('edit-redo').click();
+  await shown();
+  $('edit-cancel').click();
+  await worldIsBack();
 
   const record = await (await fetch('/tests/cases/pubchem-ethanol-3d.json')).json(), requests = [];
   const real = w.fetch;
@@ -282,19 +403,21 @@ try {
   $('find-text').value = 'ethyl alcohol';
   enter();
   await until(() => ed.active);
-  note(`a name it knows: ${$('edit-name').value}, ${c.composition()}, with PubChem's 3D structure, after ${requests.length - 1} requests for it`,
-    await shown() && !$('find').open && $('edit-name').value === 'Ethanol' && c.composition() === 'C₂H₅OH' && ed.molecule().bonds.length === 8 && requests.length === 3 && /CID 702/.test(status().textContent));
-  $('edit-done').click();
-  await until(() => !ed.active && s.molecule.key === s.mol && !$('edit-open').inert, 60000);
-  note(`“Done” keeps it as “${[...$('mol').options].find((o) => o.value === s.mol).text}”, relaxed (${(s.result.energy - ethanol.energy).toExponential(1)} Eh from the library's conformer)`,
-    [...$('mol').options].find((o) => o.value === s.mol).text === 'Ethanol' && s.result.energy - ethanol.energy < 0 && s.result.energy - ethanol.energy > -4e-3);
+  note(`a name it knows: ${$('edit-name').value}, ${formula()}, with PubChem's 3D structure, after ${requests.length - 1} requests for it`,
+    await shown() && !$('find').open && $('edit-name').value === 'Ethanol' && formula() === 'C₂H₅OH' && ed.molecule().bonds.length === 8 && requests.length === 3 && /CID 702/.test(status().textContent));
+  $('edit-keep').click();
+  await worldIsBack();
+  const kept = ofMine().find((o) => o.text === 'Ethanol');
+  await c.newWorld(kept?.value);
+  note(`untouched, it is kept all the same, as “${kept?.text}”, relaxed (${(s.result.energy - ethanol.energy).toExponential(1)} Eh from the library's conformer)`,
+    Boolean(kept) && s.molecule.key === kept.value && s.result.energy - ethanol.energy < 0 && s.result.energy - ethanol.energy > -4e-3);
   $('find-open').click();
   $('find-text').value = 'table salt';
   $('find-pubchem').click();
   await until(() => ed.active);
-  note(`a salt, for which PubChem has no 3D structure, is built from its SMILES: ${c.composition()}`, await shown() && c.composition() === 'NaCl' && $('edit-name').value === 'Sodium Chloride' && /no 3D structure/.test(status().textContent));
+  note(`a salt, for which PubChem has no 3D structure, is built from its SMILES: ${formula()}`, await shown() && formula() === 'NaCl' && $('edit-name').value === 'Sodium Chloride' && /no 3D structure/.test(status().textContent));
   $('edit-cancel').click();
-  await until(() => !ed.active && !$('edit-open').inert);
+  await worldIsBack();
   w.fetch = real;
   w.localStorage.removeItem('chemsim.molecules');
 } catch (e) { out.ok = false; out.error = String(e.stack || e); }

@@ -7,6 +7,7 @@ Everything the checks save goes to `tests/out/`. The engine's own checks are `ca
 ```sh
 node tests/engines.test.mjs        # the calculator through the page's orbital code: d functions, the character of xTB orbitals
 node tests/editor.test.mjs         # editor model: building by hydrogens, bonds, erasing, ring closure; relaxed energies match the library
+node tests/editor-pick.test.mjs    # what the editor's pointer is on: an atom by its disc, a bond by its middle, also a short one or one seen from its end
 node tests/smiles.test.mjs         # SMILES in and out, geometries built from it, PubChem answers (played back, no network)
 node tests/esp.test.mjs            # potential: charge sites against the engine's multipoles, surface potential against the integrated density
 node tests/levels-layout.test.mjs  # the diagram of levels: where a line stands, the window, the columns, what is kept still while the nuclei move
@@ -37,7 +38,7 @@ node tests/run-browser.mjs solvent-check.html      # the solvent: chosen at rest
 node tests/run-browser.mjs agent-check.html        # the API for agents (window.chemsim): the engine's methods through the page, building and relaxing molecules (SMILES, PubChem played back), batches, pace, approval, the camera, loading a scenario
 node tests/run-browser.mjs webmcp-check.html --enable-features=WebMCP   # the page's tools as a browser with WebMCP holds them, and calls through the browser
 node tests/run-browser.mjs hands-check.html        # second molecule: moving, rotating, clock stops while held, BH3 + NH3 adduct
-node tests/run-browser.mjs editor-check.html       # editor by mouse: build, undo, relax, save, reload, delete, SMILES, PubChem
+node tests/run-browser.mjs editor-check.html       # editor by mouse: build, undo, relax; the mode outside time with the world behind it; keep, reload, delete; new world, add to world; coming apart on relaxing; SMILES, PubChem
 node tests/run-browser.mjs large-check.html        # large molecules: build, draw, relax, run, cost per step
 node tests/run-browser.mjs library-check.html      # every library molecule opens and runs
 node tests/run-browser.mjs experiments-check.html  # every experiment loads; hands-free ones give the promised products
@@ -82,7 +83,7 @@ The page reads these, which is how the checks set it up:
 | `cut=1` | cut the cloud open |
 | `cutfield` | `psi`, `rho`: what the face of the cut shows |
 | `cutdepth` | distance of the cut from the middle of the view, Å, plus towards the camera |
-| `edit` | `1` (editor on the scene), `new` (editor on a new molecule) |
+| `edit` | `1` (editor on the molecule of the scene), `new` (editor on a new molecule) |
 | `md=run` | start the dynamics |
 | `temp`, `thermostat=0`, `speed`, `dt`, `seed` | dynamics: K, thermostat off, fs/s (0 = max), fs, RNG seed |
 | `solvent` | the medium of the scene, as the engine names it: `water`, `hexane`, … (`app/src/solvents.js`); vacuum without it |

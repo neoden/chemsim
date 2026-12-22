@@ -45,7 +45,8 @@ function lookOf(entry) {
 // box: the element of the tab. The person's wishes: seek(time) looks at the moment of a
 // time, fs; openNote(id) shows what a note was written about; removeNote(id).
 //
-// show(what), what being null while there is no world, or:
+// show(what, whyNot), what being null while there is no journal to show (whyNot: what the
+// tab says then; not given: that there is no world), or:
 //   entries     the entries of the journal, the earliest first
 //   changes     a number that is another one whenever the entries have changed in any way
 //   rearranged  a number that is another one whenever they have changed otherwise than by
@@ -57,7 +58,8 @@ function lookOf(entry) {
 //   hasGone     time has gone in the world
 // reveal(time): unfolds the moment of this time and brings it into sight.
 export function createJournalList(box, { seek, openNote, removeNote }) {
-  const empty = element('p', 'note', 'No world to tell of.');
+  const NO_WORLD = 'No world to tell of.';
+  const empty = element('p', 'note', NO_WORLD);
   const list = element('div', 'journal');
   const lookedAtRow = element('div', 'journal-looked-at');
   box.textContent = '';
@@ -272,11 +274,12 @@ export function createJournalList(box, { seek, openNote, removeNote }) {
     if (!box.matches(':hover')) lookedAtRow.scrollIntoView({ block: 'nearest' });
   }
 
-  function show(what) {
+  function show(what, whyNot = NO_WORLD) {
     shown = what;
     empty.hidden = Boolean(what);
     list.hidden = !what;
     if (!what) {
+      if (empty.textContent !== whyNot) empty.textContent = whyNot;
       changesShown = -1;
       return;
     }

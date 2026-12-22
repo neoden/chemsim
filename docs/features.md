@@ -2,10 +2,10 @@
 
 ## The layout
 
-- **The top bar.** The button of the left panel; the name of the experiment with what is in the scene under it, which opens the list of experiments and the list of molecules with **New world** and **Add to world**, **Build…** and **Find…**; start or pause, one step, reset; the time, and the button that pins a note to it; the thermostat's temperature and the speed, a word each; **Layers**; the settings of the run; **Agent**.
+- **The top bar.** The button of the left panel; the name of the experiment with what is in the scene under it, which opens the list of experiments and the list of molecules with **New world**, **Add to world** and **Edit…**, **Build…** and **Find…**; start or pause, one step, reset; the time, and the button that pins a note to it; the thermostat's temperature and the speed, a word each; **Layers**; the settings of the run; **Agent**.
 - **The film strip** under it: how long the run is, the moment that is looked at, and marks of what happened: what the world did, what was done to it, the notes.
 - **The left panel**, closed at first, with three tabs. **Experiment** says what a ready-made experiment is about; **World** is the summary of the world (the method and the energy, or the time, temperature and energies of a run; the gap, what is in the scene, the unpaired electrons, the solvent) over the tree of what is in it; **Journal** lists everything that happened in the world, with its time.
-- **The scene**, with the tools of the pointer at its left edge: **Look**, **Select**, **Carry**, and the button of the molecule editor.
+- **The scene**, with the tools of the pointer at its left edge: **Look**, **Select**, **Carry**, and the pencil that opens the molecule editor.
 - **The records** under the scene: the plot of the energies of a run, drawn from the film, so a run of any length is plotted whole (where many moments fall into one column of pixels, the column has their lowest and highest value). They fold to their heading.
 - **The right column**: what is selected, the diagram of the energy levels, and what is known of the level drawn in the scene.
 
@@ -125,14 +125,32 @@ The list and the cards are made from the engine's description of its actions (`d
 
 ## Molecule editor
 
-The pencil among the tools of the scene opens the current scene in the editor; **New**, under the name of the experiment, starts from methane.
+A molecule is made atom by atom in the editor, outside time. The editor is a mode of the page: while it is open, its molecule has the picture, the diagram of levels and the block of the level drawn; the film, the records, the buttons of time and the tools of the scene are out of sight, and the top bar says **Molecule editor**. Its tools stand where the film is, and the molecule with the ways out where the records are. The world stays behind it as it is, with time standing, and is not changed until a way out says so. Atoms cannot be changed in the world itself: bonds exist only in the editor.
+
+**The ways in.**
+
+- The pencil among the tools of the scene opens a copy of a molecule of the world, as it is now: the only one, or, of several, the one that has what is selected (with nothing selected it asks to select one). In a world with nothing in it, it begins a new molecule.
+- **Build…**, under the name of the experiment, begins a new molecule from methane; **Find…** opens one taken from PubChem or built from SMILES.
+- **Edit…**, beside **New world** and **Add to world**, opens the molecule the list has chosen.
+
+One of your own molecules is opened as itself, with its name and **Delete**; any other as the start of a new one.
+
+**In the editor.**
 
 - Every atom arrives with its hydrogens; click a hydrogen to replace it with the selected element.
 - Drag from atom to atom to draw a bond; click a bond to make it double or triple.
 - The eraser removes atoms, bonds or single hydrogens (leaving a radical).
-- **Relax** moves the nuclei to the nearest energy minimum. On the way only the skeleton is shown: the steps are those of a search, not a motion of the molecule. The cloud returns where it stops.
-- **Done** relaxes and saves the molecule under **My molecules** (in `localStorage`); from there it works like any library molecule.
+- **Relax** moves the nuclei to the nearest energy minimum. On the way only the skeleton is shown: the steps are those of a search, not a motion of the molecule. The cloud returns where it stops, and the bonds are read again from where the atoms are: one that is no longer there is not drawn.
 - **XYZ…** shows the coordinates as text and accepts pasted geometry.
+- What the pointer is on is what is seen: the disc of an atom is the atom, what shows of a bond between two discs is the bond, and an atom is also taken a little outside its disc where no bond is near.
+
+**The ways out.** Three of them relax the molecule first, in sight:
+
+- **Keep** puts it under **My molecules** (in `localStorage`); from there it works like any library molecule. The world has the screen again, as it was.
+- **New world** makes it the world, alone and at time zero.
+- **Add to world** adds it to the world as it is now, beside what is there.
+
+**Cancel** keeps nothing. If the molecule comes apart while it is relaxed, the editor stays open and says what it came apart into: that is the answer to whether it holds together at all. Undo takes it back as it was drawn; a second press of the way out takes the pieces. A molecule sent into the world is not put on the shelf, and is called in the world by its name, or by its formula if it has none.
 
 The toolbar has H, C, N, O, F, P, S and Cl; **…** opens the periodic table, and the last three elements picked there stay on the toolbar. B, C, N, O, F, Si, P, S, Cl, Br and I arrive with hydrogens; everything else (metals, noble gases) arrives bare, and its bonds are drawn by hand.
 
