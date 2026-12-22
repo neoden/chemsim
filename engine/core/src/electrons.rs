@@ -45,14 +45,51 @@ pub struct Function {
     pub shell: Shell,
 }
 
+/// Which electrons a level is for.
+///
+/// Where the calculator solves one set of orbitals for all electrons, a level is for both
+/// spins and holds up to two. Where it solves the electrons of spin up and those of spin
+/// down apart (g-xTB, when some are unpaired), the two spins have levels of their own, with
+/// their own energies and their own shapes, and each holds up to one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Spin {
+    Both,
+    Up,
+    Down,
+}
+
+impl Spin {
+    /// The words a spin is written with, in the order of [`Spin::in_words`].
+    pub const WORDS: &'static [&'static str] = &["both", "up", "down"];
+
+    pub fn in_words(self) -> &'static str {
+        match self {
+            Spin::Both => "both",
+            Spin::Up => "up",
+            Spin::Down => "down",
+        }
+    }
+
+    /// How many electrons a level for this spin holds when it is full.
+    pub fn holds(self) -> f64 {
+        match self {
+            Spin::Both => 2.0,
+            Spin::Up | Spin::Down => 1.0,
+        }
+    }
+}
+
 /// One level: an orbital with its energy and its electrons.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Level {
     /// In hartree.
     pub energy: f64,
-    /// The electrons in it, of both spins: 0 to 2.
+    /// Which electrons it is for.
+    pub spin: Spin,
+    /// The electrons in it: 0 to 2 in a level for both spins, 0 to 1 in a level for one.
     pub electrons: f64,
-    /// Those of them with spin up: 0 to 1.
+    /// Those of them with spin up: 0 to 1. In a level for spin up, all of them; in a level
+    /// for spin down, none.
     pub spin_up: f64,
     /// How much of each function the orbital has, in the order of [`Electrons::functions`].
     pub coefficients: Vec<f64>,
@@ -87,8 +124,6 @@ pub struct Electrons {
 /// A level holds an electron, as far as naming the highest such level goes, when it has at
 /// least this many.
 const HALF_AN_ELECTRON: f64 = 0.5;
-/// A level has room for two.
-const FULL: f64 = 2.0;
 
 /// What a level does between atoms, by their overlap in it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -199,7 +234,7 @@ impl Electrons {
     pub fn lowest_with_room(&self) -> Option<usize> {
         self.levels
             .iter()
-            .position(|level| level.electrons <= FULL - HALF_AN_ELECTRON)
+            .position(|level| level.electrons <= level.spin.holds() - HALF_AN_ELECTRON)
     }
 
     /// For each function, what the other functions of the level have in common with it: the
@@ -393,12 +428,14 @@ pub(crate) mod tests {
             levels: vec![
                 Level {
                     energy: -0.6,
+                    spin: Spin::Both,
                     electrons,
                     spin_up,
                     coefficients: vec![together, together],
                 },
                 Level {
                     energy: 0.2,
+                    spin: Spin::Both,
                     electrons: 0.0,
                     spin_up: 0.0,
                     coefficients: vec![against, -against],
@@ -475,6 +512,7 @@ pub(crate) mod tests {
             overlap,
             levels: vec![Level {
                 energy: -0.5,
+                spin: Spin::Both,
                 electrons: 2.0,
                 spin_up: 1.0,
                 coefficients: vec![0.5, 0.5, 0.5, 0.0, 0.5],
@@ -509,6 +547,7 @@ pub(crate) mod tests {
             overlap,
             levels: vec![Level {
                 energy: -0.5,
+                spin: Spin::Both,
                 electrons: 2.0,
                 spin_up: 1.0,
                 coefficients,

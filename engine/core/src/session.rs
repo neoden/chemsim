@@ -69,13 +69,15 @@ impl Default for Engine {
 }
 
 impl Engine {
-    /// An engine with the calculators this build has: `GFN2-xTB`, unless the crate was
-    /// built without it.
+    /// An engine with the calculators this build has: `GFN2-xTB` and `g-xTB`, unless the
+    /// crate was built without them.
     pub fn new() -> Engine {
         #[allow(unused_mut)]
         let mut kinds: Vec<Arc<dyn CalculatorKind>> = Vec::new();
         #[cfg(feature = "axtb")]
         kinds.push(Arc::new(crate::axtb_calculator::Gfn2Xtb));
+        #[cfg(feature = "gxtb")]
+        kinds.push(Arc::new(crate::gxtb_calculator::GXtb));
         Engine {
             kinds,
             build_name: None,

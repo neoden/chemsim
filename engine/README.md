@@ -5,19 +5,27 @@ the two programs built from them.
 
 | Library | What it does | What it knows about |
 |---|---|---|
-| `third_party/axtb` (a git submodule) | quantum chemistry: atoms → energy, forces, charges, orbitals (GFN2-xTB) | a molecule |
+| `third_party/axtb` (a git submodule) | quantum chemistry: atoms → energy, forces, charges, orbitals (GFN2-xTB and g-xTB) | a molecule |
 | `core/` (`chemsim-engine`) | the experiment: world, scenario, run, events, queries, actions, journal | the world; takes forces from axtb |
 | `relax/` (`chemsim-relax`) | takes a molecule to the nearest minimum of its energy, step by step | the axtb calculator of a molecule, which it is given |
 
 | Program | Built from | For |
 |---|---|---|
-| `chemsim` (`core/src/bin/`) | axtb and the engine | the command line, and an agent over MCP |
-| `chemsim_page.wasm` (`page/`) | axtb, the engine and relaxation | the page in the browser (`../app/`) |
+| `chemsim` (`core/src/bin/`) | axtb (both methods) and the engine | the command line, and an agent over MCP |
+| `chemsim_page.wasm` (`page/`) | axtb (GFN2-xTB alone), the engine and relaxation | the page in the browser (`../app/`) |
 
 The engine is a framework for experiments on a simulated world, and it is meant to be useful
 on its own. It answers what its calculator can tell of the electrons: the levels and what
 each is made of, bond orders, spins. Drawing an orbital and relaxing a geometry are not part
 of an experiment: they live beside the engine, and it does not depend on them.
+
+The engine has two calculators, and a scenario names the one its world is computed with:
+`GFN2-xTB` (`core/src/axtb_calculator.rs`) and `g-xTB` (`core/src/gxtb_calculator.rs`), which
+is about twice as slow, knows spin, and has the energies of ions and of empty levels about
+right; what each is good and bad at is at the head of its file. Both read what the library
+found the same way (`core/src/axtb_electrons.rs`). The `chemsim` program has both. The
+page's module has GFN2-xTB alone: its pictures and its relaxation are made for that one, and
+the page has no way to choose.
 
 The settings of the GFN2-xTB calculator (accuracy, electronic temperature, solvent) become an
 axtb calculator in one place, `AxtbSettings::calculator_of` in `core/src/axtb_calculator.rs`.

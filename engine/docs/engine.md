@@ -92,13 +92,24 @@ solutions, and never depends on the road the run took. The charges of the atoms 
 calculation of their own, without the orbitals, which is cheaper and comes to the same
 charges with other last digits. They are the levels of the calculator's model: with GFN2-xTB
 their order and what they are made of mean something, their energies are rough, most of all
-those of the empty levels, and sharing a level out among atoms (Mulliken) is a way of
-counting, not something that can be measured.
+those of the empty levels (some 8 eV too low) and of the deep ones, and sharing a level out
+among atoms (Mulliken) is a way of counting, not something that can be measured. With g-xTB,
+in the one scene the two were compared on (ammonia and borane), the empty and the deep
+levels are about where a DFT calculation has them, and two levels that lie close come in
+the wrong order.
+
+**A level says which electrons it is for.** Where the two spins share their levels, a level
+is for both and holds up to two electrons. With g-xTB, in a world that has unpaired
+electrons, each spin has levels of its own, with their own energies and shapes: a level is
+then for spin up or for spin down and holds up to one. They are listed together, the lowest
+first.
 
 **How many electrons are unpaired is said, not found.** The world has a number of unpaired
 electrons, and whoever builds it gives that number. With GFN2-xTB the energy does not depend
 on spin at all, so the calculator cannot tell which spin state is the lower one and never
-objects to a wrong number. Given the number, it finds where those electrons sit.
+objects to a wrong number. Given the number, it finds where those electrons sit. With g-xTB
+the energy does depend on spin, and two worlds that differ in that number alone can be
+compared by their energies; the engine still does not choose the number itself.
 
 The levels can also be asked of some atoms on their own, without the rest of the world: of
 one molecule beside another, to see which gives electrons and which takes them, and then of

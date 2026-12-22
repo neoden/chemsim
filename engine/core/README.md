@@ -81,13 +81,16 @@ the list of methods is called in the tests.
 
 ```sh
 cd engine/core
-cargo test                        # everything: the engine on springs, then on GFN2-xTB
+cargo test                        # everything: the engine on springs, then on GFN2-xTB and on g-xTB
 cargo test --no-default-features  # the engine alone, without the quantum chemistry
 cargo +stable fmt --check         # the formatting
 ```
 
 The unit tests are at the end of each file and use a calculator made of springs, so they are
-exact and quick. `tests/borane_and_ammonia.rs` runs the example scenario on GFN2-xTB.
+exact and quick. `tests/borane_and_ammonia.rs` runs the example scenario on GFN2-xTB;
+`tests/gxtb.rs` has what g-xTB is checked by: the library's own number for a world, its
+levels beside those of GFN2-xTB, the two spins of a radical, a run whose energy follows its
+forces.
 
 ## How it is laid out
 

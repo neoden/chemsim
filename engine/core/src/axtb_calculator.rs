@@ -50,8 +50,9 @@ use serde_json::Value;
 
 use axtb::param::gfn2_data::PRINCIPAL_QUANTUM_NUMBER;
 
+use crate::axtb_electrons::{electrons_from, TwoSpins};
 use crate::calculator::{Calculator, CalculatorKind, Computed, Failure, Request};
-use crate::electrons::{Electrons, Function, Level, Shell};
+use crate::electrons::Electrons;
 use crate::error::{Error, Result};
 use crate::fields::Fields;
 use crate::quantity::Temperature;
@@ -468,99 +469,12 @@ pub fn electrons_of(
     found: &axtb::SinglePoint,
     atomic_numbers: &[usize],
 ) -> std::result::Result<Electrons, Failure> {
-    let cannot_tell = |message: &str| Failure {
-        message: format!("the orbitals cannot be told: {message}"),
-        converged: true,
+    let principal_number_of = |atom: usize, place_of_shell: usize, _angular: usize| {
+        PRINCIPAL_QUANTUM_NUMBER[atomic_numbers[atom] - 1][place_of_shell]
     };
-    let electronic = found
-        .electronic
-        .as_ref()
-        .ok_or_else(|| cannot_tell("axtb found no electrons"))?;
-    let orbitals = electronic
-        .orbitals
-        .as_ref()
-        .ok_or_else(|| cannot_tell("axtb did not keep them"))?;
-    let overlap_of_functions = electronic
-        .overlap
-        .as_ref()
-        .ok_or_else(|| cannot_tell("axtb did not keep the overlap of its functions"))?;
-
-    // The functions, atom by atom and shell by shell. A shell has 2l + 1 of them.
-    let mut functions = Vec::new();
-    for (atom, shells_of_atom) in orbitals.shells.iter().enumerate() {
-        let principal_numbers = PRINCIPAL_QUANTUM_NUMBER[atomic_numbers[atom] - 1];
-        for (place, shell) in shells_of_atom.iter().enumerate() {
-            let shell_of_the_functions = Shell {
-                principal: principal_numbers[place],
-                angular: shell.l,
-            };
-            for _ in 0..(2 * shell.l + 1) {
-                functions.push(Function {
-                    atom,
-                    shell: shell_of_the_functions,
-                });
-            }
-        }
-    }
-    let function_count = functions.len();
-
-    // A closed shell comes as one set of orbitals, with up to two electrons in each. An open
-    // shell comes as two sets, which for GFN2-xTB are the same orbitals: one with the
-    // electrons of spin up, the other with those of spin down.
-    let first_set = orbitals
-        .sets
-        .first()
-        .ok_or_else(|| cannot_tell("axtb gave no orbitals"))?;
-    let spin_down_set = orbitals.sets.get(1);
-    let orbital_count = first_set.energies.len();
-    if orbital_count != function_count {
-        return Err(cannot_tell("there are fewer orbitals than functions"));
-    }
-    if overlap_of_functions.len() != function_count * function_count {
-        return Err(cannot_tell("the overlap is not of these functions"));
-    }
-
-    let overlap = overlap_of_functions
-        .chunks(function_count.max(1))
-        .map(|overlaps_of_function| overlaps_of_function.to_vec())
-        .collect();
-
-    let mut levels = Vec::with_capacity(orbital_count);
-    for orbital in 0..orbital_count {
-        let in_first_set = first_set.occupations[orbital];
-        let (electrons, spin_up) = match spin_down_set {
-            Some(spin_down_set) => {
-                let spin_up = in_first_set;
-                let spin_down = spin_down_set.occupations[orbital];
-                (spin_up + spin_down, spin_up)
-            }
-            None => (in_first_set, in_first_set / 2.0),
-        };
-        let from = orbital * function_count;
-        levels.push(Level {
-            energy: first_set.energies[orbital],
-            electrons,
-            spin_up,
-            coefficients: first_set.coefficients[from..from + function_count].to_vec(),
-        });
-    }
-
-    let atom_count = atomic_numbers.len();
-    let bond_orders = match &electronic.bond_orders {
-        Some(orders) => orders
-            .chunks(atom_count.max(1))
-            .map(|orders_of_atom| orders_of_atom.to_vec())
-            .collect(),
-        None => Vec::new(),
-    };
-
-    Ok(Electrons {
-        functions,
-        overlap,
-        levels,
-        bond_orders,
-        dipole: found.dipole,
-    })
+    // The energy of GFN2-xTB does not depend on spin: the two spins of an open shell have
+    // the same orbitals.
+    electrons_from(found, &principal_number_of, TwoSpins::SameOrbitals)
 }
 
 #[cfg(test)]

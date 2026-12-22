@@ -13,7 +13,9 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-chemsim-engine = { path = "../core" }
+# Without g-xTB: the pictures and relaxation of the module are GFN2-xTB's still, and the page
+# has no way to choose another calculator.
+chemsim-engine = { path = "../core", default-features = false, features = ["axtb"] }
 chemsim-relax = { path = "../relax" }
 axtb = { path = "../third_party/axtb/crates/axtb" }
 serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }

@@ -8,16 +8,20 @@ license = "MIT"
 publish = false
 
 [features]
-default = ["axtb"]
+default = ["axtb", "gxtb"]
 # The GFN2-xTB calculator. Without it the library has the engine and no way to compute
 # forces: the caller registers a calculator of its own with the engine.
 axtb = ["dep:axtb"]
+# The g-xTB calculator, the other method of the same library. It reads the library's answer
+# with what the GFN2-xTB calculator reads it with, and so needs `axtb` too.
+gxtb = ["axtb", "dep:axtb-gxtb"]
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 # float_roundtrip: a saved world must load to the bit
 serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
 axtb = { path = "../third_party/axtb/crates/axtb", optional = true }
+axtb-gxtb = { path = "../third_party/axtb/crates/gxtb", optional = true }
 
 [[bin]]
 name = "chemsim"

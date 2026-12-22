@@ -740,12 +740,13 @@ Answers the levels, the lowest first, with their energies in eV:
 |---|---|---|---|
 | `answer` | required | `{ homo, lumo, gap, levels }` | the levels, the lowest first, with their energies in eV |
 | `answer.homo` | required | whole number, not negative, or `null` | the number of the highest level that holds at least half an electron: where the world gives electrons from; null: it has no electrons |
-| `answer.lumo` | required | whole number, not negative, or `null` | the number of the lowest level with room for at least half an electron more: where the world takes electrons into; null: every level is full. A level with one electron is both `homo` and `lumo` |
+| `answer.lumo` | required | whole number, not negative, or `null` | the number of the lowest level with room for at least half an electron more: where the world takes electrons into; null: every level is full. A level for both spins with one electron is both `homo` and `lumo` |
 | `answer.gap` | required | an energy (`kcal_mol`, `kJ_mol`, `eV`, `Eh`), or `null` | the energy of `lumo` less that of `homo`; null: one of the two is not there |
-| `answer.levels` | required | list of: `{ number, energy, electrons, unpaired }` | every level, the lowest first |
+| `answer.levels` | required | list of: `{ number, energy, spin, electrons, unpaired }` | every level, the lowest first |
 | `answer.levels.number` | required | whole number, not negative | the number of the level: 1 is the lowest |
 | `answer.levels.energy` | required | an energy (`kcal_mol`, `kJ_mol`, `eV`, `Eh`) | its energy |
-| `answer.levels.electrons` | required | number | the electrons in it, of both spins: 0 to 2 |
+| `answer.levels.spin` | required | `"both"` or `"up"` or `"down"` | which electrons the level is for. `both`: the two spins share their levels, and the level holds up to two electrons. `up` or `down`: each spin has levels of its own, with their own energies and shapes, and the level holds up to one; so it is in a world with unpaired electrons computed with g-xTB |
+| `answer.levels.electrons` | required | number | the electrons in it: 0 to 2 in a level for both spins, 0 to 1 in a level for one |
 | `answer.levels.unpaired` | required | number | how many more of them have spin up than spin down |
 
 ### `orbital`
@@ -764,10 +765,11 @@ Answers what the level is made of:
 
 | Field | | Takes | Meaning |
 |---|---|---|---|
-| `answer` | required | `{ number, energy, electrons, unpaired, character, on_atoms, between_atoms }` | what the level is made of |
+| `answer` | required | `{ number, energy, spin, electrons, unpaired, character, on_atoms, between_atoms }` | what the level is made of |
 | `answer.number` | required | whole number, not negative | the number of the level: 1 is the lowest |
 | `answer.energy` | required | an energy (`kcal_mol`, `kJ_mol`, `eV`, `Eh`) | its energy |
-| `answer.electrons` | required | number | the electrons in it, of both spins: 0 to 2 |
+| `answer.spin` | required | `"both"` or `"up"` or `"down"` | which electrons the level is for. `both`: the two spins share their levels, and the level holds up to two electrons. `up` or `down`: each spin has levels of its own, with their own energies and shapes, and the level holds up to one; so it is in a world with unpaired electrons computed with g-xTB |
+| `answer.electrons` | required | number | the electrons in it: 0 to 2 in a level for both spins, 0 to 1 in a level for one |
 | `answer.unpaired` | required | number | how many more of them have spin up than spin down |
 | `answer.character` | required | `"bonding"` or `"antibonding"` or `"bonding and antibonding"` or `"nonbonding"` | what the level does between atoms |
 | `answer.on_atoms` | required | list of: `{ atom, share, shells }` | the atoms the level is on, the one with the largest share first |
@@ -1416,6 +1418,15 @@ GFN2-xTB: a semiempirical quantum-chemical method for the elements H to Rn. It g
 | `scf_accuracy` | required | number | a multiplier of the thresholds the electrons are solved to: 1 is the method's default, smaller is tighter. Positive |
 | `electronic_temperature` | required | a temperature (`K`) | the temperature the electrons are smeared at. Not negative. Raising it helps when the electrons do not converge |
 | `solvent` | required | `"acetone"` or `"acetonitrile"` or `"aniline"` or `"benzaldehyde"` or `"benzene"` or `"carbon_disulfide"` or `"chloroform"` or `"dichloromethane"` or `"diethyl_ether"` or `"dioxane"` or `"dmf"` or `"dmso"` or `"ethanol"` or `"ethyl_acetate"` or `"furan"` or `"hexadecane"` or `"hexane"` or `"methanol"` or `"nitromethane"` or `"octanol"` or `"phenol"` or `"thf"` or `"toluene"` or `"water"` or `"wet_octanol"`, or `null` | the medium the molecules are in, or null: vacuum. A solvent is a continuous medium around the molecules, with no molecules of its own: it screens charges, which steadies ions, and it changes the energy, the forces, the charges of the atoms and the orbitals. It makes no hydrogen bonds and passes no protons on. It is the solvent at room temperature, whatever the thermostat is set to |
+
+### g-xTB
+
+g-xTB 2.0.1: a semiempirical quantum-chemical method for the elements H to Lr, about twice as slow as GFN2-xTB. It gives energies, forces, atomic charges and, asked for the orbitals, the levels with what they are made of, the bond orders and the dipole moment. Its energy depends on spin: the number of unpaired electrons must be the right one, and in a world that has some the two spins have levels of their own. The energies of ions and of empty levels are about right, which those of GFN2-xTB are not. A bond that breaks into two radicals comes out several eV too high while the world is said to have no unpaired electrons. It has no solvent.
+
+| Field | | Takes | Meaning |
+|---|---|---|---|
+| `scf_accuracy` | required | number | a multiplier of the thresholds the electrons are solved to: 1 is the method's default, smaller is tighter. Positive |
+| `electronic_temperature` | required | a temperature (`K`) | the temperature the electrons are smeared at. Not negative; the method's own is 0. Raising it helps when the electrons do not converge |
 
 ## Refusals
 

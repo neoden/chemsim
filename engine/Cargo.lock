@@ -55,6 +55,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "axtb-gxtb"
+version = "0.3.0"
+dependencies = [
+ "axtb",
+ "axtb-base",
+ "axtb-d4",
+ "faer",
+ "rayon",
+]
+
+[[package]]
 name = "axtb-solvation"
 version = "0.3.0"
 dependencies = [
@@ -114,6 +125,7 @@ name = "chemsim-engine"
 version = "0.1.0"
 dependencies = [
  "axtb",
+ "axtb-gxtb",
  "serde",
  "serde_json",
 ]
