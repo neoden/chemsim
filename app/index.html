@@ -295,15 +295,43 @@
     </section>
 
     <section class="records" id="records" aria-label="Records">
+      <div class="records-grip" id="records-grip" role="separator" aria-orientation="horizontal" tabindex="0" aria-label="Height of the records" title="Drag to make the records higher or lower"></div>
       <div class="records-head">
         <span class="heading">Records</span>
-        <span class="muted" id="records-note">Energy</span>
+        <button type="button" class="chip" data-chart-on="energy" aria-pressed="true" title="The total and the potential energy against time">Energy</button>
+        <button type="button" class="chip" data-chart-on="spectrum" aria-pressed="false" title="The frequencies the atoms vibrate at, against time: the brighter, the stronger">Spectrum</button>
         <div class="spring"></div>
         <button type="button" id="records-toggle" class="icon-button small" aria-expanded="true" aria-controls="records-body" aria-label="Show or hide the records" title="Show or hide the records"><svg aria-hidden="true" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6 L8 10 L12 6"></path></svg></button>
       </div>
       <div class="records-body" id="records-body">
-        <canvas id="md-chart" hidden aria-label="Plot of the total and potential energy over time"></canvas>
-        <p class="note" id="records-empty">The total and the potential energy are drawn here once time goes.</p>
+        <div class="records-cell" data-chart="energy">
+          <canvas id="md-chart" hidden aria-label="Plot of the total and potential energy over time"></canvas>
+          <p class="note" id="energy-empty">The total and the potential energy are drawn here once time goes.</p>
+          <div class="records-over">
+            <span class="records-title" title="Drag onto another chart: to its left or right to stand beside it, to its top or bottom for a row of its own">Energy</span>
+          </div>
+        </div>
+        <div class="records-cell" data-chart="spectrum" hidden>
+          <canvas id="spectrum-chart" hidden aria-label="Spectrum of the vibrations over time: frequency upwards, the brighter the stronger"></canvas>
+          <p class="note" id="spectrum-empty">The frequencies the atoms vibrate at are drawn here once time goes.</p>
+          <div class="records-over">
+            <span class="records-readout" id="spectrum-readout" hidden></span>
+            <select class="records-switch" id="spectrum-window" aria-label="Length of a window of the spectrum" title="How long a stretch of the run each picture of the spectrum is worked out of, which is also the number of samples of its Fourier transform. Longer: close frequencies are told apart better, changes in time worse, and the first picture takes longer to come."></select>
+            <button type="button" class="records-switch" id="spectrum-log" aria-pressed="false" title="Frequency on a logarithmic scale: each doubling takes the same height, so slow vibrations get more room and fast ones less. Off: an even scale, as tables of vibrations have it.">Log</button>
+            <button type="button" class="records-switch" id="spectrum-help" aria-expanded="false" aria-controls="spectrum-hint" aria-label="How to read the spectrum" title="How to read the spectrum">?</button>
+            <span class="records-title" title="Drag onto another chart: to its left or right to stand beside it, to its top or bottom for a row of its own">Spectrum</span>
+          </div>
+        </div>
+        <p class="note" id="records-none" hidden>No chart is on: “Energy” and “Spectrum” above turn them on.</p>
+        <div class="records-drop" id="records-drop" hidden></div>
+      </div>
+      <div class="records-hint" id="spectrum-hint" role="note" aria-label="How to read the spectrum" hidden>
+        <p><b>Lines.</b> A level line is a vibration: how high it stands is its frequency, its colour how strong it is at that time. O–H and N–H stretch at 3200–3700 cm⁻¹, C–H at 2800–3100, triple bonds at 2100–2300, double bonds at 1600–1800; bending and the skeleton are below 1500.</p>
+        <p><b>Thermostat.</b> It pushes the atoms at random to hold the temperature, so every line is blurred and flickers. For sharp, steady lines switch it off in the settings of the run.</p>
+        <p><b>Band at the bottom.</b> That is the molecule turning as a whole, not a vibration, and often the brightest thing here. To take it away: with the thermostat off, choose “Do…” → “Heat” and heat to 0 K. The atoms stop where they are, and from there the molecule vibrates without turning.</p>
+        <p><b>Window.</b> The choice beside “Log” is how long a stretch of the run each picture is made of. Longer tells close frequencies apart better and changes in time worse.</p>
+        <p><b>Empty stretches.</b> The spectrum needs nearly every step of the run. Close to the full speed of the world some steps are not kept, and a stretch with too few of them has no picture. Slower, every step is kept.</p>
+        <p><b>Numbers.</b> The frequencies are those of the method the world is computed with: tens of cm⁻¹ away from a table.</p>
       </div>
     </section>
   </div>

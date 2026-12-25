@@ -1,0 +1,408 @@
+<!doctype html><meta charset="utf-8"><title>spectrum check</title>
+<style>body{margin:0;background:#222}iframe{border:0;display:block}</style>
+<iframe id="app" width="1100" height="720"></iframe>
+<script type="module">
+// The records as a place for several charts, and the spectrum of the vibrations among them:
+// a chart turned on and off, put beside another one and under it, the height of the
+// records, what the browser remembers of this; the spectrum of water with its lines where
+// they belong; a run too fast for a spectrum; how many of the steps of a run the film has
+// at each speed.
+import { createSpectrum, measuresOf, TOP, LARGEST_GAP_FS } from '/app/src/spectrum.js';
+
+// The window the page has at first.
+const { rowStep: ROW_STEP, rows: ROWS, shortestFs: SHORTEST_FS } = measuresOf(512);
+
+const report = (name, body) => fetch('/__report/' + name, { method: 'POST', body });
+const appFrame = document.getElementById('app');
+const out = { ok: true, checks: [] };
+
+function note(text, good = true) {
+  out.checks.push(`${good ? 'ok   ' : 'WRONG'} ${text}`);
+  if (!good) out.ok = false;
+}
+
+const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+
+async function until(condition, milliseconds = 120000) {
+  const startedAt = performance.now();
+  while (!condition()) {
+    if (performance.now() - startedAt > milliseconds) return false;
+    await sleep(20);
+  }
+  return true;
+}
+
+async function openApp(query) {
+  const loaded = new Promise((resolve) => appFrame.addEventListener('load', resolve, { once: true }));
+  appFrame.src = '/app/index.html?wobble=0&' + query;
+  await loaded;
+  const appWindow = appFrame.contentWindow;
+  while (!appWindow.chemsim) await sleep(20);
+  await appWindow.chemsim.ready;
+  return appWindow;
+}
+
+// Lets time go until the world is at this time, fs, and stops it there.
+async function runUntil(appWindow, time) {
+  const page = appWindow.document;
+  const state = appWindow.chemsim.state;
+  page.getElementById('md-run').click();
+  await until(() => state.md?.time >= time);
+  page.getElementById('md-run').click();
+  await until(() => !state.md.running);
+  await sleep(300);
+}
+
+// The moments of the film, as the charts take them.
+function momentsOf(film) {
+  return { from: 0, to: film.count(), at: film.moment };
+}
+
+// The largest time between two moments of the film that follow each other, fs, and the
+// share of the steps of the run that are on it.
+function howFull(film) {
+  let largestGap = 0;
+  for (let number = 1; number < film.count(); number += 1) {
+    largestGap = Math.max(largestGap, film.moment(number).time - film.moment(number - 1).time);
+  }
+  const steps = film.last().step - film.moment(0).step;
+  return { largestGap, share: (film.count() - 1) / steps };
+}
+
+// The strength of each row, added up over all the windows of the film.
+function strengthOfRows(film) {
+  const picture = createSpectrum().picture(momentsOf(film));
+  const rows = new Float64Array(ROWS);
+  for (const column of picture.columns) {
+    if (!column.strengths) continue;
+    for (let row = 0; row < ROWS; row += 1) {
+      rows[row] += column.strengths[row];
+    }
+  }
+  return rows;
+}
+
+// The strongest row between two wavenumbers: { wavenumber, strength }.
+function strongestBetween(rows, from, to) {
+  let best = { wavenumber: 0, strength: 0 };
+  for (let row = 0; row < ROWS; row += 1) {
+    const wavenumber = row * ROW_STEP;
+    const isBetween = wavenumber >= from && wavenumber <= to;
+    if (isBetween && rows[row] > best.strength) best = { wavenumber, strength: rows[row] };
+  }
+  return best;
+}
+
+try {
+  localStorage.removeItem('chemsim.records');
+  localStorage.removeItem('chemsim.spectrum');
+
+  // ---- the charts of the records: on and off, side by side and in rows, the height
+  {
+    const appWindow = await openApp('mol=h2o&speed=150&seed=7');
+    const page = appWindow.document;
+    const chemsim = appWindow.chemsim;
+    const film = chemsim.film;
+    const $ = (id) => page.getElementById(id);
+    const button = (name) => page.querySelector(`[data-chart-on="${name}"]`);
+    const cell = (name) => page.querySelector(`[data-chart="${name}"]`);
+    const boxOf = (name) => cell(name).getBoundingClientRect();
+    const isOn = (name) => button(name).getAttribute('aria-pressed') === 'true';
+    const fire = (element, type, x, y) => element.dispatchEvent(new appWindow.PointerEvent(type, { clientX: x, clientY: y, pointerId: 1, bubbles: true }));
+
+    // Drags the chart by its name to a point of another chart: across and down are shares
+    // of the width and the height of that one. Answers where the mark of the place stood
+    // just before the chart was let go.
+    function dragChart(name, target, across, down) {
+      const title = cell(name).querySelector('.records-title');
+      const from = title.getBoundingClientRect();
+      const to = boxOf(target);
+      const x = to.left + across * to.width;
+      const y = to.top + down * to.height;
+      fire(title, 'pointerdown', from.left + 4, from.top + 4);
+      fire(title, 'pointermove', x, y);
+      const mark = $('records-drop').hidden ? null : $('records-drop').getBoundingClientRect();
+      fire(title, 'pointerup', x, y);
+      return mark;
+    }
+
+    note('at first the energies are on and the spectrum is off', isOn('energy') && !isOn('spectrum') && !cell('energy').hidden && cell('spectrum').hidden);
+    const widthAlone = boxOf('energy').width;
+    button('spectrum').click();
+    await sleep(100);
+    const sideBySide = boxOf('spectrum').left > boxOf('energy').right - 1 && Math.abs(boxOf('spectrum').top - boxOf('energy').top) < 1;
+    note(`"Spectrum" turns the spectrum on, beside the energies: each has half the width (${widthAlone.toFixed(0)} px -> ${boxOf('energy').width.toFixed(0)} and ${boxOf('spectrum').width.toFixed(0)} px)`,
+      isOn('spectrum') && sideBySide && Math.abs(boxOf('energy').width - boxOf('spectrum').width) < 2 && boxOf('energy').width < widthAlone / 2);
+    note(`before time goes it says what it will show: "${$('spectrum-empty').textContent}"`,
+      $('spectrum-chart').hidden && !$('spectrum-empty').hidden && /once time goes/.test($('spectrum-empty').textContent));
+
+    await runUntil(appWindow, 100);
+    const toGo = $('spectrum-empty').textContent;
+    note(`after ${chemsim.state.md.time} fs the energies are drawn and the spectrum says how long it still takes: "${toGo}"`,
+      !$('md-chart').hidden && $('spectrum-chart').hidden && /fs to go/.test(toGo) && parseFloat(toGo.split(':')[1]) >= SHORTEST_FS - chemsim.state.md.time);
+
+    await runUntil(appWindow, 1600);
+    const full = howFull(film);
+    note(`at 150 fs/s the film has ${(100 * full.share).toFixed(1)} % of the steps of the run, and no two moments further apart than ${full.largestGap} fs`,
+      full.largestGap <= LARGEST_GAP_FS);
+    note('once the run is long enough, the spectrum is drawn', !$('spectrum-chart').hidden && $('spectrum-empty').hidden && $('spectrum-chart').width > 200);
+
+    // the lines of water
+    const rows = strengthOfRows(film);
+    const bend = strongestBetween(rows, 1300, 1900);
+    const stretch = strongestBetween(rows, 3300, 4000);
+    const between = strongestBetween(rows, 2200, 3000);
+    note(`water at 300 K has a line of bending at ${bend.wavenumber.toFixed(0)} cm⁻¹ and one of stretching at ${stretch.wavenumber.toFixed(0)} cm⁻¹ (in a table: 1595, and 3657 with 3756)`,
+      bend.wavenumber > 1450 && bend.wavenumber < 1750 && stretch.wavenumber > 3500 && stretch.wavenumber < 3900);
+    note(`and between them, from 2200 to 3000 cm⁻¹, no more than ${(100 * between.strength / Math.min(bend.strength, stretch.strength)).toFixed(1)} % of the weaker of the two`,
+      between.strength < 0.1 * Math.min(bend.strength, stretch.strength));
+
+    // what is drawn: the line is lighter than the room between the lines
+    const canvas = $('spectrum-chart');
+    const scale = canvas.height / canvas.clientHeight;
+    const plot = { left: 34 * scale, right: canvas.width - 6 * scale, top: 18 * scale, bottom: canvas.height - 14 * scale };
+    const lightnessAt = (wavenumber) => {
+      const x = Math.round((plot.left + plot.right) / 2);
+      const y = Math.round(plot.bottom - (wavenumber / TOP) * (plot.bottom - plot.top));
+      const [red, green, blue] = canvas.getContext('2d').getImageData(x, y, 1, 1).data;
+      return red + green + blue;
+    };
+    note(`on the canvas the line of stretching is lighter (${lightnessAt(stretch.wavenumber)}) than the room at 2600 cm⁻¹ (${lightnessAt(2600)}), which is darker than the page is not`,
+      lightnessAt(stretch.wavenumber) > lightnessAt(2600) + 100 && lightnessAt(2600) >= 24 + 12 + 48);
+
+    // what the chart warns of, and what it says of itself when asked
+    const hasWarning = () => {
+      const strip = canvas.getContext('2d').getImageData(Math.round(plot.left), 0, Math.round(160 * scale), Math.round(plot.top)).data;
+      for (let pixel = 0; pixel < strip.length; pixel += 4) {
+        const isAmber = strip[pixel] > 200 && strip[pixel + 1] > 140 && strip[pixel + 1] < 215 && strip[pixel + 2] < 140;
+        if (isAmber) return true;
+      }
+      return false;
+    };
+    note('with the thermostat on, the chart has a warning over it', hasWarning());
+    $('md-thermo').click();
+    await sleep(200);
+    note('with the thermostat switched off, the warning is gone at once, though time stands', !hasWarning());
+    $('md-thermo').click();
+    await sleep(200);
+    note('and back with the thermostat', hasWarning());
+    const hint = $('spectrum-hint');
+    note('the hint of the spectrum is out of sight at first', hint.hidden && $('spectrum-help').getAttribute('aria-expanded') === 'false');
+    $('spectrum-help').click();
+    const hintBox = hint.getBoundingClientRect();
+    const recordsBox = $('records').getBoundingClientRect();
+    note(`"?" shows it over the records, inside the window (${hintBox.top.toFixed(0)} to ${hintBox.bottom.toFixed(0)} px, the records begin at ${recordsBox.top.toFixed(0)})`,
+      !hint.hidden && $('spectrum-help').getAttribute('aria-expanded') === 'true' && hintBox.bottom <= recordsBox.top && hintBox.top >= $('view').getBoundingClientRect().top && hintBox.right <= appWindow.innerWidth);
+    note('it says what the thermostat does to the lines, and how to take the turning of the molecule away',
+      /Thermostat/.test(hint.textContent) && /blurred/.test(hint.textContent) && /Heat/.test(hint.textContent) && /0 K/.test(hint.textContent));
+    page.dispatchEvent(new appWindow.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    note('Escape closes it', hint.hidden);
+    $('spectrum-help').click();
+    $('view').dispatchEvent(new appWindow.PointerEvent('pointerdown', { clientX: 300, clientY: 200, pointerId: 1, bubbles: true }));
+    $('view').dispatchEvent(new appWindow.PointerEvent('pointerup', { clientX: 300, clientY: 200, pointerId: 1, bubbles: true }));
+    note('and so does a press outside it', hint.hidden);
+
+    // from the first moment to the last, as the energies are
+    const lightnessAcross = (across) => {
+      const x = Math.round(plot.left + across * (plot.right - plot.left));
+      const y = Math.round(plot.bottom - (stretch.wavenumber / TOP) * (plot.bottom - plot.top));
+      const [red, green, blue] = canvas.getContext('2d').getImageData(x, y, 1, 1).data;
+      return red + green + blue;
+    };
+    note(`the line is drawn from the left end of the plot (${lightnessAcross(0.005)}) to the right end (${lightnessAcross(0.995)}): the spectrum has the same stretch of time as the energies`,
+      lightnessAcross(0.005) > 150 && lightnessAcross(0.995) > 150);
+
+    // under the pointer
+    const canvasBox = canvas.getBoundingClientRect();
+    const yOfStretch = canvasBox.top + (plot.bottom - (stretch.wavenumber / TOP) * (plot.bottom - plot.top)) / scale;
+    fire(canvas, 'pointermove', canvasBox.left + canvasBox.width / 2, yOfStretch);
+    const said = $('spectrum-readout').textContent;
+    const saidWavenumber = parseFloat(said);
+    note(`the pointer on that line is told its frequency and its time: "${said}"`,
+      !$('spectrum-readout').hidden && Math.abs(saidWavenumber - stretch.wavenumber) <= ROW_STEP && / fs$| ps$/.test(said));
+    fire(canvas, 'pointerleave', 0, 0);
+    note('and nothing once it has left', $('spectrum-readout').hidden);
+
+    // the scale of the frequencies
+    const LOWEST_ON_LOG = 50;
+    const shareOnLog = (wavenumber) => Math.log(wavenumber / LOWEST_ON_LOG) / Math.log(TOP / LOWEST_ON_LOG);
+    const lightnessOnLog = (wavenumber) => {
+      const x = Math.round((plot.left + plot.right) / 2);
+      const y = Math.round(plot.bottom - shareOnLog(wavenumber) * (plot.bottom - plot.top));
+      const [red, green, blue] = canvas.getContext('2d').getImageData(x, y, 1, 1).data;
+      return red + green + blue;
+    };
+    note('the scale of the frequencies is even at first', $('spectrum-log').getAttribute('aria-pressed') === 'false');
+    $('spectrum-log').click();
+    await sleep(100);
+    note(`"Log" draws them on a logarithmic scale at once: the line of stretching stands ${(100 * shareOnLog(stretch.wavenumber)).toFixed(0)} % up the plot (${lightnessOnLog(stretch.wavenumber)}), over the room at 2600 cm⁻¹ (${lightnessOnLog(2600)})`,
+      $('spectrum-log').getAttribute('aria-pressed') === 'true' && lightnessOnLog(stretch.wavenumber) > lightnessOnLog(2600) + 100);
+    const yOnLog = canvasBox.top + (plot.bottom - shareOnLog(stretch.wavenumber) * (plot.bottom - plot.top)) / scale;
+    fire(canvas, 'pointermove', canvasBox.left + canvasBox.width / 2, yOnLog);
+    note(`and the pointer there is told the same frequency: "${$('spectrum-readout').textContent}"`,
+      Math.abs(parseFloat($('spectrum-readout').textContent) - stretch.wavenumber) <= ROW_STEP);
+    fire(canvas, 'pointerleave', 0, 0);
+    note('the browser remembers the scale', JSON.parse(localStorage.getItem('chemsim.spectrum')).scale === 'log');
+    $('spectrum-log').click();
+    await sleep(100);
+    note('pressed again, the scale is even again', $('spectrum-log').getAttribute('aria-pressed') === 'false' && lightnessAt(stretch.wavenumber) > lightnessAt(2600) + 100);
+
+    // the length of a window
+    const windowChoice = $('spectrum-window');
+    note(`a window is 512 fs long at first, of ${[...windowChoice.options].map((option) => option.textContent).join(', ')}`,
+      windowChoice.value === '512' && windowChoice.options.length === 5);
+    windowChoice.value = '1024';
+    windowChoice.dispatchEvent(new appWindow.Event('change'));
+    await sleep(200);
+    const longer = measuresOf(1024);
+    const finerPicture = createSpectrum().picture(momentsOf(film), 1024);
+    const finerRows = new Float64Array(longer.rows);
+    for (const column of finerPicture.columns) {
+      for (let row = 0; row < longer.rows; row += 1) {
+        finerRows[row] += column.strengths[row];
+      }
+    }
+    let finerStretch = 0;
+    for (let row = Math.ceil(3300 / longer.rowStep); row * longer.rowStep <= 4000; row += 1) {
+      if (finerRows[row] > finerRows[finerStretch]) finerStretch = row;
+    }
+    const finerWavenumber = finerStretch * longer.rowStep;
+    note(`with a window of 1024 fs the spectrum is drawn anew at once, the line of stretching at ${finerWavenumber.toFixed(0)} cm⁻¹ (${lightnessAt(finerWavenumber)}) over the room at 2600 cm⁻¹ (${lightnessAt(2600)})`,
+      !canvas.hidden && Math.abs(finerWavenumber - stretch.wavenumber) <= ROW_STEP && lightnessAt(finerWavenumber) > lightnessAt(2600) + 100);
+    windowChoice.value = '4096';
+    windowChoice.dispatchEvent(new appWindow.Event('change'));
+    await sleep(200);
+    note(`a window of 4096 fs takes more of the run than there is, and the chart says so: "${$('spectrum-empty').textContent}"`,
+      canvas.hidden && /2048 fs of the run/.test($('spectrum-empty').textContent));
+    note('the browser remembers the length', JSON.parse(localStorage.getItem('chemsim.spectrum')).windowFs === 4096);
+    windowChoice.value = '512';
+    windowChoice.dispatchEvent(new appWindow.Event('change'));
+    await sleep(200);
+    note('back at 512 fs the spectrum is as it was', !canvas.hidden && lightnessAt(stretch.wavenumber) > lightnessAt(2600) + 100);
+
+    // a chart dragged to a side of another one
+    const mark = dragChart('spectrum', 'energy', 0.5, 0.9);
+    await sleep(100);
+    const energyRow = cell('energy').parentElement.getBoundingClientRect();
+    note('while the spectrum is dragged to the bottom of the energies, the lower half of their row is marked',
+      mark !== null && Math.abs(mark.top - (energyRow.top + energyRow.height / 2)) < 60 && mark.width > 0.9 * widthAlone);
+    const isBelow = boxOf('spectrum').top > boxOf('energy').bottom - 1 && Math.abs(boxOf('spectrum').width - widthAlone) < 2 && Math.abs(boxOf('energy').width - widthAlone) < 2;
+    note(`let go there, it has a row of its own under them, both as wide as the records (${boxOf('energy').height.toFixed(0)} and ${boxOf('spectrum').height.toFixed(0)} px high)`,
+      isBelow && Math.abs(boxOf('energy').height - boxOf('spectrum').height) < 2);
+    await sleep(100);
+    note('and both are drawn again at their new size', $('md-chart').width === Math.round($('md-chart').clientWidth * scale) && canvas.width === Math.round(canvas.clientWidth * scale));
+    dragChart('spectrum', 'energy', 0.05, 0.5);
+    await sleep(100);
+    note('dragged to the left edge of the energies, it stands at their left in one row',
+      boxOf('spectrum').right < boxOf('energy').left + 1 && Math.abs(boxOf('spectrum').top - boxOf('energy').top) < 1);
+    dragChart('energy', 'spectrum', 0.5, 0.1);
+    await sleep(100);
+    note('the energies dragged to the top of the spectrum get the row above it', boxOf('energy').bottom < boxOf('spectrum').top + 1);
+    const before = JSON.stringify([boxOf('energy').top, boxOf('spectrum').top]);
+    dragChart('energy', 'energy', 0.5, 0.5);
+    note('a chart let go on itself stays where it is', JSON.stringify([boxOf('energy').top, boxOf('spectrum').top]) === before && $('records-drop').hidden);
+
+    // the height
+    const grip = $('records-grip');
+    const gripBox = grip.getBoundingClientRect();
+    const heightBefore = $('records-body').clientHeight;
+    const sceneBefore = $('view').clientHeight;
+    fire(grip, 'pointerdown', gripBox.left + 100, gripBox.top + 4);
+    fire(grip, 'pointermove', gripBox.left + 100, gripBox.top + 4 - 150);
+    fire(grip, 'pointerup', gripBox.left + 100, gripBox.top + 4 - 150);
+    await sleep(200);
+    note(`the upper edge of the records dragged 150 px up makes the charts that much higher (${heightBefore} -> ${$('records-body').clientHeight} px) and the scene lower (${sceneBefore} -> ${$('view').clientHeight} px)`,
+      $('records-body').clientHeight === heightBefore + 150 && $('view').clientHeight === sceneBefore - 150);
+    note('and the charts are drawn at that height', canvas.height === Math.round(canvas.clientHeight * scale) && canvas.clientHeight > 100);
+    fire(grip, 'pointerdown', gripBox.left + 100, gripBox.top + 4 - 150);
+    fire(grip, 'pointermove', gripBox.left + 100, gripBox.top + 4 - 150 - 2000);
+    fire(grip, 'pointerup', gripBox.left + 100, gripBox.top + 4 - 150 - 2000);
+    await sleep(200);
+    note(`dragged far beyond the window, it stops where the scene keeps 200 px (${$('view').clientHeight} px)`, $('view').clientHeight === 200);
+    grip.dispatchEvent(new appWindow.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    await sleep(100);
+    note(`the arrow keys move it by 16 px (the scene has ${$('view').clientHeight} px)`, $('view').clientHeight === 216);
+    fire(grip, 'pointerdown', gripBox.left + 100, 300);
+    fire(grip, 'pointermove', gripBox.left + 100, 300 + 2000);
+    fire(grip, 'pointerup', gripBox.left + 100, 300 + 2000);
+    await sleep(100);
+    note(`and dragged far down, the charts keep 64 px (${$('records-body').clientHeight} px)`, $('records-body').clientHeight === 64);
+    grip.dispatchEvent(new appWindow.KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }));
+    grip.dispatchEvent(new appWindow.KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }));
+    grip.dispatchEvent(new appWindow.KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }));
+    await sleep(100);
+
+    // folded
+    $('records-toggle').click();
+    await sleep(100);
+    note('folded, the records are their heading alone, and cannot be made higher', $('records-body').hidden && appWindow.getComputedStyle(grip).display === 'none');
+    $('records-toggle').click();
+    await sleep(100);
+    note('unfolded, the charts are drawn again', !$('records-body').hidden && !canvas.hidden && canvas.height === Math.round(canvas.clientHeight * scale));
+
+    // off
+    button('energy').click();
+    await sleep(100);
+    note('with the energies off the spectrum has the records to itself', !isOn('energy') && cell('energy').hidden && Math.abs(boxOf('spectrum').height - $('records-body').clientHeight) < 1);
+    button('spectrum').click();
+    note(`with both off the records say so: "${$('records-none').textContent}"`, !$('records-none').hidden && cell('spectrum').hidden);
+    button('spectrum').click();
+    button('energy').click();
+    await sleep(100);
+    note('turned on again, a chart comes to the right end of the last row', !$('md-chart').hidden && boxOf('energy').left > boxOf('spectrum').right - 1 && $('records-none').hidden);
+    dragChart('spectrum', 'energy', 0.5, 0.9);
+    await report('spectrum.png', chemsim.snapshot());
+  }
+
+  // ---- the browser remembers the arrangement and the height
+  {
+    const appWindow = await openApp('mol=h2o&speed=0&seed=7');
+    const page = appWindow.document;
+    const chemsim = appWindow.chemsim;
+    const $ = (id) => page.getElementById(id);
+    const cell = (name) => page.querySelector(`[data-chart="${name}"]`);
+    const boxOf = (name) => cell(name).getBoundingClientRect();
+    note(`the page opened again has the charts as they were left: the spectrum under the energies, ${$('records-body').clientHeight} px high`,
+      !cell('spectrum').hidden && boxOf('spectrum').top > boxOf('energy').bottom - 1 && $('records-body').clientHeight === 64 + 3 * 16);
+
+    // ---- a run too fast for a spectrum
+    await runUntil(appWindow, 1500);
+    const full = howFull(chemsim.film);
+    note(`at full speed the film has ${(100 * full.share).toFixed(1)} % of the steps, with moments up to ${full.largestGap} fs apart`);
+    const said = $('spectrum-empty').textContent;
+    const isTooFast = full.largestGap > LARGEST_GAP_FS;
+    note(isTooFast ? `and the spectrum says why it has no picture: "${said}"` : 'which is every step it needs: this machine is slow enough for a spectrum at full speed',
+      isTooFast ? $('spectrum-chart').hidden && /too fast/.test(said) : !$('spectrum-chart').hidden);
+    note('the energies are drawn all the same', !$('md-chart').hidden);
+    $('md-reset').click();
+    await until(() => chemsim.state.md && chemsim.state.md.steps === 0 && chemsim.film.count() === 1);
+    await sleep(200);
+    note('"Reset" takes both charts back to what they say before time goes',
+      $('md-chart').hidden && $('spectrum-chart').hidden && /once time goes/.test($('spectrum-empty').textContent) && /once time goes/.test($('energy-empty').textContent));
+  }
+
+  // ---- how many of the steps the film has, by the speed: what a spectrum can be had at
+  for (const molecule of ['h2o', 'c2h5oh', 'c6h6']) {
+    const told = [];
+    for (const speed of [30, 150, 500, 2000, 0]) {
+      const appWindow = await openApp(`mol=${molecule}&speed=${speed}&seed=7`);
+      const startedAt = performance.now();
+      await runUntil(appWindow, speed === 30 ? 150 : 400);
+      const seconds = (performance.now() - startedAt - 300) / 1000;
+      const full = howFull(appWindow.chemsim.film);
+      const reached = appWindow.chemsim.state.md.time / seconds;
+      const word = speed === 0 ? 'max' : `${speed} fs/s`;
+      const fits = full.largestGap <= LARGEST_GAP_FS ? 'spectrum' : 'no spectrum';
+      told.push(`${word}: ${(100 * full.share).toFixed(0)} % of the steps, gaps up to ${full.largestGap} fs, goes at ${reached.toFixed(0)} fs/s (${fits})`);
+    }
+    note(`${molecule}: ${told.join('; ')}`);
+  }
+
+  localStorage.removeItem('chemsim.records');
+  localStorage.removeItem('chemsim.spectrum');
+} catch (error) {
+  out.ok = false;
+  out.error = String(error.stack || error);
+}
+await report('done.json', JSON.stringify(out, null, 1));
+</script>

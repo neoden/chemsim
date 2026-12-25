@@ -1,6 +1,6 @@
 // The frame of the page: the parts that would stand the same around any world. The panels
-// that open under the buttons of the top bar, the left panel with its tabs, the records
-// under the scene and how they fold. Nothing here knows what is in the world.
+// that open under the buttons of the top bar and the left panel with its tabs. Nothing
+// here knows what is in the world. (The records under the scene are in ui/records.js.)
 
 // How far under its button a panel opens, and how close to the edge of the window it may
 // come, px.
@@ -129,16 +129,6 @@ function createLeftPanel(panel, toggleButton, changed) {
   };
 }
 
-// The records under the scene fold to their heading alone, to give the scene the room.
-function createRecords(section, body, toggleButton) {
-  toggleButton.addEventListener('click', () => {
-    const isFolded = !body.hidden;
-    body.hidden = isFolded;
-    section.classList.toggle('folded', isFolded);
-    toggleButton.setAttribute('aria-expanded', String(!isFolded));
-  });
-}
-
 // popoverChanged(): a panel of the top bar has opened or closed. leftChanged(): the left
 // panel was opened or closed, or shows another tab.
 // Returns popovers (add, close, isOpen) and left (open(tab), shows(tab)).
@@ -146,6 +136,5 @@ export function createFrame({ popoverChanged, leftChanged }) {
   const $ = (id) => document.getElementById(id);
   const popovers = createPopovers($('top'), popoverChanged);
   const left = createLeftPanel($('left'), $('left-toggle'), leftChanged);
-  createRecords($('records'), $('records-body'), $('records-toggle'));
   return { popovers, left };
 }

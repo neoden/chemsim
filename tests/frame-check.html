@@ -57,7 +57,7 @@ try {
     note(`and the settings of the run in a word each: "${$('chip-temperature').textContent}", "${$('chip-speed').textContent}"`,
       $('chip-temperature').textContent === '300 K' && $('chip-speed').textContent === '30 fs/s');
     note('the film strip has no moment to show yet, and the records say what will be drawn',
-      page.querySelector('.film-cursor-text').hidden && $('md-chart').hidden && !$('records-empty').hidden);
+      page.querySelector('.film-cursor-text').hidden && $('md-chart').hidden && !$('energy-empty').hidden);
     note('the page says in its text that it has an API for agents',
       /window\.chemsim\.help\(\)/.test(page.body.innerText));
 
@@ -154,7 +154,7 @@ try {
     note(`the film strip is filled to its end, where the moment stands ("${cursorText.textContent}"), with ${marks.length} marks of time before it (${marks.map((mark) => mark.textContent).join(', ')})`,
       cursorText.textContent === `${timeText(time)} · now` && cursorText.classList.contains('at-the-end') && page.querySelector('.film-played').style.width === '100%'
       && marks.length >= 1 && marks.length <= 4 && marksInOrder);
-    note('the energies are drawn under the scene', !$('md-chart').hidden && $('md-chart').width > 300 && $('records-empty').hidden);
+    note('the energies are drawn under the scene', !$('md-chart').hidden && $('md-chart').width > 300 && $('energy-empty').hidden);
     note(`in a run the circle of the wall is drawn (${ringRadius(page).toFixed(0)} px)`, ringRadius(page) > 50);
     $('wall-ring-on').click();
     await sleep(100);

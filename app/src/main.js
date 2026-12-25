@@ -22,6 +22,8 @@ import { atTheGap } from './levels-layout.js';
 import { createInfo } from './ui/info.js';
 import { createLayers } from './ui/layers.js';
 import { createFrame } from './ui/frame.js';
+import { createRecords } from './ui/records.js';
+import { createCharts } from './ui/charts.js';
 import { createFilm } from './film.js';
 import { createFilmStrip } from './ui/film-strip.js';
 import { createJournal, authorOf, PERSON, AGENT, PAGE } from './journal.js';
@@ -1460,9 +1462,9 @@ function backToZeroInTheJournal() {
   closeNote();
 }
 
-// The plot of the energies is drawn from the film: of the moments since the atoms of the
-// world last changed (the energy of other atoms is another energy), with a line at the
-// moment that is looked at.
+// The charts of the records are drawn from the film: of the moments since the atoms of the
+// world last changed (the energy of other atoms is another energy, and their vibrations
+// other vibrations), with a line at the moment that is looked at.
 //   from    the number of the first of those moments
 //   atoms   the atoms the world has had since, as text, to tell a change by
 //   head    the head of the last moment that was looked into
@@ -1481,8 +1483,8 @@ function findWhatToPlot(number) {
 
 function drawChart() {
   if (!state.md) return;
-  const energies = { from: plotted.from, to: film.count(), at: film.moment };
-  dynamics.chart(energies, past ? past.moment.time : null);
+  const moments = { from: plotted.from, to: film.count(), at: film.moment };
+  charts.draw(moments, past ? past.moment.time : null);
 }
 const selectOrbital = (m) => setView({ orbital: m });
 
@@ -1795,6 +1797,9 @@ engine.onFilm = (message) => takeFilm(message);
 const TITLE_OF_START = $('md-run').title;
 const refreshMd = () => {
   dynamics.refresh();
+  // The charts say what the settings of the run mean for them: drawn again with these.
+  if (!state.md) charts.clear();
+  drawChart();
   if (past) $('md-reset').disabled = true; // the world changes only at now
   // While the page looks back the start button is the film's: it plays it and stops it.
   const start = $('md-run');
@@ -1823,6 +1828,10 @@ const layout = createFrame({
     askPicturesForWhatIsShown();
   },
 });
+// The records under the scene: the frame of the charts, and the charts in it. They are
+// drawn again when one comes into sight or their sizes change.
+const records = createRecords({ scene: $('view'), changed: () => drawChart() });
+const charts = createCharts({ records, state });
 layout.popovers.add('scene', $('scene-open'), $('scene-popover'));
 layout.popovers.add('layers', $('layers-open'), $('layers-popover'));
 layout.popovers.add('run-settings', $('run-settings-open'), $('run-settings'), [$('chip-temperature'), $('chip-speed')]);

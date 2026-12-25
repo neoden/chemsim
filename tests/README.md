@@ -14,6 +14,8 @@ node tests/methods.test.mjs        # a scenario put on another method: the calcu
 node tests/levels-layout.test.mjs  # the diagram of levels: where a line stands, the window, the columns, what is kept still while the nuclei move
 node tests/film.test.mjs           # the film: the moments in their order, the last ten picoseconds of a long run kept
 node tests/chart.test.mjs          # the plot of the energies: a long run is drawn whole, a short event in it is not lost
+node tests/spectrum.test.mjs       # the spectrum of the vibrations: a vibration at its frequency, weighed by the mass, flying left out, too few moments, what is kept
+node tests/records-layout.test.mjs # how the charts of the records are arranged: shown, hidden, put at a side of another, read back from the storage
 node tests/journal.test.mjs        # the journal of the page: the words of a row, what is one row, the order, the counts, the label of a mark
 node tests/actions.test.mjs        # what can be done with what is selected: how the engine's description of an action is read, what is offered, the form and the action written from it; the names of the pieces
 ```
@@ -29,7 +31,8 @@ node tests/run-browser.mjs render-check.html       # grid-sampled frames against
 node tests/run-browser.mjs cut-check.html          # the cut: field accuracy on flat cuts through atoms, the cut of the view and its controls
 node tests/run-browser.mjs esp-check.html          # potential: shader against CPU, colours, both scales, equipotentials
 node tests/run-browser.mjs gxtb-check.html         # the method: chosen in the settings, the world begun again on another with its actions ahead, the two spins of a radical on g-xTB, a saved experiment
-node tests/run-browser.mjs frame-check.html        # the frame: the top bar, the film strip, the left panel and its tabs, the panels of the top bar, the layers, the tools of the scene, the records
+node tests/run-browser.mjs frame-check.html        # the frame: the top bar, the film strip, the left panel and its tabs, the panels of the top bar, the layers, the tools of the scene, the records folding
+node tests/run-browser.mjs spectrum-check.html     # the charts of the records: on and off, side by side and in rows, the height, what the browser remembers; the spectrum of water, a run too fast for one, how many steps the film has at each speed
 node tests/run-browser.mjs film-check.html         # the film: every step kept, a past moment with its own numbers, the world changes only at now, an agent's run goes on meanwhile, back to now
 node tests/run-browser.mjs selection-check.html    # the selection: an atom, two atoms, a piece, in the scene and in the tree of the world; the Selected block now and in the past; the layers at the atoms; bond orders only while shown
 node tests/run-browser.mjs levels-check.html       # the diagram of levels: heights, colours by the selection, the shape of a line by the pair, the block of the level drawn against the engine's own answer, a run, a past moment, many levels, zoom

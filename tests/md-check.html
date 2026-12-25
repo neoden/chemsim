@@ -161,7 +161,7 @@ try {
       !!s.md && s.md.steps === 0 && s.md.time === 0 && !s.md.running && d.getElementById('scene-state').textContent.startsWith('not started'));
     note('the picture of the scene is computed once: the first frame of the world brings no second one', s.result === pictureAtStart && s.frames === 1);
     note('until time goes the wall is not drawn and the records are empty',
-      Number(d.querySelector('#wall-ring circle').getAttribute('r')) === 0 && d.getElementById('md-chart').hidden && !d.getElementById('records-empty').hidden);
+      Number(d.querySelector('#wall-ring circle').getAttribute('r')) === 0 && d.getElementById('md-chart').hidden && !d.getElementById('energy-empty').hidden);
 
     // A temperature set before time goes is the temperature the run starts at: the same
     // velocities as when the page is opened with that temperature.

@@ -1,10 +1,8 @@
 // The controls of the dynamics. In the top bar: start or pause, a step, reset, and the
 // thermostat's temperature and the speed said in a word each. In the panel of the settings of
 // the run: the temperature, the speed, the time step, coupling, electronic temperature, the
-// solvent, the wall, the unpaired electrons. Under the scene: the plot of the energies. It
-// shows the run and its settings and hands what the person changes to the page, which knows
-// what that means for the run.
-import { drawEnergy } from '../chart.js';
+// solvent, the wall, the unpaired electrons. It shows the run and its settings and hands
+// what the person changes to the page, which knows what that means for the run.
 import { BOHR_ANGSTROM } from '../../engine/src/units.js';
 import { SOLVENTS, mediumLabel } from '../solvents.js';
 import { METHODS, methodNamed } from '../methods.js';
@@ -16,9 +14,7 @@ const sliderFromSpeed = (fs) => (fs <= 0 ? 100 : Math.round(100 * Math.log10(fs 
 // controls do: toggle() (start or pause), step(), reset(), set(key, value) for a setting of
 // state.settings, wall(on), wallRadius(angstrom), unpaired(n), wallRadiusNow() (bohr, for the
 // field).
-// refresh() after the run or its settings change; chart(energies, lookedAt) with every frame,
-// and when the moment that is looked at changes (energies: the moments to plot, as chart.js
-// takes them; lookedAt: the time of the moment looked at, fs, or null for now).
+// refresh() after the run or its settings change.
 export function createDynamicsPanel({ state, run }) {
   const $ = (id) => document.getElementById(id);
   // the media a scene can be in: vacuum first, then the solvents
@@ -33,12 +29,6 @@ export function createDynamicsPanel({ state, run }) {
     option.title = method.about;
     $('md-method').add(option);
   }
-  // The plot of the energies is there once time has gone; until then a line says so.
-  function showChart(isThere) {
-    $('md-chart').hidden = !isThere;
-    $('records-empty').hidden = isThere;
-  }
-
   function refresh() {
     const st = state.settings, md = state.md;
     const isRunning = Boolean(md?.running);
@@ -46,7 +36,6 @@ export function createDynamicsPanel({ state, run }) {
     $('md-run').setAttribute('aria-label', isRunning ? 'Pause' : 'Start');
     $('md-run').setAttribute('aria-pressed', String(isRunning));
     $('md-reset').disabled = !md;
-    if (!md) showChart(false);
     $('chip-temperature').textContent = st.thermostat ? `${st.temperature} K` : 'no thermostat';
     $('chip-speed').textContent = st.speed > 0 ? `${st.speed} fs/s` : 'max';
     $('md-temp').value = st.temperature;
@@ -108,12 +97,5 @@ export function createDynamicsPanel({ state, run }) {
   });
   $('unpaired').addEventListener('change', (e) => run.unpaired(+e.target.value));
 
-  return {
-    refresh,
-    chart(energies, lookedAt = null) {
-      const hasGone = energies.to - energies.from > 1;
-      showChart(hasGone);
-      if (hasGone) drawEnergy($('md-chart'), energies, lookedAt);
-    },
-  };
+  return { refresh };
 }
