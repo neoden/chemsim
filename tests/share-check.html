@@ -1,0 +1,323 @@
+<!doctype html><meta charset="utf-8"><title>share check</title>
+<style>body{margin:0;background:#222}iframe{border:0;display:block}</style>
+<iframe id="app" width="1100" height="720"></iframe>
+<script type="module">
+// Shared links: the world as a link of each of the three kinds, what each link holds, and
+// the world each opens to. A 'view': the atoms where they stood, looked at the same way, at
+// time zero. A 'moment': the world as it stood, going on the same way. An 'experiment': the
+// run done again to the same end. A link pasted into the page that is open; a link that was
+// cut short; the link of a moment of the past; the panel and its button.
+import { scenarioOfFragment, sharedKindOf, packed } from '/app/src/share.js';
+
+const report = (name, body) => fetch('/__report/' + name, { method: 'POST', body });
+const appFrame = document.getElementById('app');
+const out = { ok: true, checks: [] };
+// true: every line is reported as it is written, to see where a check stands still.
+const DEBUG = false;
+
+function note(text, good) {
+  out.checks.push(`${good ? 'ok   ' : 'WRONG'} ${text}`);
+  if (DEBUG) report('log.txt', `[${(performance.now() / 1000).toFixed(1)} s] ${out.checks.at(-1).slice(0, 260)}`);
+  if (!good) out.ok = false;
+}
+
+const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+
+async function until(condition, milliseconds = 30000) {
+  const startedAt = performance.now();
+  while (!condition()) {
+    if (performance.now() - startedAt > milliseconds) return false;
+    await sleep(20);
+  }
+  return true;
+}
+
+// Opens the page. fragment: what its address has after "#", with the "#".
+async function openApp(query, fragment = '') {
+  // (an address that differs only after "#" does not load the page again)
+  appFrame.src = 'about:blank';
+  await sleep(50);
+  const loaded = new Promise((resolve) => appFrame.addEventListener('load', resolve, { once: true }));
+  appFrame.src = `/app/index.html?wobble=0&${query}${fragment}`;
+  await loaded;
+  const appWindow = appFrame.contentWindow;
+  while (!appWindow.chemsim) await sleep(20);
+  await appWindow.chemsim.ready;
+  return appWindow;
+}
+
+const femtoseconds = (amount) => ({ unit: 'fs', amount });
+const kelvin = (amount) => ({ unit: 'K', amount });
+const plain = (value) => JSON.parse(JSON.stringify(value));
+const BOHR_ANGSTROM = 0.529177210903;
+
+// What a check looks at in a page that is open.
+function handsOn(appWindow) {
+  const page = appWindow.document;
+  const chemsim = appWindow.chemsim;
+  const state = chemsim.state;
+  const $ = (id) => page.getElementById(id);
+  return {
+    appWindow, page, chemsim, state, $,
+    journal: chemsim.pageJournal,
+    film: chemsim.film,
+    statusSaid: () => $('status').textContent,
+    title: () => $('scene-title').textContent,
+    notes: () => chemsim.pageJournal.entries().filter((entry) => entry.kind === 'note'),
+    rows: () => chemsim.pageJournal.entries().map((entry) => `${entry.time.toFixed(1)} ${entry.kind} ${entry.by ?? ''}`.trim()),
+    // The world as the engine has it: where every atom is, how fast, and its energy.
+    async worldNow() {
+      const frame = plain(await chemsim.frame());
+      const energy = plain(await chemsim.query({ ask: { query: 'energy' } })).answer;
+      return { time: frame.at.time.amount, step: frame.at.step, ids: frame.atoms?.map((atom) => atom.id), positions: frame.positions.amount.flat(), total: energy.total.amount, kinetic: energy.kinetic?.amount };
+    },
+    standsAt: (time) => until(() => !state.md.running && state.md.time === time && state.md.steps > 0, 60000),
+  };
+}
+
+function farthestApart(first, second) {
+  let most = 0;
+  first.forEach((value, place) => {
+    most = Math.max(most, Math.abs(value - second[place]));
+  });
+  return most;
+}
+
+try {
+  const first = handsOn(await openApp('mol=bh3&second=nh3&seed=7&speed=0'));
+  first.page.querySelector('#agent-pace [data-v="fast"]').click();
+  const shareButton = first.$('share-open');
+  note(`"Share" stands by "Save" in the top bar: "${shareButton.getAttribute('aria-label')}"`,
+    shareButton.getAttribute('aria-label') === 'Share' && !shareButton.disabled && shareButton.previousElementSibling.id === 'save-open');
+
+  // ---- a run with things done in it, looked at in a way of its own
+  await first.chemsim.doAction({ action: 'push', what: { fragment_of: 'N1' }, toward: { fragment_of: 'B1' }, energy: { unit: 'kcal_mol', amount: 5 } });
+  first.chemsim.names.rename(['B1', 'H1', 'H2', 'H3'], 'acid');
+  await first.chemsim.run({ for: femtoseconds(60) }, { wait_s: 120 });
+  await first.standsAt(60);
+  await first.chemsim.act({ do: { action: 'thermalize', what: { fragment_of: 'B1' }, temperature: kelvin(900), seed: 3 } });
+  await first.chemsim.note('Heated here, by the agent.');
+  await first.chemsim.run({ for: femtoseconds(60) }, { wait_s: 120 });
+  await first.standsAt(120);
+  await sleep(200);
+  const levelLookedAt = first.chemsim.pageView.orbital - 1;
+  first.chemsim.selectOrbital(levelLookedAt);
+  first.chemsim.setSelection({ pieceOf: 'B1' });
+  first.$('names').click();
+  Object.assign(first.chemsim.pageView.camera, { yaw: 1.1, pitch: -0.4, distance: 23 });
+  first.chemsim.snapshot();
+  await sleep(150);
+  const at120 = await first.worldNow();
+
+  // ---- the panel
+  first.$('share-open').click();
+  await until(() => first.$('share-length-experiment').textContent !== '', 5000);
+  const lengthShown = (kind) => first.$(`share-length-${kind}`).textContent;
+  const chosenInThePanel = () => first.page.querySelector('input[name="shared"]:checked').value;
+  note(`the panel opens with the three, each with the length of its link: View ${lengthShown('view')}, Moment ${lengthShown('moment')}, Experiment ${lengthShown('experiment')}`,
+    !first.$('share-popover').hidden && ['view', 'moment', 'experiment'].every((kind) => /^\d+(\.\d)?k?$/.test(lengthShown(kind))));
+  note(`"View" is chosen, and the panel says what it carries: "${first.$('share-about').textContent.slice(0, 50)}…"; "${first.$('share-said').textContent.slice(0, 40)}…"`,
+    chosenInThePanel() === 'view' && /new world of these atoms at time zero/.test(first.$('share-about').textContent) && /nothing is uploaded/.test(first.$('share-said').textContent));
+  first.page.querySelector('input[name="shared"][value="experiment"]').click();
+  note(`another choice says its own: "${first.$('share-about').textContent.slice(0, 60)}…"`, /its run goes the same way again/.test(first.$('share-about').textContent));
+  first.$('share-copy').click();
+  await until(() => /Copied|copy it from there/.test(first.$('share-said').textContent), 5000);
+  const copiedSaid = first.$('share-said').textContent;
+  const shownToCopy = first.$('share-link').hidden ? null : first.$('share-link').value;
+  note(`"Copy link": "${copiedSaid}"${shownToCopy ? `, the link stands in the field (${shownToCopy.length} characters)` : ''}`,
+    /^Copied: a link of [\d.]+k? characters\.$/.test(copiedSaid) || (shownToCopy !== null && shownToCopy.includes('/app/index.html#s=')));
+  first.$('share-open').click();
+  note('the button closes the panel', first.$('share-popover').hidden);
+
+  // ---- what each link holds
+  const links = {};
+  const held = {};
+  for (const kind of ['view', 'moment', 'experiment']) {
+    links[kind] = (await first.chemsim.linkToShare(kind)).link;
+    held[kind] = await scenarioOfFragment(new URL(links[kind]).hash);
+  }
+  const fragmentOf = (kind) => new URL(links[kind]).hash;
+  note(`a link is the address of the page with the world after "#": ${links.view.slice(0, 50)}…`,
+    Object.values(links).every((link) => link.startsWith(`${location.origin}/app/index.html#s=`) && /^[A-Za-z0-9_-]+$/.test(link.split('#s=')[1])));
+  note(`the links are ${links.view.length}, ${links.moment.length} and ${links.experiment.length} characters long: a view is the shortest`,
+    links.view.length < links.moment.length && links.view.length < links.experiment.length);
+  note(`each says which it is: ${Object.values(held).map((scenario) => sharedKindOf(scenario)).join(', ')}`,
+    ['view', 'moment', 'experiment'].every((kind) => sharedKindOf(held[kind]) === kind));
+
+  const built = held.view.setup;
+  const digitsAfterThePoint = (number) => (String(number).split('.')[1] ?? '').length;
+  const mostDigits = Math.max(...built[0].positions.amount.flat().map(digitsAfterThePoint));
+  note(`a view builds its world of the atoms where they stand, in ${built[0].positions.unit} to ${mostDigits} digits, and warms it from a seed: ${built.map((action) => action.action).join(', ')} at ${built[1].temperature.amount} K`,
+    built.length === 2 && built[0].action === 'add_atoms' && built[0].positions.unit === 'A' && mostDigits <= 4 && built[0].atoms.length === 8
+    && built[1].action === 'thermalize' && built[1].temperature.amount === 300 && Number.isInteger(built[1].seed));
+  note('and has no velocities and nothing of the run in it', !held.view.world && !held.view.replay && !JSON.stringify(held.view).includes('velocities'));
+  const world = held.moment.world;
+  note(`a moment has the world as it stands at ${world.time.amount} fs, step ${world.step}, with the velocity of every atom, and nothing of the run`,
+    world.time.amount === 120 && world.step === 240 && world.velocities.amount.length === 8 && world.velocities.amount.flat().some((value) => value !== 0)
+    && JSON.stringify(world.positions.amount.flat()) === JSON.stringify(at120.positions) && !held.moment.replay && !held.moment.setup);
+  const replay = held.experiment.replay;
+  note(`an experiment has the journal: ${replay.length} actions, the last at ${replay.at(-1).at.amount} fs by "${replay.at(-1).by}", ending at ${held.experiment.events[0].when.elapsed.amount} fs, and ${held.experiment.meta.page.notes.length} note`,
+    replay.some((entry) => entry.asked?.action === 'push') && replay.at(-1).at.amount === 60 && replay.at(-1).by === 'ai'
+    && held.experiment.events[0].when.elapsed.amount === 120 && held.experiment.meta.page.notes.length === 1);
+  const partOfEach = Object.values(held).map((scenario) => scenario.meta.page);
+  note(`all three carry the name, the names of the pieces and how the world was looked at: camera at ${partOfEach[0].view.camera.distance}, level ${partOfEach[0].view.orbital}`,
+    partOfEach.every((part) => part.name === 'BH₃ + NH₃' && part.names.some((one) => one.label === 'acid')
+      && part.view.camera.distance === 23 && part.view.camera.yaw === 1.1 && part.view.orbital === levelLookedAt && part.view.selection.pieceOf === 'B1' && part.view.names === false));
+
+  // ---- the link of a moment of the past
+  first.chemsim.lookAt(first.film.nearest(30));
+  await until(() => first.chemsim.past()?.drawn, 10000);
+  const pastMoment = first.chemsim.past().moment;
+  const ofThePast = await first.chemsim.linkToShare('view');
+  const heldOfThePast = await scenarioOfFragment(new URL(ofThePast.link).hash);
+  const writtenOfThePast = heldOfThePast.setup[0].positions.amount.flat();
+  const stoodInThePast = Array.from(pastMoment.positions).map((bohr) => bohr * BOHR_ANGSTROM);
+  note(`looking back at ${pastMoment.time} fs, a view is of the atoms of that moment: ${farthestApart(writtenOfThePast, stoodInThePast).toExponential(1)} Å from where they stood then`,
+    farthestApart(writtenOfThePast, stoodInThePast) <= 0.5001e-4 && farthestApart(writtenOfThePast, at120.positions.map((bohr) => bohr * BOHR_ANGSTROM)) > 0.01);
+  const momentOfThePast = await first.chemsim.linkToShare('moment');
+  note(`a moment cannot be shared from the past: "${momentOfThePast.error}"`, /go back to now/.test(momentOfThePast.error ?? ''));
+  first.$('share-open').click();
+  await until(() => lengthShown('experiment') !== '' && first.page.querySelector('input[name="shared"][value="moment"]').disabled, 5000);
+  note(`the panel has "Moment" switched off meanwhile, and chooses another: "${chosenInThePanel()}"`,
+    first.page.querySelector('input[name="shared"][value="moment"]').disabled && lengthShown('moment') === '' && chosenInThePanel() !== 'moment' && !first.$('share-copy').disabled);
+  first.$('share-open').click();
+  first.chemsim.backToNow();
+  await until(() => first.chemsim.past() === null, 5000);
+
+  // ---- the first world goes on, for the moment to be compared with
+  await first.chemsim.run({ for: femtoseconds(40) }, { wait_s: 120 });
+  await first.standsAt(160);
+  const at160 = await first.worldNow();
+
+  // What every opened link is looked at for: the world is looked at as it was shared.
+  const looksAsShared = (opened) => {
+    const view = opened.chemsim.pageView;
+    return view.camera.distance === 23 && view.camera.yaw === 1.1 && view.camera.pitch === -0.4
+      && view.orbital === levelLookedAt && view.selection?.pieceOf === 'B1' && view.names === false;
+  };
+  const acidIsNamed = (opened) => opened.chemsim.names.of([{ atoms: ['B1', 'H1', 'H2', 'H3'], elements: ['B', 'H', 'H', 'H'] }])[0].short === 'acid';
+
+  // ---- a view opened
+  {
+    const opened = handsOn(await openApp('speed=0', fragmentOf('view')));
+    await until(() => opened.title() === 'BH₃ + NH₃' && opened.state.result && opened.state.molecule.ids?.includes('N1') && looksAsShared(opened), 20000);
+    await sleep(300);
+    const now = await opened.worldNow();
+    note(`a view opens as a world of its own at time zero: "${opened.title()}", "${opened.$('scene-state').textContent}", ${opened.$('time-now').textContent}`,
+      opened.title() === 'BH₃ + NH₃' && opened.$('scene-state').textContent === 'not started: BH₃ + NH₃' && now.time === 0 && now.step === 0);
+    note(`its atoms stand where they stood, ${farthestApart(now.positions, at120.positions).toExponential(1)} bohr off at most, and are warm: ${opened.state.md.temperature.toFixed(0)} K`,
+      farthestApart(now.positions, at120.positions) < 1e-4 && Math.abs(opened.state.md.temperature - 300) < 1);
+    note(`it is looked at as it was shared: camera ${JSON.stringify(plain(opened.chemsim.pageView.camera))}, level ${opened.chemsim.pageView.orbital}, the piece selected, no atom names; the pieces have their names`,
+      looksAsShared(opened) && acidIsNamed(opened));
+    note(`the address is left without the link: "${opened.appWindow.location.hash}"`, opened.appWindow.location.hash === '' && opened.appWindow.location.search.includes('speed=0'));
+    opened.$('left-toggle').click();
+    opened.page.querySelector('[data-tab="experiment"]').click();
+    note(`the Experiment tab has it, with the way to have it again: "${opened.$('tab-experiment').textContent.slice(0, 40)}…"`,
+      opened.$('tab-experiment').textContent.startsWith('BH₃ + NH₃') && Boolean(opened.$('saved-again')));
+    const keptBefore = opened.chemsim.savedExperiments().length;
+    opened.$('save-open').click();
+    await sleep(50);
+    note(`it is kept nowhere in this browser until it is saved: "Save" offers its name, "${opened.$('save-name').value}", and no "Save as new"`,
+      opened.state.saved.id === null && opened.$('save-name').value === 'BH₃ + NH₃' && opened.$('save-as-new').hidden);
+    opened.$('save-keep').click();
+    await until(() => opened.chemsim.savedExperiments().length === keptBefore + 1, 5000);
+    note(`saved, it is one of the saved experiments: ${opened.chemsim.savedExperiments().length - keptBefore} more, under "${opened.title()}"`,
+      typeof opened.state.saved.id === 'string' && opened.title() === 'BH₃ + NH₃');
+    await opened.chemsim.run({ for: femtoseconds(10) }, { wait_s: 60 });
+    await opened.standsAt(10);
+    note(`and it runs: ${opened.state.md.time} fs`, opened.state.md.time === 10);
+  }
+
+  // ---- a moment opened
+  {
+    const opened = handsOn(await openApp('speed=0', fragmentOf('moment')));
+    await until(() => opened.title() === 'BH₃ + NH₃' && opened.state.result && opened.state.md.time === 120 && looksAsShared(opened), 20000);
+    await sleep(300);
+    const now = await opened.worldNow();
+    note(`a moment opens as the world stood: ${opened.$('time-now').textContent}, "${opened.$('scene-state').textContent}", the atoms ${farthestApart(now.positions, at120.positions)} bohr from where they were, the energy ${Math.abs(now.total - at120.total)} Eh off`,
+      now.time === 120 && now.step === 240 && farthestApart(now.positions, at120.positions) === 0 && Math.abs(now.total - at120.total) < 1e-9 && looksAsShared(opened) && acidIsNamed(opened));
+    await opened.chemsim.run({ for: femtoseconds(40) }, { wait_s: 120 });
+    await opened.standsAt(160);
+    const later = await opened.worldNow();
+    // The electrons of the opened world are computed afresh, so its run is the run of the
+    // first world to the accuracy of the calculation, and not to the last digit.
+    note(`and goes on from there as the first world did: at ${later.time} fs the atoms are ${farthestApart(later.positions, at160.positions).toExponential(1)} bohr from those of the first world, the energy differs by ${Math.abs(later.total - at160.total).toExponential(1)} Eh`,
+      later.time === 160 && farthestApart(later.positions, at160.positions) < 1e-5 && Math.abs(later.total - at160.total) < 1e-7);
+    opened.$('md-reset').click();
+    await until(() => !opened.state.md.running && opened.state.md.time === 120, 10000);
+    await sleep(300);
+    const back = await opened.worldNow();
+    note(`"Reset" goes back to the moment that was shared: ${back.time} fs, ${farthestApart(back.positions, at120.positions)} bohr off`,
+      back.time === 120 && farthestApart(back.positions, at120.positions) === 0);
+    await opened.chemsim.run({ for: femtoseconds(40) }, { wait_s: 120 });
+    await opened.standsAt(160);
+    const laterAgain = await opened.worldNow();
+    note(`a run from the shared moment goes the same way every time, to the last digit: ${farthestApart(laterAgain.positions, later.positions)} bohr, ${Math.abs(laterAgain.total - later.total)} Eh`,
+      farthestApart(laterAgain.positions, later.positions) === 0 && laterAgain.total === later.total);
+  }
+
+  // ---- an experiment opened
+  {
+    const opened = handsOn(await openApp('speed=0', fragmentOf('experiment')));
+    await until(() => opened.title() === 'BH₃ + NH₃' && opened.state.result && opened.state.md.replay?.ahead === 1 && looksAsShared(opened), 20000);
+    await sleep(300);
+    note(`an experiment opens at time zero with the rest ahead: ${opened.$('time-now').textContent}, "${opened.statusSaid().slice(0, 48)}…"`,
+      opened.$('time-now').textContent === '0.0 fs' && opened.statusSaid().startsWith('Saved run: 1 action ahead, ends at 120.0 fs.') && looksAsShared(opened) && acidIsNamed(opened));
+    opened.chemsim.md.run();
+    await opened.standsAt(120);
+    await sleep(300);
+    const again = await opened.worldNow();
+    note(`its run stops where the shared one stood, and is the same run: the atoms ${farthestApart(again.positions, at120.positions)} bohr off, the energy ${Math.abs(again.total - at120.total)} Eh`,
+      again.time === 120 && farthestApart(again.positions, at120.positions) === 0 && again.total === at120.total && opened.statusSaid().startsWith('The saved run ends here.'));
+    note(`what the agent did was done again at its time, and its note is pinned: ${opened.rows().filter((row) => !row.startsWith('0.0')).join(' | ')}`,
+      opened.rows().includes('60.0 action agent') && opened.notes().length === 1 && opened.notes()[0].by === 'agent' && opened.notes()[0].time === 60);
+    opened.$('left-toggle').click();
+    opened.page.querySelector('[data-tab="experiment"]').click();
+    opened.$('saved-again').click();
+    await until(() => opened.state.md.replay?.ahead === 1 && opened.state.md.steps === 0, 10000);
+    note(`"Start again" in the Experiment tab opens what the link held once more: ${opened.state.md.replay?.ahead} action ahead`, opened.state.md.replay?.ahead === 1);
+    opened.$('md-reset').click();
+    await until(() => /Back at time zero/.test(opened.statusSaid()), 10000);
+    note(`"Reset" leaves the later action out and says how to have the run back: "${opened.statusSaid().slice(-58)}"`, opened.statusSaid().includes('“Start again”') && opened.state.md.replay === null);
+
+    // ---- a link pasted into the address of the page that is open
+    opened.appWindow.location.hash = fragmentOf('moment');
+    await until(() => opened.state.md.time === 120 && opened.state.md.replay === null && opened.appWindow.location.hash === '', 20000);
+    note(`a link put into the address of the open page is opened there: ${opened.$('time-now').textContent}, the address without it again`,
+      opened.state.md.time === 120 && opened.appWindow.location.hash === '');
+    opened.appWindow.location.hash = fragmentOf('view');
+    await until(() => opened.state.md.time === 0 && opened.state.md.steps === 0 && opened.appWindow.location.hash === '', 20000);
+    opened.appWindow.location.hash = fragmentOf('moment');
+    await until(() => opened.state.md.time === 120 && opened.appWindow.location.hash === '', 20000);
+    note(`and the same link again after another: ${opened.$('time-now').textContent}`, opened.state.md.time === 120);
+  }
+
+  // ---- links that cannot be read
+  {
+    const opened = handsOn(await openApp('speed=0', fragmentOf('experiment').slice(0, -60)));
+    await until(() => /damaged/.test(opened.statusSaid()), 10000);
+    note(`a link cut short is not opened, and the page says so: "${opened.statusSaid()}"; the world is the page's own, "${opened.$('scene-state').textContent}"`,
+      /^The link is damaged/.test(opened.statusSaid()) && opened.$('status').classList.contains('error') && opened.title() === 'Untitled experiment' && opened.state.molecule.numbers.length === 3);
+    opened.appWindow.location.hash = `#s=${await packed('{"molecules": []}')}`;
+    await until(() => /does not hold a scenario/.test(opened.statusSaid()), 10000);
+    note(`nor is what is no scenario: "${opened.statusSaid()}"`, /does not hold a scenario of the engine/.test(opened.statusSaid()));
+    const broken = plain(held.moment);
+    broken.world.atoms[0].element = 'Xx';
+    opened.appWindow.location.hash = `#s=${await packed(JSON.stringify(broken))}`;
+    await until(() => !/does not hold a scenario/.test(opened.statusSaid()), 10000);
+    await sleep(300);
+    note(`a scenario the engine refuses leaves the world as it was: "${opened.statusSaid().slice(0, 80)}", ${opened.state.molecule.numbers.length} atoms`,
+      opened.$('status').classList.contains('error') && opened.state.molecule.numbers.length === 3 && opened.title() === 'Untitled experiment');
+  }
+  {
+    const opened = handsOn(await openApp('speed=0', '#about'));
+    await sleep(500);
+    note(`an address with something else after "#" is left alone: "${opened.appWindow.location.hash}", "${opened.$('scene-state').textContent}"`,
+      opened.appWindow.location.hash === '#about' && !opened.$('status').classList.contains('error') && opened.state.molecule.numbers.length === 3);
+  }
+} catch (error) {
+  note(`the check broke: ${error.stack ?? error}`, false);
+}
+await report('log.txt', out.checks.join('\n'));
+await report('done.json', JSON.stringify({ ok: out.ok, checks: out.checks.length, wrong: out.checks.filter((line) => line.startsWith('WRONG')).length }));
+</script>

@@ -11,6 +11,7 @@ A chemistry simulator in the browser, at the level of electrons and nuclei. Mole
 - Born–Oppenheimer dynamics with a thermostat; molecules can be dragged and rotated during a run.
 - A molecule editor, SMILES input and output, and import from PubChem.
 - A library of molecules; a world can be saved as an experiment with everything done in it, opened and run again, and written to a file the engine runs without the page.
+- A world can be shared as a link that holds all of it: just the atoms on the screen, the moment as it stands, or the whole experiment. Nothing is uploaded.
 
 Everything runs on the client; the page has no server side. See [docs/features.md](docs/features.md) for how each feature works and what its limits are.
 

@@ -17,6 +17,7 @@ node tests/chart.test.mjs          # the plot of the energies: a long run is dra
 node tests/spectrum.test.mjs       # the spectrum of the vibrations: a vibration at its frequency, weighed by the mass, flying left out, too few moments, what is kept
 node tests/records-layout.test.mjs # how the charts of the records are arranged: shown, hidden, put at a side of another, read back from the storage
 node tests/journal.test.mjs        # the journal of the page: the words of a row, what is one row, the order, the counts, the label of a mark
+node tests/share.test.mjs          # shared links: a scenario packed into a link and read back, links that cannot be read, the scenario of a view, the view a link comes with
 node tests/actions.test.mjs        # what can be done with what is selected: how the engine's description of an action is read, what is offered, the form and the action written from it; the names of the pieces
 ```
 
@@ -38,6 +39,7 @@ node tests/run-browser.mjs selection-check.html    # the selection: an atom, two
 node tests/run-browser.mjs levels-check.html       # the diagram of levels: heights, colours by the selection, the shape of a line by the pair, the block of the level drawn against the engine's own answer, a run, a past moment, many levels, zoom
 node tests/run-browser.mjs journal-check.html      # the journal and the notes: what was done as it was asked for, with its author; the marks of the strip; folding; a row looks at its moment; a note remembers the screen and brings it back
 node tests/run-browser.mjs save-check.html         # saved experiments: saving, opening, the run done again to the same end with its actions and notes at their times, Start again and Reset, a copy, the file out and in, a scenario of the engine
+node tests/run-browser.mjs share-check.html        # shared links: the panel, what each of the three links holds, the world each opens to (a view at zero, a moment going on, an experiment run again to the same end), a link put into the open page, links that cannot be read, a view of the past
 node tests/save-headless.mjs                       # after save-check: the saved file run by the engine without the page (engine/target/release/chemsim) comes to the same end
 node tests/run-browser.mjs actions-check.html     # what the person does to the world: the list "Do…", the card of an action, the sliders of two atoms, face to face, a molecule added, a new world, reset to time zero as it was set up, the names of the pieces
 node tests/run-browser.mjs md-check.html           # dynamics: start, pause, step, reset, speed, no orbital flicker, the wall

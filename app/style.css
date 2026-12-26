@@ -335,6 +335,31 @@ button[aria-selected="true"],
   font-size: 12px;
 }
 
+#share-popover .note {
+  margin: 0;
+  font-size: 12px;
+}
+
+/* how long the link of each kind is, at the right of its row */
+#share-popover .share-length {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+
+#share-popover input[type="radio"]:disabled ~ span {
+  color: var(--muted);
+}
+
+#share-popover input[type="text"] {
+  height: 26px;
+  padding: 0 8px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  color: var(--text);
+  font: inherit;
+}
+
 #note-popover .row > .note {
   flex: 1 1 0;
   margin: 0;
@@ -1919,6 +1944,7 @@ body.editing #time-buttons,
 body.editing #time-now,
 body.editing #note-write,
 body.editing #save-open,
+body.editing #share-open,
 body.editing #chip-temperature,
 body.editing #chip-speed,
 body.editing #run-settings-open,

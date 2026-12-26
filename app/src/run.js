@@ -391,6 +391,16 @@ export function createRun(page) {
     return answer.reply;
   }
 
+  // The world as it stands now, as a scenario of the engine that begins from it (the
+  // engine's `save_world`): { scenario }, or a refusal with `error`. Nothing of how the
+  // world got here is in it.
+  async function worldNow() {
+    const md = state.md;
+    if (!md) return { error: 'there is no world to write down' };
+    const answer = await engine.call(md.session, 'save_world', {}, { by: 'person' });
+    return answer.reply;
+  }
+
   // A molecule carried by hand. While it is held, the page moves it by itself: the scene is
   // computed with its nuclei where the hand has them (time stands meanwhile), and the world
   // of the engine is not touched. When it is let go, the engine is told once what was done
@@ -442,5 +452,5 @@ export function createRun(page) {
     page.redraw();
   }
 
-  return { start, command, stop, hold, letGo, act, again, open, wholeJournal, follow, onFrame, controls, wallFor, wallInView };
+  return { start, command, stop, hold, letGo, act, again, open, wholeJournal, worldNow, follow, onFrame, controls, wallFor, wallInView };
 }

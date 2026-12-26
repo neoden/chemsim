@@ -17,6 +17,7 @@
     <svg aria-hidden="true" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6 L8 10 L12 6"></path></svg>
   </button>
   <button type="button" id="save-open" class="word-button" aria-expanded="false" aria-controls="save-popover" title="Save this world as an experiment: how it was set up, everything done in it at its time, the notes">Save</button>
+  <button type="button" id="share-open" class="icon-button" aria-expanded="false" aria-controls="share-popover" aria-label="Share" title="Share: this world as a link. All of it is in the link itself, nothing is uploaded."><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="4" cy="8" r="1.8"></circle><circle cx="12" cy="3.8" r="1.8"></circle><circle cx="12" cy="12.2" r="1.8"></circle><line x1="5.6" y1="7.2" x2="10.4" y2="4.6"></line><line x1="5.6" y1="8.8" x2="10.4" y2="11.4"></line></svg></button>
 
   <div class="time-buttons" id="time-buttons" role="group" aria-label="Time">
     <button type="button" id="film-start" class="icon-button" aria-label="To the start of the film" title="To the start of the film" disabled><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="4" x2="4" y2="12"></line><path d="M12 4 L6.5 8 L12 12 Z"></path></svg></button>
@@ -64,6 +65,19 @@
       <button type="button" id="save-as-new" title="Keep it beside the saved experiment this world came from, which stays as it is" hidden>Save as new</button>
     </div>
     <p class="note" id="save-said"></p>
+  </div>
+
+  <div class="popover" id="share-popover" role="group" aria-label="Share as a link" hidden>
+    <span class="heading">Link carries</span>
+    <label class="check" title="The atoms where they stand on the screen, and how you look at them. Nothing of how they move."><input type="radio" name="shared" value="view" checked><span>View</span><span class="muted share-length" id="share-length-view"></span></label>
+    <label class="check" title="The world exactly as it is now, with its velocities. How it got here is left out."><input type="radio" name="shared" value="moment"><span>Moment</span><span class="muted share-length" id="share-length-moment"></span></label>
+    <label class="check" title="How the world was set up and everything done in it since, with the notes."><input type="radio" name="shared" value="experiment"><span>Experiment</span><span class="muted share-length" id="share-length-experiment"></span></label>
+    <p class="note" id="share-about"></p>
+    <div class="row">
+      <button type="button" id="share-copy" title="Copy the link, to paste it where you send it">Copy link</button>
+    </div>
+    <input type="text" id="share-link" readonly hidden aria-label="The link">
+    <p class="note" id="share-said"></p>
   </div>
 
   <div class="popover" id="scene-popover" role="group" aria-label="Saved experiments and molecules" hidden>

@@ -8,6 +8,7 @@ import { createEditMode } from './editmode.js';
 import { withBonds } from './editor.js';
 import { savedMolecules } from './shelf.js';
 import { savedExperiments, keepExperiment, removeExperiment, newExperimentId, pagePartOf, withPagePart, aboutExperiment, fileNameOf, fileTextOf, scenarioOfFile } from './saved.js';
+import { linkOf, scenarioOfFragment, scenarioOfView, viewRead } from './share.js';
 import { createView, viewFromUrl, espFull } from './view.js';
 import { fixSigns, frontier, firstShown, overlapMatrix, followOrbitals, shareOfLevel, spinOfLevel, holdsOfLevel } from './orbitals.js';
 import { chargeSites, potentialScale } from './esp.js';
@@ -33,10 +34,11 @@ import { createNames } from './names.js';
 import { actionsRead, offersFor, unitOf, valuesOfExample, written, writtenBare } from './actions.js';
 import { ONE_AT_A_TIME, inTheOrderOfTheList, labelOfAction, labelOfField, doneTo, titleOf, thermalEnergy, collisionSaid } from './action-words.js';
 import { createJournalList } from './ui/journal.js';
-import { inFemtoseconds } from './quantities.js';
+import { inBohr, inFemtoseconds } from './quantities.js';
 import { createTools } from './ui/tools.js';
 import { createExperimentTab } from './ui/experiment.js';
 import { createSavedList } from './ui/saved-list.js';
+import { createSharePanel } from './ui/share.js';
 import { createSelected } from './ui/selected.js';
 import { createDoList } from './ui/do-list.js';
 import { createActionCard } from './ui/action-card.js';
@@ -64,7 +66,8 @@ const state = {
   offShelf: null,
   unpaired: 0, // number of unpaired electrons in the scene (set from the scene, changeable in the settings)
   // The saved experiment the world was opened from, or was last saved as: { id, name }; null
-  // for a world that is neither (saved.js).
+  // for a world that is neither (saved.js). A world that came by a link (share.js) is kept
+  // nowhere in this browser: { id: null, name, scenario }, with the scenario the link held.
   saved: null,
   result: null,
   molecule: null, // the scene: see scene.js
@@ -705,6 +708,7 @@ function showTopBar() {
   $('film-start').disabled = !canGoBack;
   $('film-back').disabled = !canGoBack;
   $('save-open').disabled = !md;
+  $('share-open').disabled = !md;
   showFilmStrip();
   showJournal();
   showNoteControls();
@@ -1772,8 +1776,9 @@ const run = createRun({
     else if (!statusEl.classList.contains('error')) setStatus(sceneNote());
   },
   runStopped() {
-    // The world that begins is no saved experiment.
+    // The world that begins is no saved experiment, and no link said how to look at it.
     state.saved = null;
+    viewOfLink = null;
     notesAhead = [];
     showExperimentTab();
     // The film was of the run that is over, and so was the journal.
@@ -1789,7 +1794,11 @@ const run = createRun({
   recomputeAt: (positions) => recomputeMoved(positions),
   pictureAlso: () => pictureAlso(),
 });
-engine.onFrame = (f) => run.onFrame(f);
+engine.onFrame = (frame) => {
+  run.onFrame(frame);
+  if (frame.another) anotherWorldCame();
+  lookAsTheLinkDid();
+};
 engine.onFilm = (message) => takeFilm(message);
 // the panel of the dynamics (ui/dynamics.js) shows the run and its settings as they are now;
 // the legends of the potential say so when the scene is in a solvent
@@ -1892,6 +1901,11 @@ $('save-open').addEventListener('click', () => {
   if (!layout.popovers.isOpen('save')) return;
   showSaveControls();
   $('save-name').select();
+});
+const sharePanel = createSharePanel({ link: (kind) => linkToShare(kind) });
+layout.popovers.add('share', $('share-open'), $('share-popover'));
+$('share-open').addEventListener('click', () => {
+  if (layout.popovers.isOpen('share')) sharePanel.show();
 });
 $('save-keep').addEventListener('click', () => saveWritten(false));
 $('save-as-new').addEventListener('click', () => saveWritten(true));
@@ -2622,6 +2636,12 @@ const SAVE_KEEPS = 'Keeps how the world was set up, every action at its time and
 
 // The tab of the left panel that says what the world is an experiment of.
 function showExperimentTab() {
+  // A world that came by a link: the link's scenario is what it is an experiment of.
+  if (state.saved?.scenario) {
+    const scenario = state.saved.scenario;
+    experimentTab.showSaved(aboutExperiment(scenario), () => openFromLink(scenario));
+    return;
+  }
   const saved = state.saved ? savedExperiments().find((one) => one.id === state.saved.id) : null;
   if (saved) {
     experimentTab.showSaved(aboutExperiment(saved.scenario), () => openSaved(saved.id));
@@ -2648,7 +2668,9 @@ async function saveExperiment(name, { asNew = false, by = PERSON } = {}) {
   if (!state.md || edit.active) return { error: 'There is no world to save.' };
   const reply = await run.wholeJournal();
   if (reply.error) return reply;
-  const id = state.saved && !asNew ? state.saved.id : newExperimentId();
+  // (a world that came by a link has no place among the saved yet)
+  const takesThePlace = Boolean(state.saved?.id) && !asNew;
+  const id = takesThePlace ? state.saved.id : newExperimentId();
   const part = {
     name: name.trim() || 'Unnamed experiment',
     by,
@@ -2772,7 +2794,7 @@ function importSaved(text, fileName = '') {
 // What the "Save" panel offers: the name the world has, or what it consists of.
 function showSaveControls() {
   $('save-name').value = state.saved?.name ?? compositionNow();
-  $('save-as-new').hidden = !state.saved;
+  $('save-as-new').hidden = !state.saved?.id;
   setText($('save-said'), SAVE_KEEPS);
 }
 
@@ -2784,6 +2806,135 @@ async function saveWritten(asNew) {
   }
   layout.popovers.close();
   setStatus(`Saved as “${state.saved.name}”. It is in the list under the title.`);
+}
+
+// ---- shared links (share.js): the world as a link, and a link that is opened
+// A link holds a scenario of the engine with the page's part in it, as a saved experiment
+// does. Beside the name, the notes and the names of the pieces, that part says which kind
+// of link it is and how the world was looked at when it was shared.
+
+const NOTHING_TO_SHARE = 'There is no world to share.';
+
+// The atoms that are on the screen, as a 'view' takes them: { atoms, charge, unpaired }.
+// atoms: [{ id, element, position }], the position in bohr, in the world's coordinates.
+// While the page looks back they are the atoms of the moment that is looked at; else those
+// of `world`, the world as the engine has just written it.
+function atomsOnTheScreen(world) {
+  const atoms = [];
+  if (past?.moment) {
+    const moment = past.moment;
+    const head = moment.head;
+    head.present.forEach((isPresent, atom) => {
+      if (!isPresent) return;
+      const position = [moment.positions[3 * atom], moment.positions[3 * atom + 1], moment.positions[3 * atom + 2]];
+      atoms.push({ id: head.ids[atom], element: SYMBOLS[head.numbers[atom]], position });
+    });
+    return { atoms, charge: head.charge, unpaired: head.unpaired };
+  }
+  const positions = inBohr(world.positions);
+  world.atoms.forEach((atom, place) => {
+    if (atom.gone) return;
+    atoms.push({ id: atom.id, element: atom.element, position: positions[place] });
+  });
+  return { atoms, charge: world.charge, unpaired: world.unpaired };
+}
+
+// The scenario a link of this kind holds, of the world as it is at this moment:
+// { scenario }, or { error } with words for the person. kind: as share.js names the three.
+async function scenarioToShare(kind) {
+  if (!state.md || edit.active) return { error: NOTHING_TO_SHARE };
+  const part = {
+    name: state.saved?.name ?? compositionShown(),
+    shared: kind,
+    view: viewRemembered(),
+    names: names.written(),
+  };
+  if (kind === 'experiment') {
+    const journalOfTheWorld = await run.wholeJournal();
+    if (journalOfTheWorld.error) return { error: journalOfTheWorld.error };
+    return { scenario: withPagePart(journalOfTheWorld.scenario, { ...part, notes: notesWritten() }) };
+  }
+  if (kind === 'moment' && past) {
+    return { error: 'Only the world as it is now can go on from where it stands: go back to now.' };
+  }
+  const worldWritten = await run.worldNow();
+  if (worldWritten.error) return { error: worldWritten.error };
+  if (kind === 'moment') return { scenario: withPagePart(worldWritten.scenario, part) };
+  const shown = atomsOnTheScreen(worldWritten.scenario.world);
+  if (!shown.atoms.length) return { error: 'There are no atoms on the screen to share.' };
+  const scenario = scenarioOfView({
+    model: worldWritten.scenario.model,
+    atoms: shown.atoms,
+    charge: shown.charge,
+    unpaired: shown.unpaired,
+    temperature: state.settings.temperature,
+    // (a seed of its own, as a new world of the page has one: run.js, start)
+    seed: (Math.random() * 2 ** 31) | 0,
+  });
+  return { scenario: withPagePart(scenario, part) };
+}
+
+// The link of this kind: { link }, or { error } with words for the person.
+async function linkToShare(kind) {
+  const made = await scenarioToShare(kind);
+  if (made.error) return made;
+  return { link: await linkOf(location.href, made.scenario) };
+}
+
+// The view a link came with, until the first picture of the link's world is on the
+// screen: { view, worldCame, opened }. worldCame: the atoms of that world are here;
+// opened: the page has taken that world over.
+let viewOfLink = null;
+
+// A frame brought the atoms of another world.
+function anotherWorldCame() {
+  if (viewOfLink) viewOfLink.worldCame = true;
+}
+
+// Looks at the world of a link the way the link says, once that world is on the screen.
+function lookAsTheLinkDid() {
+  const waiting = viewOfLink;
+  if (!waiting || !waiting.worldCame || !waiting.opened || !state.result) return;
+  viewOfLink = null;
+  bringBackView(waiting.view);
+}
+
+// Opens the scenario a link held: its world takes the place of the one there is, and is
+// looked at as the link says. Answers what the engine answered.
+async function openFromLink(scenario) {
+  const part = pagePartOf(scenario);
+  const remembered = viewRead(part.view, viewRemembered());
+  viewOfLink = remembered ? { view: remembered, worldCame: false, opened: false } : null;
+  const reply = await openScenario(scenario, { id: null, name: part.name, scenario });
+  if (reply.error) {
+    viewOfLink = null;
+    setStatus(reply.error, true);
+    return reply;
+  }
+  if (viewOfLink) {
+    // The camera stands where the link has it: it is not moved back to fit the scene.
+    fitWhenShown = false;
+    viewOfLink.opened = true;
+    lookAsTheLinkDid();
+  }
+  return reply;
+}
+
+// Opens the world the address of the page shares, if it shares one. The address is left
+// without it: the world is a world like any other from here on, and the same link pasted
+// into the address again is opened again. Answers what the engine answered, { error } for
+// a link that cannot be read, null for an address that shares nothing.
+async function openLinkOfTheAddress() {
+  let scenario = null;
+  try {
+    scenario = await scenarioOfFragment(location.hash);
+  } catch (error) {
+    setStatus(error.message, true);
+    return { error: error.message };
+  }
+  if (!scenario) return null;
+  history.replaceState(null, '', location.pathname + location.search);
+  return openFromLink(scenario);
 }
 
 // ---- the two sliders of two selected atoms that are in two molecules: "Distance" and
@@ -3184,6 +3335,11 @@ window.chemsim = {
   saveExperiment,
   openSaved,
   openScenario,
+  // Shared links (share.js): linkToShare(kind) is the link of the world as it is, { link }
+  // or { error }; kind: 'view', 'moment' or 'experiment'. openFromLink(scenario) opens what
+  // a link held.
+  linkToShare,
+  openFromLink,
   fileOfSaved,
   importSaved,
   removeSaved,
@@ -3259,6 +3415,9 @@ window.chemsim.webmcp = {
 await loadLibrary();
 await learnActions();
 await recompute();
+// An address that shares a world (share.js): that world is the one the page begins with.
+await openLinkOfTheAddress();
+window.addEventListener('hashchange', () => openLinkOfTheAddress());
 if (params.get('md') === 'run') run.command('run'); // test hook
 // test hook: ?edit=1 opens the editor on the molecule of the scene, ?edit=new on a new one
 if (params.get('edit') === 'new') edit.enter();

@@ -2,7 +2,7 @@
 
 ## The layout
 
-- **The top bar.** The button of the left panel; the name of the experiment with what is in the scene under it, which opens the saved experiments and the list of molecules with **New world**, **Add to world** and **Edit…**, **Build…** and **Find…**; **Save**; start or pause, one step, reset; the time, and the button that pins a note to it; the thermostat's temperature and the speed, a word each; **Layers**; the settings of the run; **Agent**.
+- **The top bar.** The button of the left panel; the name of the experiment with what is in the scene under it, which opens the saved experiments and the list of molecules with **New world**, **Add to world** and **Edit…**, **Build…** and **Find…**; **Save**; **Share**; start or pause, one step, reset; the time, and the button that pins a note to it; the thermostat's temperature and the speed, a word each; **Layers**; the settings of the run; **Agent**.
 - **The film strip** under it: how long the run is, the moment that is looked at, and marks of what happened: what the world did, what was done to it, the notes.
 - **The left panel**, closed at first, with three tabs. **Experiment** says what a saved experiment holds; **World** is the summary of the world (the method and the energy, or the time, temperature and energies of a run; the gap, what is in the scene, the unpaired electrons, the solvent) over the tree of what is in it; **Journal** lists everything that happened in the world, with its time.
 - **The scene**, with the tools of the pointer at its left edge: **Look**, **Select**, **Carry**, and the pencil that opens the molecule editor.
@@ -116,6 +116,22 @@ The world of a saved experiment has its name in the top bar, and the **Experimen
 While a saved run has actions ahead the person can still act on the world; the saved actions are done at their times all the same. The page's own rule that takes out a fragment that flew away rests meanwhile: the saved run has its own such actions.
 
 An agent keeps the world the same way with `save(name)`; what it saved is marked in the list ("· agent").
+
+## Shared links
+
+**Share**, beside **Save** in the top bar, gives the world as a link. All of it is in the link itself, after the `#` of the address: a browser sends that part to no server, so nothing is uploaded and nothing is stored anywhere but in the link. What a link holds is a scenario of the engine, the same document **Export** writes, packed (deflate) and written in the letters an address may have (base64url): `…/index.html#s=…`.
+
+The panel offers three links, each with its length in characters, and **Copy link** copies the chosen one. They differ in how much they carry:
+
+- **View**: the atoms where they stand on the screen, to a ten-thousandth of an angstrom, with the charge, the spin, the method and the medium. Nothing of how they move. Whoever opens it gets a new world at time zero with thermal velocities of its own. It is the shortest, and the only one that can be made of a moment of the past while the page looks back.
+- **Moment**: the world exactly as it is now, with the velocity of every atom. It opens at the time it was shared at and goes on from there; how it got there is left out, and **Reset** goes back to the shared moment. The electrons are computed afresh by whoever opens it, so the run from there is the same every time the link is opened, and is the run of the world it was shared from to the accuracy of the calculation, not to the last digit.
+- **Experiment**: what **Save** keeps: how the world was set up, everything done in it since at its time, the notes. It opens at time zero with the rest ahead, and its run goes the same way again, to the last digit on the same build of the page.
+
+Every link also carries the name, what the pieces are called, and how the world was looked at when it was shared: the camera, the cut, the level drawn, the layers, the selection. The world it opens is looked at the same way.
+
+A link is opened by the page when it is loaded with it, and when it is put into the address of the page that is open. The address is left without the link afterwards: the world is a world like any other from there on. It has its name in the top bar and is kept nowhere in this browser until it is saved; the **Experiment** tab has **Start again**, which opens what the link held once more. A link that was cut short, or does not hold a scenario, is not opened, and the status line says so; the world stays as it was.
+
+How long a link is depends on the number of atoms: for the eight atoms of BH₃ + NH₃ about 1.1k, 1.8k and 2.4k characters. Most of it is coordinates and velocities, which do not pack. A browser takes far longer addresses than that, but a place a link is pasted into may not: a message of Telegram holds 4096 characters, one of Discord 2000. A world too large for that goes out as a file (**Export**).
 
 ## Elements and electrons
 
